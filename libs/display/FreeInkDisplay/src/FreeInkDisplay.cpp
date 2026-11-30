@@ -65,6 +65,9 @@
 #if FREEINK_DRIVER_IT8951
 #include "driver/It8951Driver.h"
 #endif
+#if FREEINK_DRIVER_EPDIY
+#include "driver/EpdiyDriver.h"
+#endif
 #if FREEINK_DRIVER_PAPER_MONO
 #include "driver/PaperMonoDriver.h"
 #endif
@@ -251,6 +254,8 @@ void FreeInkDisplay::selectDriver() {
       _driver = &lgfxEpdDriver();
 #elif FREEINK_DRIVER_IT8951
       _driver = &it8951Driver();
+#elif FREEINK_DRIVER_EPDIY
+      _driver = &epdiyDriver();
 #endif
       break;
   }
@@ -1450,10 +1455,15 @@ bool FreeInkDisplay::setGray16Passes(const uint8_t black[3], const uint8_t white
 }
 
 bool FreeInkDisplay::setGray16Levels(const uint8_t (*paths)[3]) {
-  if (!paths || !supportsGray16Image()) return false;
+  if (!supportsGray16Image()) return false;
+  cancelGrayscalePass();
   DisplayPmLock pmLock;
   syncPendingAsync();
   return _driver->setGray16Levels(_bus, paths);
+}
+
+bool FreeInkDisplay::getGray16Levels(uint8_t (*paths)[3]) const {
+  return paths && supportsGray16Image() && _driver->getGray16Levels(paths);
 }
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
 void FreeInkDisplay::cleanupGrayscaleWithPreviousBuffer() {

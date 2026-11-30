@@ -401,6 +401,11 @@ class PanelDriver {
     (void)paths;
     return false;
   }
+  // The numbers in use, or the driver's starting point when none were set.
+  virtual bool getGray16Levels(uint8_t (*paths)[3]) const {
+    (void)paths;
+    return false;
+  }
   // Diagnostic four-gray comparison. The full frame is first rendered with
   // the controller's flashing OTP waveform; `custom*` is then rebuilt with the
   // driver's non-flashing grayscale path. Default drivers keep the OTP frame.
