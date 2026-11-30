@@ -102,25 +102,6 @@ class FreeInkDisplay {
   uint16_t getDisplayWidthBytes() const { return displayWidthBytes; }
   uint32_t getBufferSize() const { return bufferSize; }
 
-  // Absolute 16-level image: `levels` is 4 bpp, 0 = white .. 15 = darkest, two
-  // pixels per byte (high nibble = left pixel), panel-native rows
-  // (getDisplayWidth() / 2 bytes each). The framebuffer is not used. `fast`
-  // asks for less than a full redraw; what that is depends on the panel.
-  // Under setInverted(true) every level is shown complemented, so `levels`
-  // must be writable: it is inverted in place for the call and restored.
-  // False when the panel does not take 16-level images. Implemented by the
-  // EPDiy driver and checked on the Metalio E-Ink4-Plus only.
-  // FREEINK_HAS_GRAY16 lets a consumer test for these two calls.
-#define FREEINK_HAS_GRAY16 1
-  bool supportsGray16Image() const;
-  bool displayGray16Image(const uint8_t* levels, bool turnOffScreen = true, bool fast = false);
-  // Calibration hooks: three numbers per level (0 = white .. 15 = darkest),
-  // 16 rows, whose meaning is the panel driver's. setGray16Levels(nullptr)
-  // returns to the built-in levels; getGray16Levels() reads the ones in use,
-  // or the driver's starting point. False when the driver has no such tuning.
-  bool setGray16Levels(const uint8_t (*paths)[3]);
-  bool getGray16Levels(uint8_t (*paths)[3]) const;
-
   // Frame buffer operations
   void clearScreen(uint8_t color = 0xFF) const;
   void drawImage(const uint8_t* imageData, uint16_t x, uint16_t y, uint16_t w, uint16_t h,
@@ -175,11 +156,13 @@ class FreeInkDisplay {
   // grayscale. Available in both buffer modes (CrossPoint's dual-buffer HAL
   // wraps it directly).
   void cleanupGrayscaleBuffers(const uint8_t* bwBuffer);
-  // Absolute 16-level image (Picco SE0400NQW47): `levels` is 4 bpp, 0 = white
+  // Absolute 16-level image (Picco SE0400NQW47, Metalio E-Ink4-Plus): `levels` is 4 bpp, 0 = white
   // .. 15 = darkest, two pixels per byte (high nibble = left pixel), panel-native
   // rows (getDisplayWidth()/2 bytes each). The framebuffer is not used. The next
   // display call first returns the image's drive, then clears with a full
   // refresh. False when unsupported (other panels, inverted output).
+  // FREEINK_HAS_GRAY16 lets a consumer test for these calls.
+#define FREEINK_HAS_GRAY16 1
   bool supportsGray16Image() const;
   // mode: as displayGray16Base() picks its turn. FAST_REFRESH asks for the
   // panel's fast turn and HALF_REFRESH for a clean draw; FULL_REFRESH is free
@@ -195,7 +178,9 @@ class FreeInkDisplay {
   // Calibration: coarse-black and pull-back doses and the fast-turn erase, in frames.
   bool setGray16Passes(const uint8_t black[3], const uint8_t white[3], uint8_t erase);
   // Calibration hook: paths[l] = {black dose index 0..3, white dose index 0..3, deep 0/1}.
+  // setGray16Levels(nullptr) returns to the built-in levels where the driver supports it.
   bool setGray16Levels(const uint8_t (*paths)[3]);
+  bool getGray16Levels(uint8_t (*paths)[3]) const;
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
   // Restore controller RAM and frameBuffer to the BW baseline after grayscale.
   // frameBufferActive is the only valid source: the caller is always inside a

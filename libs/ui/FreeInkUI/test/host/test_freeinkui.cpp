@@ -407,15 +407,16 @@ void testDisplayTargetGray16() {
 
 void testGraySettle() {
   struct FakeDisplay {
+    enum RefreshMode { HALF_REFRESH, FAST_REFRESH };
     bool supported = true;
     int draws = 0;
     bool fast = false;
     const uint8_t* levels = nullptr;
     bool supportsGray16Image() const { return supported; }
-    bool displayGray16Image(const uint8_t* l, bool, bool f) {
+    bool displayGray16Image(const uint8_t* l, RefreshMode mode, bool) {
       ++draws;
       levels = l;
-      fast = f;
+      fast = (mode == FAST_REFRESH);
       return true;
     }
   };

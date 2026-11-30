@@ -31,7 +31,7 @@ static uint8_t* epd_hl_get_framebuffer(void*) {return frontFb;}
 struct EpdiyDriver {
  Geometry geometry() const {return {2};}
  void display(EpdBus&,const uint8_t*,const uint8_t*,RefreshMode,bool);
- bool displayGray16Image(EpdBus&,const uint8_t*,bool,bool);
+ bool displayGray16Image(EpdBus&,const uint8_t*,RefreshMode,bool);
 };
 '''+tone+source[a:b]+gray+r'''
 int main() {
@@ -48,30 +48,30 @@ int main() {
  g_basePending=true;changed=1;run(RefreshMode::Fast);assert(!g_basePending);
  g_started=false;run(RefreshMode::Fast);assert(calls==0);
  uint8_t image[8]={0xB1,0xF0};  // ink 11,1 then 15,0; the rest white
- assert(!driver.displayGray16Image(bus,image,true,false) && calls==0);
+ assert(!driver.displayGray16Image(bus,image,RefreshMode::Half,true) && calls==0);
  g_started=true;g_glassMatchesFront=true;
  // 16-level image: mapped into the front buffer, left pixel to the low nibble.
  g_basePending=true;calls=0;
- assert(driver.displayGray16Image(bus,image,true,false) && calls==1 && last==Draw::Gc16All && !g_basePending);
+ assert(driver.displayGray16Image(bus,image,RefreshMode::Half,true) && calls==1 && last==Draw::Gc16All && !g_basePending);
  assert(frontFb[0]==0xD4 && frontFb[1]==0xF0 && frontFb[2]==0xFF);
- assert(!driver.displayGray16Image(bus,nullptr,true,false) && calls==1);
+ assert(!driver.displayGray16Image(bus,nullptr,RefreshMode::Half,true) && calls==1);
  // fast: changed pixels only, and nothing at all for the image already up.
- calls=0;assert(driver.displayGray16Image(bus,image,true,true) && calls==0);
- image[3]=0x08;assert(driver.displayGray16Image(bus,image,true,true) && calls==1 && last==Draw::Gc16Reinforced);
+ calls=0;assert(driver.displayGray16Image(bus,image,RefreshMode::Fast,true) && calls==0);
+ image[3]=0x08;assert(driver.displayGray16Image(bus,image,RefreshMode::Fast,true) && calls==1 && last==Draw::Gc16Reinforced);
  assert(frontFb[3]==0x6F);
- g_glassMatchesFront=false;calls=0;assert(driver.displayGray16Image(bus,image,true,true) && calls==1);
- g_resyncPending=true;assert(driver.displayGray16Image(bus,image,true,true) && last==Draw::Gc16All && !g_resyncPending);
- drawOk=false;assert(!driver.displayGray16Image(bus,image,true,false));drawOk=true;
+ g_glassMatchesFront=false;calls=0;assert(driver.displayGray16Image(bus,image,RefreshMode::Fast,true) && calls==1);
+ g_resyncPending=true;assert(driver.displayGray16Image(bus,image,RefreshMode::Fast,true) && last==Draw::Gc16All && !g_resyncPending);
+ drawOk=false;assert(!driver.displayGray16Image(bus,image,RefreshMode::Half,true));drawOk=true;
  // Calibration table in use: ink i is level 15 - i, fast is the tuned draw and
  // a clean frame is drawn from a cleared screen.
  g_tuned=true;uint8_t direct[8]={0xB1,0xF0};
- calls=0;assert(driver.displayGray16Image(bus,direct,true,true) && calls==1 && last==Draw::Tuned);
+ calls=0;assert(driver.displayGray16Image(bus,direct,RefreshMode::Fast,true) && calls==1 && last==Draw::Tuned);
  assert(frontFb[0]==0xE4 && frontFb[1]==0xF0 && frontFb[2]==0xFF);
- assert(driver.displayGray16Image(bus,direct,true,false) && last==Draw::TunedClean);
- g_resyncPending=true;assert(driver.displayGray16Image(bus,direct,true,true) && last==Draw::Gc16All && !g_resyncPending);
+ assert(driver.displayGray16Image(bus,direct,RefreshMode::Half,true) && last==Draw::TunedClean);
+ g_resyncPending=true;assert(driver.displayGray16Image(bus,direct,RefreshMode::Fast,true) && last==Draw::Gc16All && !g_resyncPending);
  // Deep ink from an every-pixel built-in frame: the next image starts from a clear, even if unchanged.
- g_deepInk=true;calls=0;assert(driver.displayGray16Image(bus,direct,true,true) && calls==1 && last==Draw::TunedClean);
- g_deepInk=false;calls=0;assert(driver.displayGray16Image(bus,direct,true,true) && calls==0);
+ g_deepInk=true;calls=0;assert(driver.displayGray16Image(bus,direct,RefreshMode::Fast,true) && calls==1 && last==Draw::TunedClean);
+ g_deepInk=false;calls=0;assert(driver.displayGray16Image(bus,direct,RefreshMode::Fast,true) && calls==0);
  g_tuned=false;
  puts("EPDiy refresh policy: small/large changes, no-op, invalid baseline, cleanup, startup and 16-level image passed");
 }

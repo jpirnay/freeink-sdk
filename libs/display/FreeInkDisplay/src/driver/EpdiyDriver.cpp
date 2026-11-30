@@ -386,10 +386,11 @@ bool EpdiyDriver::getGray16Levels(uint8_t (*paths)[3]) const {
 #endif
 }
 
-bool EpdiyDriver::displayGray16Image(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast) {
+bool EpdiyDriver::displayGray16Image(EpdBus& bus, const uint8_t* levels, RefreshMode mode, bool turnOff) {
   (void)bus;
   (void)turnOff;  // the rails are always dropped after a frame
   if (!g_started || !levels) return false;
+  const bool fast = mode == RefreshMode::Fast;
   // The image has the left pixel in the high nibble; EPDiy in the low one.
   uint8_t* front = epd_hl_get_framebuffer(&g_hl);
   const uint32_t total = geometry().bufferSize * 4;
