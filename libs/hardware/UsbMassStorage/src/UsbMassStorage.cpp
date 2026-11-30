@@ -193,7 +193,15 @@ bool UsbMassStorage::begin(FsBlockDeviceInterface* dev) {
   tud_configure_param_t usbConfig = {.dwc2 = CFG_TUD_CONFIGURE_DWC2_DEFAULT};
   usbConfig.dwc2.bm_double_buffered = 0xFFFE;
   tud_configure(0, TUD_CFGID_DWC2, &usbConfig);
-  if (!USB.begin()) return false;
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (BoardConfig::isMetalioEInk4Plus()) metalioplus::routeUsbToOtg(true);
+#endif
+  if (!USB.begin()) {
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+    if (BoardConfig::isMetalioEInk4Plus()) metalioplus::routeUsbToOtg(false);
+#endif
+    return false;
+  }
   gDev = dev;
   gOwner = this;
   _state.store(UsbMassStorageState::WaitingForHost);
@@ -219,6 +227,9 @@ bool UsbMassStorage::end() {
   gDev = nullptr;
   // Leave Arduino's callback pointers intact. A callback already dispatched
   // inside its USBMSC wrapper must remain callable after disconnect.
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (BoardConfig::isMetalioEInk4Plus()) metalioplus::routeUsbToOtg(false);
+#endif
   _state.store(UsbMassStorageState::Idle);
   _hostSeen.store(false);
   return true;
