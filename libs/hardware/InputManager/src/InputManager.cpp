@@ -2129,7 +2129,16 @@ void InputManager::pollCst816s(const unsigned long now) {
   cstInterrupt = false;
   uint8_t data[11] = {};
   const uint8_t readLen = BoardConfig::isMetalioEInk4Plus() ? 11 : 5;
-  const bool ok = ft5x06ReadReg(0x02, data, readLen);
+  bool ok = ft5x06ReadReg(0x02, data, readLen);
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (BoardConfig::isMetalioEInk4Plus()) {
+    if (!ok && ft5x06ReadReg(0x02, data, 6)) {
+      // Use the vendor's primary-contact frame if a full two-contact read fails.
+      ok = true;
+      if ((data[0] & 0x0F) > 1) data[0] = (data[0] & 0xF0) | 1;
+    }
+  }
+#endif
   processCst816s(now, data, ok);
 }
 
@@ -2208,7 +2217,7 @@ void InputManager::processCst816s(const unsigned long now, const uint8_t* data, 
       }
     } else {
       if (touchHomeKeyDown) release();
-      cstVirtualButtons = (1 << (rawX < 250 ? BTN_UP : BTN_DOWN));
+      cstVirtualButtons = (1 << (rawX < 250 ? BTN_LEFT : BTN_RIGHT));
     }
     return;
   }
@@ -3512,7 +3521,8 @@ void InputManager::pollFt6336u(const unsigned long now) {
     if (absInt(dx) > touchThresholdPx(TOUCH_TAP_SLOP_PX) || absInt(dy) > touchThresholdPx(TOUCH_TAP_SLOP_PX)) {
       touchMovedBeyondTapSlop = true;
     }
-    if (absInt(dx) > TOUCH_TAP_RELEASE_SLOP_PX || absInt(dy) > TOUCH_TAP_RELEASE_SLOP_PX) {
+    const int tapReleaseSlop = touchThresholdPx(TOUCH_SWIPE_MIN_PX) - 1;
+    if (absInt(dx) > tapReleaseSlop || absInt(dy) > tapReleaseSlop) {
       touchMovedBeyondTapReleaseSlop = true;
     }
     touchPressed = true;
