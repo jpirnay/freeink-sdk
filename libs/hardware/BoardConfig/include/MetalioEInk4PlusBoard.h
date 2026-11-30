@@ -92,6 +92,32 @@ inline bool setOutput(uint8_t pin, bool high) { return setOutputs(1u << pin, hig
 
 inline bool readInputs(uint16_t& value) { return readRegister(0, value); }
 
+// Brings up the shared I2C bus once for early wake checks and expander boot.
+// Calls Wire.begin() at most once and enables I2cBusLock before any transfer.
+inline bool ensureI2cStarted() {
+  static bool busReady = false;
+  if (busReady) return true;
+  freeink::enableI2cBusLock();  // first call runs in setup(), before the render task exists
+  // Holds latched for deep sleep survive a CPU reset and would pin the bus.
+  gpio_hold_dis(static_cast<gpio_num_t>(I2C_SDA));
+  gpio_hold_dis(static_cast<gpio_num_t>(I2C_SCL));
+  const freeink::I2cBusLock busLock;  // begin must not race a transfer
+  if (!Wire.begin(I2C_SDA, I2C_SCL, I2C_HZ)) return false;
+  Wire.setTimeOut(10);
+  busReady = true;
+  return true;
+}
+
+// Fast deep-sleep wake check: reads the TCA9555 power key without pulsing
+// touch reset (which blocks 300+ ms) or powering rails. Fails open on I2C error
+// so a transient bus glitch cannot lock the device in deep sleep.
+inline bool probePowerKeyHeldEarly() {
+  if (!ensureI2cStarted()) return true;
+  uint16_t inputs = 0;
+  if (!readInputs(inputs)) return true;
+  return ((~inputs) & (1u << PIN_POWER_KEY)) != 0;
+}
+
 // Powers the screen rail and the radio rail, releases touch (and 4G modem)
 // reset and leaves the TPS65185 asleep. The radio rail (P1.4) also feeds the 4G
 // modem, Bluetooth audio module and amplifier, which nothing here drives, but it
@@ -104,22 +130,12 @@ inline bool ensureBooted(uint32_t waitMs = 0) {
   static bool tried = false;
   static unsigned long lastFailure = 0;
   if (ready) return true;
-  freeink::enableI2cBusLock();  // first call runs in setup(), before the render task exists
   if (waitMs == 0 && tried && millis() - lastFailure < RETRY_GAP_MS) return false;
   tried = true;
-  // Holds latched for deep sleep survive a CPU reset and would pin the bus.
-  gpio_hold_dis(static_cast<gpio_num_t>(I2C_SDA));
-  gpio_hold_dis(static_cast<gpio_num_t>(I2C_SCL));
   const unsigned long start = millis();
   for (;;) {
-    {
-      const freeink::I2cBusLock busLock;  // begin must not race a transfer
-      if (Wire.begin(I2C_SDA, I2C_SCL, I2C_HZ)) {
-        Wire.setTimeOut(10);
-        uint16_t probe;
-        if (readRegister(6, probe)) break;
-      }
-    }
+    uint16_t probe = 0;
+    if (ensureI2cStarted() && readRegister(6, probe)) break;
     if (millis() - start >= waitMs) {
       lastFailure = millis();
       return false;
@@ -205,11 +221,12 @@ inline void powerOff() {
 // power key that requested sleep to be released, then reads the input port to
 // release INT. Returns true when INT idles high; INT held low (a key down, or
 // the accelerometer's INT1 asserting) would end the sleep at once. Any expander
-// input can wake the board this way, so check powerKeyHeld() after the wake.
+// input can wake the board this way, so check probePowerKeyHeldEarly() after the wake.
 inline bool prepareKeyWake() {
-  while (readPressedKeys() & (1u << PIN_POWER_KEY)) delay(50);  // the press that slept
+  if (!ensureI2cStarted()) return false;
+  uint16_t inputs = 0;
+  while (readInputs(inputs) && ((~inputs) & (1u << PIN_POWER_KEY))) delay(50);  // the press that slept
   delay(50);
-  uint16_t inputs;
   readInputs(inputs);
   pinMode(EXPANDER_INT_GPIO, INPUT_PULLUP);
   return digitalRead(EXPANDER_INT_GPIO) == HIGH;
