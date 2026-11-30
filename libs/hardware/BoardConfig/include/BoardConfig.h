@@ -2183,8 +2183,11 @@ constexpr BoardProfile METALIO_EINK4_PLUS = {
     // Reset is on the expander, released by metalioplus::ensureBooted().
     {TouchController::Ft6336u, 0, 1, 5, PIN_UNASSIGNED, 0x38, 0, 1215, 0, 683, false, 0, true, false,
      PIN_UNASSIGNED, true, false, true, true},
-    // Match vendor PWM timing and resolution; retain the 10% cap and saturating mix.
-    {6, 20000, 10, true, 7, false, 0, 10, 100, true},
+    // 2 kHz / 14-bit (< 40 MHz XTAL) gives 1,638 steps within the vendor's 10% cap so every 1%
+    // brightness step and CCT blend is distinct on the YX6016N (100 Hz..200 kHz PWM input).
+    // minHoldPermille=5 keeps 1% lit without a sharp jump; saturatingMix=false keeps total luminance
+    // steady across the color-temperature range.
+    {6, 2000, 14, true, 7, false, 0, 5, 100, false},
     NO_AUDIO,
     NO_LEDS,
     NO_FLIP,
