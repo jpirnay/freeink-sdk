@@ -299,6 +299,39 @@ static void testGrayCleanupBaseline() {
 }
 #endif
 
+// The frame on the panel as the host drew it, which a host weighs its next FAST against. Unlike
+// secondaryHoldsFrameOnScreen() it holds while the output is inverted: the host buffers keep the logical
+// frame, and only the bytes sent to the controller are inverted.
+static void testDisplayedFrame() {
+  Uc8279X4Driver driver;
+  FreeInkDisplay display(12, 11, 13, 18, 14, 6);
+  display._driver = &driver;
+  display.begin();
+  assert(display.displayedFrame() == nullptr);  // nothing of ours on the glass yet
+  Bytes shown(48000, 0xFF);
+  shown[0] = 0x0F;
+  std::memcpy(display.getFrameBuffer(), shown.data(), shown.size());
+  display.displayBuffer(FreeInkDisplay::FAST_REFRESH);
+#ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
+  assert(display.displayedFrame() == nullptr);  // no second buffer to keep it in
+#else
+  assert(display.displayedFrame() == display.frameBufferActive);
+  assert(std::equal(shown.begin(), shown.end(), display.displayedFrame()));
+  display.setInverted(true);
+  assert(display.displayedFrame() == nullptr);  // the glass still shows the old polarity
+  std::memcpy(display.getFrameBuffer(), shown.data(), shown.size());
+  display.displayBuffer(FreeInkDisplay::HALF_REFRESH);
+  assert(!display.secondaryHoldsFrameOnScreen());  // the glass shows the inverse
+  assert(display.displayedFrame() == display.frameBufferActive);
+  assert(std::equal(shown.begin(), shown.end(), display.displayedFrame()));  // as drawn, not inverted
+  assert(display.borrowSecondaryBuffer(nullptr) != nullptr);
+  assert(display.displayedFrame() == nullptr);
+  assert(display.returnSecondaryBuffer());
+  assert(display.displayedFrame() == nullptr);  // seeded from the write buffer, not the glass
+#endif
+  display.releaseBuffers();
+}
+
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
 // The composed one-pass (the X3): the frame on screen becomes the old plane, white before and after,
 // the host draws the page's gray into it, and the page becomes the frame on screen. Only a frame a
@@ -2017,6 +2050,7 @@ int main(int argc, char** argv) {
   testEarlyPowerOn();
   testAsyncFrame<Uc8179Driver>();
   testAsyncFrame<Uc8279X4Driver>();
+  testDisplayedFrame();
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
   testGrayCleanupBaseline();
   testComposedOnePass();

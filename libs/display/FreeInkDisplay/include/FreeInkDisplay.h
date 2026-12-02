@@ -323,6 +323,11 @@ class FreeInkDisplay {
   // after a lend has come back the buffer holds whatever the write buffer held. Always false
   // without a secondary buffer, and while the output is inverted.
   bool secondaryHoldsFrameOnScreen() const;
+  // The frame the panel shows, as the host drew it, or nullptr when no buffer holds it. Unlike
+  // secondaryHoldsFrameOnScreen() it stays valid while the output is inverted: the host buffers keep
+  // the logical frame and only the bytes sent to the controller are inverted, so a host can compare
+  // its next frame with this one in either polarity. Read-only; always nullptr in single-buffer mode.
+  const uint8_t* displayedFrame() const;
 
   // Opt in to X4 fast differential against the controller's retained RED-RAM baseline
   // while the secondary buffer is released. When set, a FAST refresh with no secondary
@@ -595,9 +600,11 @@ class FreeInkDisplay {
   bool _refreshPending = false;
   uint8_t* _asyncShadow = nullptr;
   bool _shadowValid = false;
-  // frameBufferActive holds what is on the glass: set where a display leaves the frame it showed
-  // there (swapBuffers, keepDisplayedCopy), cleared by anything that changes either without it.
-  bool _activeMatchesGlass = false;
+  // frameBufferActive holds the frame on the glass as the host drew it: set where a display leaves the
+  // frame it showed there (swapBuffers, keepDisplayedCopy), cleared by anything that changes either
+  // without it, an inversion included (setInverted is the only writer of _inverted). It holds in either
+  // polarity; secondaryHoldsFrameOnScreen() adds !_inverted for the callers that need the glass's bytes.
+  bool _activeHoldsDisplayed = false;
   bool _onePassMask = false;  // between beginOnePassMask() and displayOnePassFrame()
 #ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
   // Frame submitted to the pending update: the shadow for redraw-safe async,
