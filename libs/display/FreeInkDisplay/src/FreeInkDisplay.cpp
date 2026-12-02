@@ -269,7 +269,7 @@ const char* FreeInkDisplay::getPanelName() const {
 }
 
 void FreeInkDisplay::begin() {
-  _activeMatchesGlass = false;
+  _activeHoldsDisplayed = false;
   cancelGrayscalePass();
   DisplayPmLock pmLock;
   selectDriver();
@@ -412,7 +412,7 @@ void FreeInkDisplay::setInverted(const bool inverted) {
   syncPendingAsync();
   _inverted = inverted;
   _inversionDirty = true;
-  _activeMatchesGlass = false;
+  _activeHoldsDisplayed = false;
   _shadowValid = false;
   _redRamSynced = false;
   if (_driver) _driver->setBackgroundHint(inverted);
@@ -431,13 +431,13 @@ void FreeInkDisplay::swapBuffers() {
   // X4 re-seeds both BW and RED controller RAM after the refresh), so keeping
   // frameBuffer on the same allocation is correct here.
   if (!frameBufferActive) {
-    _activeMatchesGlass = false;
+    _activeHoldsDisplayed = false;
     return;
   }
   uint8_t* temp = frameBuffer;
   frameBuffer = frameBufferActive;
   frameBufferActive = temp;
-  _activeMatchesGlass = !_inverted;  // called right after a display: the frame it showed
+  _activeHoldsDisplayed = true;  // called right after a display: the frame it showed
 }
 
 FreeInkDisplay::RefreshMode FreeInkDisplay::resolveReleasedMode(RefreshMode mode) const {
@@ -470,7 +470,7 @@ FreeInkDisplay::RefreshMode FreeInkDisplay::resolveReleasedMode(RefreshMode mode
 void FreeInkDisplay::keepDisplayedCopy() {
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
   if (frameBuffer && frameBufferActive) memcpy(frameBufferActive, frameBuffer, bufferSize);
-  _activeMatchesGlass = frameBuffer && frameBufferActive && !_inverted;
+  _activeHoldsDisplayed = frameBuffer && frameBufferActive;
 #endif
 }
 
@@ -495,7 +495,7 @@ uint8_t* FreeInkDisplay::allocFrameBufferStorage() const {
 }
 
 void FreeInkDisplay::releaseBuffers() {
-  _activeMatchesGlass = false;
+  _activeHoldsDisplayed = false;
   cancelGrayscalePass();
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
   // The secondary block is in the host's hands — freeing it here would be a
@@ -520,7 +520,7 @@ void FreeInkDisplay::releaseBuffers() {
 }
 
 bool FreeInkDisplay::reallocBuffers() {
-  _activeMatchesGlass = false;
+  _activeHoldsDisplayed = false;
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
   // While lent, frameBuffer0/1 still hold the block, so the slot checks below
   // would reattach it as frameBufferActive and memset the borrower's scratch.
@@ -541,7 +541,7 @@ bool FreeInkDisplay::reallocBuffers() {
 }
 
 uint8_t* FreeInkDisplay::lendBuildStorage(uint32_t* sizeOut) {
-  _activeMatchesGlass = false;
+  _activeHoldsDisplayed = false;
   if (_buildLent || frameBuffer0 == nullptr) {
     if (sizeOut != nullptr) *sizeOut = 0;
     return nullptr;
@@ -555,7 +555,7 @@ uint8_t* FreeInkDisplay::lendBuildStorage(uint32_t* sizeOut) {
 }
 
 void FreeInkDisplay::returnBuildStorage() {
-  _activeMatchesGlass = false;
+  _activeHoldsDisplayed = false;
   if (!_buildLent) return;
   _buildLent = false;
   frameBuffer = frameBuffer0;
@@ -569,7 +569,7 @@ void FreeInkDisplay::returnBuildStorage() {
 // buffer out of internal DRAM during chapter compilation. allocFrameBufferStorage()
 // is PSRAM-first with a malloc fallback, so this is correct with or without PSRAM.
 bool FreeInkDisplay::releaseSecondaryBuffer() {
-  _activeMatchesGlass = false;
+  _activeHoldsDisplayed = false;
   if (!frameBufferActive) return false;
   // A deferred refresh is still reading these bytes: the last displayStart + swap parked the
   // displayed frame here, and X3's post-waveform DTM1 sync reads it in displayFinish(). Freeing
@@ -595,7 +595,7 @@ bool FreeInkDisplay::releaseSecondaryBuffer() {
 }
 
 bool FreeInkDisplay::reallocSecondaryBuffer() {
-  _activeMatchesGlass = false;
+  _activeHoldsDisplayed = false;
   if (frameBufferActive) return true;
   if (_secondaryLent) return false;  // lent, not freed: returnSecondaryBuffer() is the only way back
   uint8_t** slot = (frameBuffer0 == nullptr) ? &frameBuffer0 : &frameBuffer1;
@@ -642,7 +642,7 @@ const uint8_t* FreeInkDisplay::consumePrevFrameFor(RefreshMode effectiveMode) {
 bool FreeInkDisplay::hasSecondaryBuffer() const { return frameBufferActive != nullptr; }
 
 uint8_t* FreeInkDisplay::borrowSecondaryBuffer(size_t* size) {
-  _activeMatchesGlass = false;
+  _activeHoldsDisplayed = false;
   if (!frameBufferActive || _secondaryLent) return nullptr;
   // A deferred refresh is still reading these bytes (the last displayStart +
   // swap parked the displayed frame here; X3's post-waveform DTM1 sync reads
@@ -657,7 +657,7 @@ uint8_t* FreeInkDisplay::borrowSecondaryBuffer(size_t* size) {
 
 uint8_t* FreeInkDisplay::borrowSecondaryBufferDuringRefresh(size_t* size) {
   if (!_refreshPending) return borrowSecondaryBuffer(size);
-  _activeMatchesGlass = false;
+  _activeHoldsDisplayed = false;
   if (!frameBufferActive || !frameBuffer || _secondaryLent) return nullptr;
   // The display that started the refresh swapped the frame being painted into
   // frameBufferActive, and the pending finish reads that frame alone, if anything:
@@ -675,7 +675,7 @@ uint8_t* FreeInkDisplay::borrowSecondaryBufferDuringRefresh(size_t* size) {
 }
 
 bool FreeInkDisplay::returnSecondaryBuffer() {
-  _activeMatchesGlass = false;
+  _activeHoldsDisplayed = false;
   if (!_secondaryLent) return false;
   frameBufferActive = _secondaryLent;
   _secondaryLent = nullptr;
@@ -757,7 +757,7 @@ bool FreeInkDisplay::refreshBusy() {
 }
 
 void FreeInkDisplay::displayBuffer(RefreshMode mode, bool turnOffScreen) {
-  _activeMatchesGlass = false;
+  _activeHoldsDisplayed = false;
   cancelGrayscalePass();
   _grayPassFailed = false;
   DisplayPmLock pmLock;
@@ -799,7 +799,7 @@ void FreeInkDisplay::displayBuffer(RefreshMode mode, bool turnOffScreen) {
 void FreeInkDisplay::displayBufferAsync(RefreshMode mode) { displayAsyncImpl(mode, /*turnOffScreen=*/false); }
 
 void FreeInkDisplay::displayAsyncImpl(RefreshMode mode, bool turnOffScreen, bool noShadow) {
-  _activeMatchesGlass = false;
+  _activeHoldsDisplayed = false;
   cancelGrayscalePass();
   _grayPassFailed = false;
   // Keeping the host framebuffer logical is the core inversion contract.
@@ -870,7 +870,7 @@ void FreeInkDisplay::displayAsyncImpl(RefreshMode mode, bool turnOffScreen, bool
 // ============================================================================
 
 void FreeInkDisplay::triggerDisplay(RefreshMode mode, bool turnOffScreen) {
-  _activeMatchesGlass = false;
+  _activeHoldsDisplayed = false;
   cancelGrayscalePass();
   _grayPassFailed = false;
   if (_inverted || _inversionDirty) {
@@ -922,7 +922,15 @@ bool FreeInkDisplay::secondaryHoldsFrameOnScreen() const {
 #ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
   return false;
 #else
-  return frameBufferActive && _activeMatchesGlass;
+  return frameBufferActive && _activeHoldsDisplayed && !_inverted;
+#endif
+}
+
+const uint8_t* FreeInkDisplay::displayedFrame() const {
+#ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
+  return nullptr;
+#else
+  return _activeHoldsDisplayed ? frameBufferActive : nullptr;
 #endif
 }
 
@@ -967,7 +975,7 @@ void FreeInkDisplay::displayBufferAsyncNoShadow(RefreshMode mode) {
 }
 
 void FreeInkDisplay::displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool turnOffScreen) {
-  _activeMatchesGlass = false;
+  _activeHoldsDisplayed = false;
   cancelGrayscalePass();
   DisplayPmLock pmLock;
 #if defined(SSD1677_PROBE_DEBUG) && SSD1677_PROBE_DEBUG
@@ -1015,11 +1023,11 @@ uint8_t* FreeInkDisplay::beginOnePassMask() {
     return nullptr;
   DisplayPmLock pmLock;
   syncPendingAsync();  // a refresh in flight may still be reading the frame on screen
-  if (!_activeMatchesGlass) return nullptr;
+  if (!_activeHoldsDisplayed) return nullptr;
   for (uint32_t i = 0; i < bufferSize; i++) frameBufferActive[i] &= frameBuffer[i];  // white before and after
   std::swap(frameBuffer, frameBufferActive);
   _onePassMask = true;
-  _activeMatchesGlass = false;  // until displayOnePassFrame() puts the page there
+  _activeHoldsDisplayed = false;  // until displayOnePassFrame() puts the page there
   return frameBuffer;
 #endif
 }
@@ -1033,7 +1041,7 @@ bool FreeInkDisplay::displayLabFrame(const uint8_t* bw, const uint8_t* red, cons
   cancelGrayscalePass();
   DisplayPmLock pmLock;
   syncPendingAsync();
-  _activeMatchesGlass = false;
+  _activeHoldsDisplayed = false;
   _shadowValid = false;
   return _driver->displayLabFrame(_bus, bw, red, lut);
 }
@@ -1053,7 +1061,7 @@ void FreeInkDisplay::displayOnePassFrame(RefreshMode mode, bool turnOffScreen) {
     // Both planes went out before the waveform started, so the mask is spent: the page takes its place
     // as the frame on screen, which the driver's displayFinish() reads (syncPendingAsync passes it).
     memcpy(frameBufferActive, frameBuffer, bufferSize);
-    _activeMatchesGlass = true;
+    _activeHoldsDisplayed = true;
     _inversionDirty = false;
     return;
   }
@@ -1132,7 +1140,7 @@ uint8_t* FreeInkDisplay::borrowGray8Canvas(uint16_t* stride) {
 }
 
 bool FreeInkDisplay::displayGray8Canvas(RefreshMode mode, bool turnOffScreen) {
-  _activeMatchesGlass = false;
+  _activeHoldsDisplayed = false;
   if (_inverted || _inversionDirty || !_driver) return false;
   DisplayPmLock pmLock;
   syncPendingAsync();
