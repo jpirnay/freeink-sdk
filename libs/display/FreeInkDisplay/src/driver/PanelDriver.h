@@ -94,9 +94,8 @@ class PanelDriver {
   //   - returns false -> the refresh completed synchronously (nothing deferred);
   //                      displayFinish() is then a no-op.
   // The default is the fully-blocking display() (returns false), so a driver
-  // gains the split only by overriding both. SSD1677 (X4) keeps the default:
-  // its refresh is short and its post-waveform RED re-seed already lives inside
-  // display(), matching CrossPoint's "X4 completes inline" behavior.
+  // gains the split only by overriding both. SSD1677 (X4) does: its
+  // displayStart() fires the update and returns while the waveform runs.
   virtual bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
     display(bus, fb, prev, mode, turnOff);
     return false;
