@@ -898,8 +898,9 @@ void FreeInkDisplay::triggerDisplay(RefreshMode mode, bool turnOffScreen) {
   swapBuffers();
 #endif
   _refreshPending = deferred;
-  // X4 refreshes complete inline in displayStart() and re-seed RED from the
-  // displayed frame; X3 has no RED plane. Keep the advisory flag truthful.
+  // A refresh that completed inline (displayStart() returned false) has re-seeded
+  // RED from the displayed frame; a deferred one, the SSD1677's (X4) among them,
+  // has not yet. X3 has no RED plane. Keep the advisory flag truthful.
   if (_panelSel != PanelSel::X3) _redRamSynced = !deferred;
 }
 
