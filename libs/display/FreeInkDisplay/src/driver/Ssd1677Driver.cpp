@@ -40,6 +40,7 @@ constexpr uint8_t CMD_SET_RAM_X_COUNTER = 0x4E;
 constexpr uint8_t CMD_SET_RAM_Y_COUNTER = 0x4F;
 constexpr uint8_t CMD_WRITE_RAM_BW = 0x24;
 constexpr uint8_t CMD_WRITE_RAM_RED = 0x26;
+// The sheet names these two both ways round (P 34-35/47 vs the flow on P 41/47); both get the same value here.
 constexpr uint8_t CMD_AUTO_WRITE_BW_RAM = 0x46;
 constexpr uint8_t CMD_AUTO_WRITE_RED_RAM = 0x47;
 constexpr uint8_t CMD_DISPLAY_UPDATE_CTRL1 = 0x21;
@@ -54,7 +55,7 @@ constexpr uint8_t CMD_WRITE_VCOM = 0x2C;
 constexpr uint8_t CMD_WRITE_TEMP = 0x1A;
 constexpr uint8_t CMD_DEEP_SLEEP = 0x10;
 
-constexpr uint8_t DRIVER_OUTPUT_SCAN = 0x02;  // SM=1 interlaced, TB=0 (base)
+constexpr uint8_t DRIVER_OUTPUT_SCAN = 0x02;  // SM=1 (no odd/even split; SM=0 interlaces, P 36/47), TB=0
 constexpr uint8_t SCAN_TB_FLIP = 0x01;        // OR into the scan byte for mirrorY
 
 // One-pass text composed by the host: kX4ProTextSsd1677 (from the X4 Pro's firmware) with LUT rows 1 and 3
@@ -88,7 +89,7 @@ const Ssd1677Config& ssd1677DefaultConfig() {
       {0xAE, 0xC7, 0xC3, 0xC0, 0x80},  // booster soft-start
       DRIVER_OUTPUT_SCAN,
       0x80,  // borderWaveformInit: stock X4 init border
-      0x5A,  // HALF refresh temperature
+      0x5A,  // HALF refresh: a forced 90 C (0x5A0 / 16, P 18/47)
       lut_grayscale,
       0xF7,  // fullSeqOverride: stock X4 full update sequence
       0xFC,  // fastSeqOverride: stock X4 partial update sequence
@@ -1435,7 +1436,8 @@ void Ssd1677Driver::deepSleep(EpdBus& bus) {
   // driven with the full-refresh waveform through deep sleep, then power down
   // analog/clock. Stock does not touch CTRL1 here.
   powerOffController(bus);
-  // Stock parity: deep sleep mode 2 (0x03) discards controller RAM. Nothing may
+  // Stock parity: deep sleep (0x03; the sheet defines only that value, P 24/47, so the Picco's stock 0x01 is
+  // undefined there) discards controller RAM. Nothing may
   // treat RAM as a valid diff baseline after wake — initController() re-arms
   // _needsInitialFull, so the first paint is an absolute clean anyway.
   bus.cmd(CMD_DEEP_SLEEP);

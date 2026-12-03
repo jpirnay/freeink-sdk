@@ -8,6 +8,7 @@
 #include <new>
 
 #include "../lut/Uc8279X3Luts.h"
+#include "UltraChipSpi.h"
 
 namespace freeink {
 namespace {
@@ -34,8 +35,8 @@ Uc8279Driver::Uc8279Driver()
       _bufferSize(static_cast<uint32_t>(BoardConfig::ACTIVE.displayWidth / 8) * BoardConfig::ACTIVE.displayHeight) {}
 
 uint32_t Uc8279Driver::spiHz() const {
-  // UC8279 serial write timing is rated to 20 MHz, same as UC8253.
-  return BoardConfig::ACTIVE.displaySpiHz != 0 ? BoardConfig::ACTIVE.displaySpiHz : 16000000;
+  // The profile's clock, capped at the UC8179c's stated 20 MHz (UltraChipSpi.h).
+  return ultraChipSpiHz(BoardConfig::ACTIVE.displaySpiHz);
 }
 
 PanelGeometry Uc8279Driver::geometry() const { return {_w, _h, _wb, _bufferSize}; }

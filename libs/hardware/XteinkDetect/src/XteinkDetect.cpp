@@ -39,7 +39,9 @@ struct EpdProbePins {
 };
 
 // UC81xx read-capable registers (UC8179 / UC8279d datasheets, identical layout).
-constexpr uint8_t UC81XX_CMD_VER = 0x70;   // reserved 0x00, CHIP_VER, LUT_VER[23:0]
+// VER layouts: UC8253c (p. 33) reserved, CHIP_REV fixed 0x09, LUT_REV[23:0]; UC8179c (p. 32) PROD_REV[23:0],
+// LUT_REV[23:0], CHIP_REV fixed 0x0C. The matchers below key on the bytes, not on either layout.
+constexpr uint8_t UC81XX_CMD_VER = 0x70;
 constexpr uint8_t UC81XX_CMD_FLG = 0x71;   // status; BUSY_N (D0) = 1 when idle
 constexpr uint8_t UC81XX_CMD_RMTP = 0xA2;  // bulk MTP read: 1 dummy byte, then MTP[0..n]
 
@@ -90,9 +92,9 @@ void epdCmdRead(const EpdProbePins& p, uint8_t cmd, uint8_t* out, uint8_t len) {
   pinMode(p.mosi, OUTPUT);
 }
 
-// The UC81xx VER signature: a leading reserved 0x00, then a CHIP_VER byte
-// (datasheet default 0x03, MTP-programmed so not pinned to that exact value)
-// that is neither a floating-low nor a floating-high bus. A released SDA reads
+// The UC81xx VER signature: a leading 0x00, then a byte (PROD_REV[15:8] on the
+// UC8179c, MTP-programmed so not pinned to any value) that is neither a
+// floating-low nor a floating-high bus. A released SDA reads
 // back all-0x00 or all-0xFF through the pull-up, and neither the UC8253 nor the
 // SSD1677 answers 0x70 with this shape (the SSD-family has no such read), so a
 // additionally report idle (BUSY_N=1) without being a floating pattern.
@@ -118,7 +120,7 @@ bool matchUc81xx(const uint8_t ver[5], uint8_t flg) {
   return !verIsFloating(ver);
 }
 
-bool runDisplayProbePass(const EpdProbePins& p, uint8_t ver[5], uint8_t* flg, uint8_t rstLowMs) {
+bool runDisplayProbePass(const EpdProbePins& p, uint8_t ver[7], uint8_t* flg, uint8_t rstLowMs) {
   pinMode(p.cs, OUTPUT);
   digitalWrite(p.cs, HIGH);
   pinMode(p.sclk, OUTPUT);
@@ -155,7 +157,7 @@ bool runDisplayProbePass(const EpdProbePins& p, uint8_t ver[5], uint8_t* flg, ui
 
   uint8_t flgByte = 0;
   epdCmdRead(p, UC81XX_CMD_FLG, &flgByte, 1);
-  epdCmdRead(p, UC81XX_CMD_VER, ver, 5);
+  epdCmdRead(p, UC81XX_CMD_VER, ver, 7);  // the matchers use ver[0..4]; ver[6] is CHIP_REV on a UC8179c
   if (flg) *flg = flgByte;
   return matchUc81xx(ver, flgByte);
 }
@@ -182,7 +184,8 @@ void releaseDisplayPins(const EpdProbePins& p) {
 DisplayControllerVerdict probeX3DisplayController(const EpdProbePins& p, uint8_t verBytes[5], uint8_t* flg) {
   g_probeDiag = {};
   g_probeDiag.valid = true;
-  g_probeDiag.verBytesRead = 3;
+  g_probeDiag.verBytesRead = 7;
+  g_probeDiag.stockX3Protocol = true;
   pinMode(p.cs, OUTPUT);
   digitalWrite(p.cs, HIGH);
   pinMode(p.sclk, OUTPUT);
@@ -223,7 +226,9 @@ DisplayControllerVerdict probeX3DisplayController(const EpdProbePins& p, uint8_t
   epdClockDelay();
   pinMode(p.mosi, INPUT);  // stock releases SDA without enabling a pull-up
   delayMicroseconds(2);
-  for (uint8_t i = 0; i < 3; i++) {
+  // Stock clocks three bytes and selects on byte 2. Four more add 68 us of clock
+  // delays and show what the chip is: on a UC8179c ver[6] is CHIP_REV 0x0C (p. 32).
+  for (uint8_t i = 0; i < 7; i++) {
     uint8_t& b = g_probeDiag.ver[i];
     for (uint8_t bit = 0; bit < 8; bit++) {
       digitalWrite(p.sclk, LOW);
@@ -262,8 +267,8 @@ DisplayControllerVerdict probeX3DisplayController(const EpdProbePins& p, uint8_t
 // two cheap passes (~66 ms total, as before the doc-timing change) instead of
 // two 50 ms resets on every boot and wake.
 DisplayControllerVerdict probeDisplayController(const EpdProbePins& p, uint8_t verBytes[5], uint8_t* flg) {
-  uint8_t ver1[5] = {0};
-  uint8_t ver2[5] = {0};
+  uint8_t ver1[7] = {0};
+  uint8_t ver2[7] = {0};
   uint8_t flg1 = 0;
   const bool pass1 = runDisplayProbePass(p, ver1, &flg1, /*rstLowMs=*/1);
   delay(2);
@@ -277,8 +282,8 @@ DisplayControllerVerdict probeDisplayController(const EpdProbePins& p, uint8_t v
   // Diagnostics snapshot for locked units (persisted by firmware, e.g. to SD).
   g_probeDiag = {};
   g_probeDiag.valid = true;
-  g_probeDiag.verBytesRead = 5;
-  memcpy(g_probeDiag.ver, pass1 && pass2 ? ver2 : ver1, 5);
+  g_probeDiag.verBytesRead = 7;
+  memcpy(g_probeDiag.ver, pass1 && pass2 ? ver2 : ver1, 7);
   g_probeDiag.flg = flg1;
   g_probeDiag.promoted = false;
   g_probeDiag.mtpValid = false;
@@ -288,8 +293,9 @@ DisplayControllerVerdict probeDisplayController(const EpdProbePins& p, uint8_t v
   // Command Default Setting block (real PSR/TRES/GSST/CDI/TCON), product ID
   // and LUT version. Read whenever SOMETHING is driving the status line: on a
   // confirmed part it's diagnostics; on the fallback path below it is the
-  // discriminator itself. A part without RMTP (UC8253, SSD-family) floats the
-  // line and reads uniform garbage here.
+  // discriminator itself. A part that does not answer RMTP (SSD-family) floats
+  // the line and reads uniform garbage here; so does blank OTP. (The UC8253c
+  // does define 0xA2, UC8253c p. 38.)
   if (confirmed || flgDriven) {
     uint8_t raw[sizeof(g_probeDiag.mtp) + 1] = {0};
     epdCmdRead(p, UC81XX_CMD_RMTP, raw, sizeof(raw));
@@ -306,8 +312,9 @@ DisplayControllerVerdict probeDisplayController(const EpdProbePins& p, uint8_t v
   //   * a NON-UNIFORM dump that repeats byte-for-byte on a second read: the
   //     field UC8279d modules ship a BLANK MTP (all zeros except the LUT
   //     version stamp at 0x01A — never 0xA5), but the silicon still DRIVES
-  //     the RMTP readback. A UC8253 has no 0xA2 command, so its read floats
-  //     to a uniform pull-up pattern (field-confirmed FF); floating garbage
+  //     the RMTP readback. The original X3 (a UC8179c with blank OTP, by the
+  //     evidence in witchhunt-reader's docs/vendor/README.md) reads a uniform
+  //     FF here (field-confirmed); floating garbage
   //     can be non-uniform once but cannot repeat 48 bytes exactly.
   if (!confirmed && flgDriven && verAgree && verIsFloating(ver1) && ver1[0] == 0xFF && g_probeDiag.mtpValid) {
     if (g_probeDiag.mtp[0] == 0xA5) {
@@ -395,21 +402,22 @@ bool probeSaysUltraChip(uint8_t verOut[5]) {
   const DisplayControllerVerdict v = detectXteinkDisplayController(ver, &flg);
   memcpy(verOut, ver, 5);
   if (Serial) {
-    if (g_probeDiag.verBytesRead == 3) {
-      Serial.printf("[%lu] [XTDET] X3 stock probe VER=%02X %02X %02X BUSY-timeout=%u -> %s\n", millis(),
-                    ver[0], ver[1], ver[2], g_probeDiag.busyTimedOut,
+    const uint8_t* const v7 = g_probeDiag.ver;  // all seven; ver[6] is CHIP_REV on a UC8179c
+    if (g_probeDiag.stockX3Protocol) {
+      Serial.printf("[%lu] [XTDET] X3 stock probe VER=%02X %02X %02X %02X %02X %02X %02X BUSY-timeout=%u -> %s\n",
+                    millis(), v7[0], v7[1], v7[2], v7[3], v7[4], v7[5], v7[6], g_probeDiag.busyTimedOut,
                     v == DisplayControllerVerdict::Uc81xxConfirmed ? "UC8279"
                     : v == DisplayControllerVerdict::PrimaryAssumed ? "UC8253"
                                                                     : "unknown ID (UC8253 default)");
     } else {
-      Serial.printf("[%lu] [XTDET] bus probe VER=%02X %02X %02X %02X %02X FLG=%02X -> %s\n", millis(), ver[0], ver[1],
-                    ver[2], ver[3], ver[4], flg,
+      Serial.printf("[%lu] [XTDET] bus probe VER=%02X %02X %02X %02X %02X %02X %02X FLG=%02X -> %s\n", millis(),
+                    v7[0], v7[1], v7[2], v7[3], v7[4], v7[5], v7[6], flg,
                     v == DisplayControllerVerdict::Uc81xxConfirmed  ? "UltraChip"
                     : v == DisplayControllerVerdict::PrimaryAssumed ? "default controller"
                                                                     : "inconclusive (default)");
       // MTP header (RMTP 0xA2), read whenever the status line was driven: 0xA5 at
       // byte 0 = a UC part with a programmed MTP (the fallback discriminator);
-      // uniform FF/00 = no RMTP support (UC8253 / SSD-family) or unreadable.
+      // uniform FF/00 = no RMTP answer (SSD-family), blank OTP, or unreadable.
       if (g_probeDiag.mtpValid) {
         Serial.printf("[%lu] [XTDET] MTP[0x000..0x02F]:", millis());
         for (size_t i = 0; i < sizeof(g_probeDiag.mtp); i++) Serial.printf(" %02X", g_probeDiag.mtp[i]);

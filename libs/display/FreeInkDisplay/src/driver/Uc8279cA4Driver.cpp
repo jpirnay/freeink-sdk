@@ -52,7 +52,7 @@ void Uc8279cA4Driver::hardwareReset(EpdBus& bus) {
     bus.waitBusy(" A4 power-off");
     _screenOn = false;
   }
-  // EpdBus's generic 2-ms low pulse is too short for this panel.
+  // Its own reset: EpdBus::reset() holds 10 ms low now, and this panel's sequence was measured with these.
   const int8_t rst = bus.pins().rst;
   digitalWrite(rst, HIGH);
   delay(20);

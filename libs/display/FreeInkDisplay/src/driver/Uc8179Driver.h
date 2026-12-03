@@ -22,8 +22,9 @@
 // UltraChip UC8179 driven in KW mode (PSR KW/R=1): 1-bpp, DTM1 = OLD plane,
 // DTM2 = NEW plane, differential refresh — the same KW paradigm and command set
 // as the UC8279d X3 driver. It is a *separate* driver because the UC8179 needs
-// an explicit PLL / booster / VCOM bring-up that the UC8279d (pure-OTP) omits:
-// on OTP defaults alone the UC8179 never develops an image.
+// an explicit booster bring-up that the UC8279d (pure-OTP) omits: on OTP
+// defaults alone the UC8179 never develops an image. PLL and VCOM_DC are not
+// written for OTP refreshes; they stay at their power-on or OTP values.
 //
 // Recovered from the X4 Pro OEM firmware (UC8179_800x480 init FUN_4214dff8 /
 // full-update FUN_4214e584, via Ghidra). It runs the factory OTP waveforms
@@ -42,20 +43,20 @@ struct Uc8179Config {
   // PSR (0x00) byte 0, as written at INIT. The OEM writes 0x3B here (REG bit5=1)
   // and re-asserts (psr0 & 0xDF)=0x1B (REG=0 -> OTP LUTs) just before every PON.
   uint8_t psr0;
-  // PSR (0x00) byte 1.
+  // PSR (0x00) byte 1. PSR has one data byte; the chip ignores this one (UC8179c p. 40).
   uint8_t psr1;
   // PFS power-off sequence (cmd 0x03). (PLL is 0x30 and stays panel-programmed.)
   uint8_t pfs;
   // Booster soft-start (cmd 0x06), 4 bytes.
   uint8_t btst[4];
-  // Gate-scan selection (cmd 0xE1).
+  // Cmd 0xE1, sent by stock as "gate-scan selection"; not in the UC8179c command table (p. 11).
   uint8_t gateScan;
-  // CCSET cascade/output enable (cmd 0xE0).
+  // CCSET (cmd 0xE0). 0x02 sets TSFIX: TSSET replaces the sensor reading (p. 38).
   uint8_t ccset;
-  // TSSET forced temperature (cmd 0xE5) for a full refresh — selects the OTP
-  // waveform's frame count/rate.
+  // TSSET forced temperature (cmd 0xE5) for a full refresh: the OTP range whose
+  // waveform, frame rate and voltages run (p. 39, p. 48). 0x1E = 30 C.
   uint8_t tsset;
-  // TSSET (cmd 0xE5) for a fast/partial refresh (the OEM uses a different value).
+  // TSSET (cmd 0xE5) for a fast/partial refresh (the OEM uses 0x5A, a forced 90 C).
   uint8_t tssetFast;
   // CDI (0x50) byte0 asserted during a refresh (before DRF); byte1 is 0x07.
   uint8_t cdiActive;

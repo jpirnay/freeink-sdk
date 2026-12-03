@@ -22,7 +22,7 @@ struct Ssd1677Config {
   uint8_t booster[5];            // booster soft-start (CMD 0x0C)
   uint8_t driverOutputScan;      // CMD 0x01 base scan byte (0x02); mirrorY ORs TB
   uint8_t borderWaveformInit;    // CMD 0x3C value written during controller init
-  uint8_t halfRefreshTemp;       // temperature byte written for HALF refresh
+  uint8_t halfRefreshTemp;       // HALF's forced temperature (0x1A A[11:4]); 0x5A = 90 C (P 26/47, P 18/47)
   const unsigned char* grayLut;  // 110 bytes; stock Picco gray tables contain only 105 waveform bytes
   // Absolute Display Update Control 2 (0x22) sequence values, per refresh type.
   // 0 = use the driver's built-in X4 values (incremental, keeps the panel powered
