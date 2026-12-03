@@ -7,6 +7,7 @@
 #include "../lut/Uc8179Gray16Luts.h"
 #include "../lut/UltraChipDirectGrayLuts.h"
 #include "Gray16Canvas.h"
+#include "UltraChipSpi.h"
 #if FREEINK_ONE_PASS_TEXT_AA
 #include "../lut/X4ProTextAaLuts.h"
 
@@ -137,10 +138,8 @@ Uc8179Driver::Uc8179Driver(const Uc8179Config& cfg)
       _bufferSize(static_cast<uint32_t>(BoardConfig::ACTIVE.displayWidth / 8) * BoardConfig::ACTIVE.displayHeight) {}
 
 uint32_t Uc8179Driver::spiHz() const {
-  // The UC8179c sheet states "up to 20MHz" (p. 3), but its write timing (p. 59) asks for a 100 ns cycle, i.e.
-  // 10 MHz. Field X3 units (UC8179c) are reported to run 40 MHz, but a bench X3 at 40 MHz never saw BUSY end
-  // (2026-12-03). Unresolved, so the board profile decides.
-  return BoardConfig::ACTIVE.displaySpiHz != 0 ? BoardConfig::ACTIVE.displaySpiHz : 16000000;
+  // The profile's clock, capped at the UC8179c's stated 20 MHz (UltraChipSpi.h).
+  return ultraChipSpiHz(BoardConfig::ACTIVE.displaySpiHz);
 }
 
 PanelGeometry Uc8179Driver::geometry() const { return {_w, _h, _wb, _bufferSize}; }

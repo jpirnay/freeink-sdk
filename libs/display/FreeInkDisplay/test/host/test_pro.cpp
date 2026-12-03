@@ -1988,6 +1988,24 @@ static void testGray16Image() {
   assert(driver.first == 0x1E);
 }
 
+// UltraChip parts take the profile's clock up to the UC8179c's stated 20 MHz (p. 3); a C3 X4 promotes them under
+// its 40 MHz SSD1677 profile. The SSD1677 keeps the profile's clock.
+static void testUltraChipSpiCap() {
+  const uint32_t saved = BoardConfig::ACTIVE.displaySpiHz;
+  const uint32_t profiles[] = {40000000u, 20000000u, 10000000u, 0u};
+  const uint32_t expected[] = {20000000u, 20000000u, 10000000u, 16000000u};
+  for (size_t i = 0; i < 4; ++i) {
+    BoardConfig::ACTIVE.displaySpiHz = profiles[i];
+    Uc8179Driver uc8179; Uc8279X4Driver uc8279;
+    assert(uc8179.spiHz() == expected[i]);
+    assert(uc8279.spiHz() == expected[i]);
+  }
+  BoardConfig::ACTIVE.displaySpiHz = 40000000u;
+  Ssd1677Driver ssd;
+  assert(ssd.spiHz() == 40000000u);
+  BoardConfig::ACTIVE.displaySpiHz = saved;
+}
+
 int main(int argc, char** argv) {
   if (argc > 1 && std::strcmp(argv[1], "onepage") == 0) {
     testOnePage();
@@ -2004,6 +2022,7 @@ int main(int argc, char** argv) {
     std::puts("Sticky absolute capability, activation, power-down and B/W recovery passed");
     return 0;
   }
+  testUltraChipSpiCap();
   testGray16Image();
   testTextWaveforms();
   // The UC8179 keeps the fork's single push (testOnePassFrame), not upstream's combined base.

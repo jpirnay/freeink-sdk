@@ -5,6 +5,7 @@
 
 #include "../lut/Uc8253X3Luts.h"
 #include "../lut/UltraChipDirectGrayLuts.h"
+#include "UltraChipSpi.h"
 
 namespace freeink {
 namespace {
@@ -76,10 +77,8 @@ Uc8253X3Driver::Uc8253X3Driver(const Uc8253X3Config& cfg)
       _bufferSize(static_cast<uint32_t>(BoardConfig::ACTIVE.displayWidth / 8) * BoardConfig::ACTIVE.displayHeight) {}
 
 uint32_t Uc8253X3Driver::spiHz() const {
-  // The X3's chip is a UC8179c (the driver keeps its UC8253 name). Its sheet states "up to 20MHz" (p. 3) and a
-  // 100 ns write cycle (p. 59). Field units are reported to run 40 MHz, but a bench unit at 40 MHz never saw
-  // BUSY end (2026-12-03). Unresolved, so the board profile decides.
-  return BoardConfig::ACTIVE.displaySpiHz != 0 ? BoardConfig::ACTIVE.displaySpiHz : 16000000;
+  // The profile's clock, capped at the UC8179c's stated 20 MHz (UltraChipSpi.h).
+  return ultraChipSpiHz(BoardConfig::ACTIVE.displaySpiHz);
 }
 
 PanelGeometry Uc8253X3Driver::geometry() const { return {_w, _h, _wb, _bufferSize}; }

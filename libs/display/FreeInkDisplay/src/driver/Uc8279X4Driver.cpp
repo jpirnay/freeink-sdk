@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "../lut/Uc8279X3Luts.h"
+#include "UltraChipSpi.h"
 
 // Orientation of the visible-row stream, switchable per build for field A/B.
 // Defaults (0/0) = the stock convention, HARDWARE-CONFIRMED upright on a field
@@ -247,9 +248,8 @@ Uc8279X4Driver::Uc8279X4Driver(const Uc8279X4Config& cfg)
       _bufferSize(static_cast<uint32_t>(BoardConfig::ACTIVE.displayWidth / 8) * BoardConfig::ACTIVE.displayHeight) {}
 
 uint32_t Uc8279X4Driver::spiHz() const {
-  // No public UC8279 sheet. Its UC8179c sibling states "up to 20MHz" (p. 3) and a 100 ns write cycle (p. 59);
-  // on the X3 (UC8179c) the field and bench evidence at 40 MHz disagree (2026-12-03). The board profile decides.
-  return BoardConfig::ACTIVE.displaySpiHz != 0 ? BoardConfig::ACTIVE.displaySpiHz : 16000000;
+  // The profile's clock, capped at the UC8179c's stated 20 MHz (UltraChipSpi.h).
+  return ultraChipSpiHz(BoardConfig::ACTIVE.displaySpiHz);
 }
 
 PanelGeometry Uc8279X4Driver::geometry() const { return {_w, _h, _wb, _bufferSize}; }
