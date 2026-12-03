@@ -56,10 +56,10 @@ constexpr uint8_t CMD_PARTIAL_OUT = 0x92;         // PTOUT (partial refresh out)
 constexpr uint8_t CMD_VCOM_DATA_INTERVAL = 0x50;  // CDI
 constexpr uint8_t CMD_RESOLUTION = 0x61;          // TRES
 constexpr uint8_t CMD_GATE_SOURCE_START = 0x65;   // GSST (4 data bytes)
-constexpr uint8_t CMD_CCSET = 0xE0;               // CCSET (cascade/output enable)
-constexpr uint8_t CMD_GATE_SCAN = 0xE1;           // gate-scan selection
+constexpr uint8_t CMD_CCSET = 0xE0;               // CCSET: D1 TSFIX (use TSSET), D0 CCEN (p. 38)
+constexpr uint8_t CMD_GATE_SCAN = 0xE1;           // not in the UC8179c command table (p. 11); stock sends it
 constexpr uint8_t CMD_POWER_SAVE = 0xE3;          // PWS (VCOM/source line periods)
-constexpr uint8_t CMD_TSSET = 0xE5;               // TSSET (forced temperature; frame-rate lever)
+constexpr uint8_t CMD_TSSET = 0xE5;               // TSSET: forced temperature, picks the OTP range (p. 39, p. 48)
 
 constexpr uint8_t CDI_INTERVAL = 0x07;  // CDI byte1, constant
 constexpr uint8_t PLL_40_HZ = 0x05;
@@ -111,14 +111,14 @@ const Uc8179Config& uc8179DefaultConfig() {
   static const Uc8179Config cfg = {
       0x3F,                      // psr0: 0x3B + SHL for FreeInk's framebuffer orientation;
                                  // refresh re-asserts psr0 & 0xDF = 0x1F (OTP + SHL)
-      0x0A,                      // psr1
+      0x0A,                      // psr1: PSR has one data byte; the chip ignores this one (p. 40)
       0x20,                      // pfs (0x03 power-off sequence)
       {0x25, 0x25, 0x3C, 0x25},  // btst (0x06 booster soft-start)
       0x02,                      // gateScan (0xE1)
-      0x02,                      // ccset (0xE0)
-      0x1E,                      // tsset (0xE5) full refresh (forced-temperature value)
-      0x5A,                      // tssetFast (0xE5) fast refresh — REQUIRED: this is the
-                                 // frame-rate lever that makes the partial shorter (per RE)
+      0x02,                      // ccset (0xE0): TSFIX, so TSSET replaces the sensor reading (p. 38)
+      0x1E,                      // tsset (0xE5) full refresh: a forced 30 C
+      0x5A,                      // tssetFast (0xE5) fast refresh: a forced 90 C. REQUIRED: the OTP range
+                                 // it selects holds the short partial waveform (per RE)
       0x29,                      // cdiActive (0x50, during refresh)
       0xA9,                      // cdiIdle (0x50, restored after)
       600,                       // tresHeight — panel addressed 800x600 (480 visible)
@@ -137,7 +137,9 @@ Uc8179Driver::Uc8179Driver(const Uc8179Config& cfg)
       _bufferSize(static_cast<uint32_t>(BoardConfig::ACTIVE.displayWidth / 8) * BoardConfig::ACTIVE.displayHeight) {}
 
 uint32_t Uc8179Driver::spiHz() const {
-  // UC8179 serial write timing is rated to 20 MHz, same as the rest of the family.
+  // The UC8179c sheet states "up to 20MHz" (p. 3), but its write timing (p. 59) asks for a 100 ns cycle, i.e.
+  // 10 MHz. X3 units (UC8179c) in the field have run at 40 MHz for months (reported 2026-12-03), so neither figure is a hard limit.
+  // The board profile decides.
   return BoardConfig::ACTIVE.displaySpiHz != 0 ? BoardConfig::ACTIVE.displaySpiHz : 16000000;
 }
 
@@ -208,6 +210,9 @@ void Uc8179Driver::configureDirectGrayscale(EpdBus& bus) {
   bus.data(static_cast<uint8_t>((config[0] & 8) | (config[1] >> 6)));
   bus.cmd(0x30);
   bus.data(static_cast<uint8_t>(config[0] >> 4));
+  // PWR bytes 1 and 2 are swapped against the sheet (p. 13: VSR/VS/VG enables, then VCOM_SLEW|VG_LVL) and
+  // against the 16-level pass (Uc8179Gray16Luts.h). Kept as the OEM loader sends it; no firmware path reaches
+  // GrayscaleMode::Direct.
   bus.cmd(0x01);
   bus.data(0x17);
   bus.data(static_cast<uint8_t>(config[0] & 7));
@@ -463,13 +468,15 @@ void Uc8179Driver::startBwRefresh(EpdBus& bus, bool fast) {
   bus.cmd(CMD_CCSET);
   bus.data(_cfg.ccset);  // 0x02
   bus.cmd(CMD_TSSET);
-  bus.data(fast ? _cfg.tssetFast : _cfg.tsset);  // fast 0x5A (frame lever) / full 0x1E
+  bus.data(fast ? _cfg.tssetFast : _cfg.tsset);  // fast 0x5A (90 C range) / full 0x1E (30 C)
   bus.cmd(CMD_PANEL_SETTING);
   bus.data(static_cast<uint8_t>(_cfg.psr0 & 0xDF));  // 0x1F: REG cleared -> OTP + SHL
   bus.data(_cfg.psr1);
   if (fast) {
     // Fast-only: PFS/gate-scan re-assert. Full omits these; without them the OTP
-    // waveform runs at the full frame count (same duration + garbled).
+    // waveform runs at the full frame count (same duration + garbled). PFS is only the
+    // source-to-gate power-off interval (p. 15) and registers persist, so if one of the
+    // two matters it is the undocumented 0xE1.
     bus.cmd(CMD_PFS);
     bus.data(_cfg.pfs);  // 0x03 <- 0x20
     bus.cmd(CMD_GATE_SCAN);

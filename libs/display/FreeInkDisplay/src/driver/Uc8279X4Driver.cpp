@@ -247,7 +247,8 @@ Uc8279X4Driver::Uc8279X4Driver(const Uc8279X4Config& cfg)
       _bufferSize(static_cast<uint32_t>(BoardConfig::ACTIVE.displayWidth / 8) * BoardConfig::ACTIVE.displayHeight) {}
 
 uint32_t Uc8279X4Driver::spiHz() const {
-  // UC8279 serial write timing is rated to 20 MHz, same as the rest of the family.
+  // No public UC8279 sheet. Its UC8179c sibling states "up to 20MHz" (p. 3) and a 100 ns write cycle (p. 59);
+  // X3 units (UC8179c) in the field have run at 40 MHz for months (reported 2026-12-03). The board profile decides.
   return BoardConfig::ACTIVE.displaySpiHz != 0 ? BoardConfig::ACTIVE.displaySpiHz : 16000000;
 }
 

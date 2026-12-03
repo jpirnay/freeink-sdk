@@ -39,7 +39,9 @@ struct EpdProbePins {
 };
 
 // UC81xx read-capable registers (UC8179 / UC8279d datasheets, identical layout).
-constexpr uint8_t UC81XX_CMD_VER = 0x70;   // reserved 0x00, CHIP_VER, LUT_VER[23:0]
+// VER layouts: UC8253c (p. 33) reserved, CHIP_REV fixed 0x09, LUT_REV[23:0]; UC8179c (p. 32) PROD_REV[23:0],
+// LUT_REV[23:0], CHIP_REV fixed 0x0C. The matchers below key on the bytes, not on either layout.
+constexpr uint8_t UC81XX_CMD_VER = 0x70;
 constexpr uint8_t UC81XX_CMD_FLG = 0x71;   // status; BUSY_N (D0) = 1 when idle
 constexpr uint8_t UC81XX_CMD_RMTP = 0xA2;  // bulk MTP read: 1 dummy byte, then MTP[0..n]
 
@@ -90,9 +92,9 @@ void epdCmdRead(const EpdProbePins& p, uint8_t cmd, uint8_t* out, uint8_t len) {
   pinMode(p.mosi, OUTPUT);
 }
 
-// The UC81xx VER signature: a leading reserved 0x00, then a CHIP_VER byte
-// (datasheet default 0x03, MTP-programmed so not pinned to that exact value)
-// that is neither a floating-low nor a floating-high bus. A released SDA reads
+// The UC81xx VER signature: a leading 0x00, then a byte (PROD_REV[15:8] on the
+// UC8179c, MTP-programmed so not pinned to any value) that is neither a
+// floating-low nor a floating-high bus. A released SDA reads
 // back all-0x00 or all-0xFF through the pull-up, and neither the UC8253 nor the
 // SSD1677 answers 0x70 with this shape (the SSD-family has no such read), so a
 // additionally report idle (BUSY_N=1) without being a floating pattern.
@@ -288,8 +290,9 @@ DisplayControllerVerdict probeDisplayController(const EpdProbePins& p, uint8_t v
   // Command Default Setting block (real PSR/TRES/GSST/CDI/TCON), product ID
   // and LUT version. Read whenever SOMETHING is driving the status line: on a
   // confirmed part it's diagnostics; on the fallback path below it is the
-  // discriminator itself. A part without RMTP (UC8253, SSD-family) floats the
-  // line and reads uniform garbage here.
+  // discriminator itself. A part that does not answer RMTP (SSD-family) floats
+  // the line and reads uniform garbage here; so does blank OTP. (The UC8253c
+  // does define 0xA2, UC8253c p. 38.)
   if (confirmed || flgDriven) {
     uint8_t raw[sizeof(g_probeDiag.mtp) + 1] = {0};
     epdCmdRead(p, UC81XX_CMD_RMTP, raw, sizeof(raw));
@@ -306,8 +309,9 @@ DisplayControllerVerdict probeDisplayController(const EpdProbePins& p, uint8_t v
   //   * a NON-UNIFORM dump that repeats byte-for-byte on a second read: the
   //     field UC8279d modules ship a BLANK MTP (all zeros except the LUT
   //     version stamp at 0x01A — never 0xA5), but the silicon still DRIVES
-  //     the RMTP readback. A UC8253 has no 0xA2 command, so its read floats
-  //     to a uniform pull-up pattern (field-confirmed FF); floating garbage
+  //     the RMTP readback. The original X3 (a UC8179c with blank OTP, by the
+  //     evidence in witchhunt-reader's docs/vendor/README.md) reads a uniform
+  //     FF here (field-confirmed); floating garbage
   //     can be non-uniform once but cannot repeat 48 bytes exactly.
   if (!confirmed && flgDriven && verAgree && verIsFloating(ver1) && ver1[0] == 0xFF && g_probeDiag.mtpValid) {
     if (g_probeDiag.mtp[0] == 0xA5) {
@@ -409,7 +413,7 @@ bool probeSaysUltraChip(uint8_t verOut[5]) {
                                                                     : "inconclusive (default)");
       // MTP header (RMTP 0xA2), read whenever the status line was driven: 0xA5 at
       // byte 0 = a UC part with a programmed MTP (the fallback discriminator);
-      // uniform FF/00 = no RMTP support (UC8253 / SSD-family) or unreadable.
+      // uniform FF/00 = no RMTP answer (SSD-family), blank OTP, or unreadable.
       if (g_probeDiag.mtpValid) {
         Serial.printf("[%lu] [XTDET] MTP[0x000..0x02F]:", millis());
         for (size_t i = 0; i < sizeof(g_probeDiag.mtp); i++) Serial.printf(" %02X", g_probeDiag.mtp[i]);
