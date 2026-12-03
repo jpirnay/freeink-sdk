@@ -29,12 +29,23 @@ void reset(BoardConfig::Board board, std::vector<uint8_t> ver, bool high = true)
   levels.fill(HIGH);
   modes.fill(INPUT);
   commands.clear(); resets.clear(); resetLevels.clear();
+  // Every probe reads seven VER bytes; what a test does not spell out reads as
+  // a blank OTP / pulled-up line.
+  ver.resize(7, 0xFF);
   replies = {{0x70, ver}, {0x71, {0x13}}, {0xA2, std::vector<uint8_t>(49, 0)}};
+}
+
+bool diagVerIsReply() {
+  const auto& diag = freeink::getXteinkDisplayProbeDiag();
+  const auto& reply = replies.at(0x70);
+  for (size_t i = 0; i < 7; i++)
+    if (diag.ver[i] != reply[i]) return false;
+  return true;
 }
 
 void checkX3Wire() {
   assert(commands == std::vector<int>{0x70});
-  assert(samples == 24);
+  assert(samples == 56);
   assert(resets == (std::vector<unsigned long>{0, 10, 60}));
   assert(resetLevels == (std::vector<int>{HIGH, LOW, HIGH}));
   assert(holds == 1);
@@ -42,8 +53,8 @@ void checkX3Wire() {
   assert(modes[pins.cs] == INPUT_PULLUP && levels[pins.cs] == HIGH);
   assert(modes[pins.dc] == INPUT && modes[pins.rst] == INPUT);
   const auto& diag = freeink::getXteinkDisplayProbeDiag();
-  assert(diag.valid && diag.verBytesRead == 3);
-  assert(diag.ver[3] == 0 && diag.ver[4] == 0 && diag.flg == 0);
+  assert(diag.valid && diag.verBytesRead == 7 && diagVerIsReply() && diag.stockX3Protocol);
+  assert(diag.flg == 0);
   assert(!diag.mtpValid);
   for (auto byte : diag.mtp) assert(byte == 0);
 }
@@ -85,7 +96,7 @@ int main() {
 
   reset(B::XteinkX3, {0,0,0x66});
   assert(detectXteinkDisplayController(ver, &flg) == V::Uc81xxConfirmed);
-  assert(ver[2] == 0x66 && ver[3] == 0 && ver[4] == 0 && flg == 0);
+  assert(ver[2] == 0x66 && ver[3] == 0xFF && ver[4] == 0xFF && flg == 0);
   assert(now == 111 && !getXteinkDisplayProbeDiag().busyTimedOut);
   checkX3Wire();
 
@@ -109,6 +120,14 @@ int main() {
     checkX3Wire();
   }
 
+  // The original X3 (a UC8179c with blank OTP): blank PROD_REV and LUT_REV,
+  // then CHIP_REV 0x0C (UC8179c p. 32). Stock's verdict, on byte 2, stays the
+  // default.
+  reset(B::XteinkX3, {0xff,0xff,0xff,0xff,0xff,0xff,0x0c});
+  assert(detectXteinkDisplayController() == V::PrimaryAssumed);
+  assert(getXteinkDisplayProbeDiag().ver[6] == 0x0C);
+  checkX3Wire();
+
   // Explicit X3 API must work before ACTIVE has been switched from X4.
   reset(B::XteinkX4, {0,0,0x66});
   pins = BoardConfig::XTEINK_X3.display;
@@ -122,11 +141,15 @@ int main() {
   assert(getXteinkDisplayProbeDiag().promoted);
   checkX3Wire();
 
-  // X4 retains its five-byte/two-pass low-clock protocol and diagnostics.
-  reset(B::XteinkX4, {0,0,1,0xff,0xff}, false);
+  // X4 retains its two-pass low-clock protocol and diagnostics; the matchers
+  // still use five bytes. The X4 Pro's observed five, then two more as the
+  // UC8179c sheet lays them out (CHIP_REV 0x0C last, p. 32); no device has
+  // shown the last two yet.
+  reset(B::XteinkX4, {0,0,1,0xff,0xff,0xff,0x0c}, false);
   assert(detectXteinkDisplayController() == V::Uc81xxConfirmed);
   assert(commands == (std::vector<int>{0x71,0x70,0x71,0x70,0xA2}));
-  assert(getXteinkDisplayProbeDiag().verBytesRead == 5);
+  assert(getXteinkDisplayProbeDiag().verBytesRead == 7 && diagVerIsReply());
+  assert(!getXteinkDisplayProbeDiag().stockX3Protocol);
   assert(getXteinkDisplayProbeDiag().mtpValid);
   // Stock panel table IDs, including the BOE 4.28 glass (0x40 UC8179,
   // 0x41/0x42 UC8279 D/E).

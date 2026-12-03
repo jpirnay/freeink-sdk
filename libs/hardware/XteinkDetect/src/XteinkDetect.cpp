@@ -120,7 +120,7 @@ bool matchUc81xx(const uint8_t ver[5], uint8_t flg) {
   return !verIsFloating(ver);
 }
 
-bool runDisplayProbePass(const EpdProbePins& p, uint8_t ver[5], uint8_t* flg, uint8_t rstLowMs) {
+bool runDisplayProbePass(const EpdProbePins& p, uint8_t ver[7], uint8_t* flg, uint8_t rstLowMs) {
   pinMode(p.cs, OUTPUT);
   digitalWrite(p.cs, HIGH);
   pinMode(p.sclk, OUTPUT);
@@ -157,7 +157,7 @@ bool runDisplayProbePass(const EpdProbePins& p, uint8_t ver[5], uint8_t* flg, ui
 
   uint8_t flgByte = 0;
   epdCmdRead(p, UC81XX_CMD_FLG, &flgByte, 1);
-  epdCmdRead(p, UC81XX_CMD_VER, ver, 5);
+  epdCmdRead(p, UC81XX_CMD_VER, ver, 7);  // the matchers use ver[0..4]; ver[6] is CHIP_REV on a UC8179c
   if (flg) *flg = flgByte;
   return matchUc81xx(ver, flgByte);
 }
@@ -184,7 +184,8 @@ void releaseDisplayPins(const EpdProbePins& p) {
 DisplayControllerVerdict probeX3DisplayController(const EpdProbePins& p, uint8_t verBytes[5], uint8_t* flg) {
   g_probeDiag = {};
   g_probeDiag.valid = true;
-  g_probeDiag.verBytesRead = 3;
+  g_probeDiag.verBytesRead = 7;
+  g_probeDiag.stockX3Protocol = true;
   pinMode(p.cs, OUTPUT);
   digitalWrite(p.cs, HIGH);
   pinMode(p.sclk, OUTPUT);
@@ -225,7 +226,9 @@ DisplayControllerVerdict probeX3DisplayController(const EpdProbePins& p, uint8_t
   epdClockDelay();
   pinMode(p.mosi, INPUT);  // stock releases SDA without enabling a pull-up
   delayMicroseconds(2);
-  for (uint8_t i = 0; i < 3; i++) {
+  // Stock clocks three bytes and selects on byte 2. Four more add 68 us of clock
+  // delays and show what the chip is: on a UC8179c ver[6] is CHIP_REV 0x0C (p. 32).
+  for (uint8_t i = 0; i < 7; i++) {
     uint8_t& b = g_probeDiag.ver[i];
     for (uint8_t bit = 0; bit < 8; bit++) {
       digitalWrite(p.sclk, LOW);
@@ -264,8 +267,8 @@ DisplayControllerVerdict probeX3DisplayController(const EpdProbePins& p, uint8_t
 // two cheap passes (~66 ms total, as before the doc-timing change) instead of
 // two 50 ms resets on every boot and wake.
 DisplayControllerVerdict probeDisplayController(const EpdProbePins& p, uint8_t verBytes[5], uint8_t* flg) {
-  uint8_t ver1[5] = {0};
-  uint8_t ver2[5] = {0};
+  uint8_t ver1[7] = {0};
+  uint8_t ver2[7] = {0};
   uint8_t flg1 = 0;
   const bool pass1 = runDisplayProbePass(p, ver1, &flg1, /*rstLowMs=*/1);
   delay(2);
@@ -279,8 +282,8 @@ DisplayControllerVerdict probeDisplayController(const EpdProbePins& p, uint8_t v
   // Diagnostics snapshot for locked units (persisted by firmware, e.g. to SD).
   g_probeDiag = {};
   g_probeDiag.valid = true;
-  g_probeDiag.verBytesRead = 5;
-  memcpy(g_probeDiag.ver, pass1 && pass2 ? ver2 : ver1, 5);
+  g_probeDiag.verBytesRead = 7;
+  memcpy(g_probeDiag.ver, pass1 && pass2 ? ver2 : ver1, 7);
   g_probeDiag.flg = flg1;
   g_probeDiag.promoted = false;
   g_probeDiag.mtpValid = false;
@@ -399,15 +402,16 @@ bool probeSaysUltraChip(uint8_t verOut[5]) {
   const DisplayControllerVerdict v = detectXteinkDisplayController(ver, &flg);
   memcpy(verOut, ver, 5);
   if (Serial) {
-    if (g_probeDiag.verBytesRead == 3) {
-      Serial.printf("[%lu] [XTDET] X3 stock probe VER=%02X %02X %02X BUSY-timeout=%u -> %s\n", millis(),
-                    ver[0], ver[1], ver[2], g_probeDiag.busyTimedOut,
+    const uint8_t* const v7 = g_probeDiag.ver;  // all seven; ver[6] is CHIP_REV on a UC8179c
+    if (g_probeDiag.stockX3Protocol) {
+      Serial.printf("[%lu] [XTDET] X3 stock probe VER=%02X %02X %02X %02X %02X %02X %02X BUSY-timeout=%u -> %s\n",
+                    millis(), v7[0], v7[1], v7[2], v7[3], v7[4], v7[5], v7[6], g_probeDiag.busyTimedOut,
                     v == DisplayControllerVerdict::Uc81xxConfirmed ? "UC8279"
                     : v == DisplayControllerVerdict::PrimaryAssumed ? "UC8253"
                                                                     : "unknown ID (UC8253 default)");
     } else {
-      Serial.printf("[%lu] [XTDET] bus probe VER=%02X %02X %02X %02X %02X FLG=%02X -> %s\n", millis(), ver[0], ver[1],
-                    ver[2], ver[3], ver[4], flg,
+      Serial.printf("[%lu] [XTDET] bus probe VER=%02X %02X %02X %02X %02X %02X %02X FLG=%02X -> %s\n", millis(),
+                    v7[0], v7[1], v7[2], v7[3], v7[4], v7[5], v7[6], flg,
                     v == DisplayControllerVerdict::Uc81xxConfirmed  ? "UltraChip"
                     : v == DisplayControllerVerdict::PrimaryAssumed ? "default controller"
                                                                     : "inconclusive (default)");

@@ -22,16 +22,25 @@ profile still names X4. `detectXteinkDisplayController()` uses the same X3
 protocol when either X3 profile is already active.
 
 The probe follows stock V6.3.15: RESET high 10 ms, low 50 ms, high 50 ms;
-wait up to 300 ms for BUSY high; release SDA to input and read three bytes of
-**VER (0x70)**, sampling after SCLK rises. A BUSY timeout is recorded but does
-not suppress the read, as in stock firmware. The third byte selects the panel:
+wait up to 300 ms for BUSY high; release SDA to input and read **VER (0x70)**,
+sampling after SCLK rises. Stock reads three bytes; we read seven, the whole
+register, for the diagnostics. A BUSY timeout is recorded but does not suppress
+the read, as in stock firmware. The third byte selects the panel, as in stock:
 `0x66` confirms UC8279, `0xFF` assumes UC8253, other IDs are inconclusive and
 leave the default UC8253 selected. FLG and MTP are not read or required.
 
-The legacy five-byte VER out-param contains the three read bytes and two zeros;
-the FLG out-param is zero (not sampled). Diagnostics expose `verBytesRead=3`
-and `busyTimedOut`. Boot logs show `[XTDET] X3 stock probe VER=...` with the
-selection and timeout status. X4-family probes retain their existing protocol.
+The original X3's chip is a UC8179c, which the UC8253 driver runs. Its VER is
+PROD_REV[23:0], LUT_REV[23:0] and then CHIP_REV, fixed at `0x0C` (UC8179c
+datasheet p. 32). A UC8253c lays VER out differently, with CHIP_REV fixed at
+`0x09` (UC8253c p. 33). Stock's three bytes stop short of the UC8179c's
+CHIP_REV; seven reach it.
+
+The legacy five-byte VER out-param contains the first five bytes read; the FLG
+out-param is zero (not sampled). Diagnostics expose all seven bytes,
+`verBytesRead=7`, `stockX3Protocol` and `busyTimedOut`. Boot logs show
+`[XTDET] X3 stock probe VER=...` with all seven bytes, the selection and the
+timeout status. X4-family probes keep their two-pass protocol and now also read
+seven bytes; their matchers still use the first five.
 
 Hardware validation remains necessary: collect these logs on affected units
 and check cold boot and sleep/wake. This change updates identification only;

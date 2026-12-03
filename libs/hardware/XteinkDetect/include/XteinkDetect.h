@@ -45,17 +45,19 @@ bool detectXteinkIsX3();
 // Newer X3 production units ship a UC8279d panel controller instead of the
 // UC8253 (same board, glass and pinout). Follows stock X3 V6.3.15: RESET high
 // 10 ms / low 50 ms / high 50 ms, wait up to 300 ms for BUSY high, then read
-// three VER (0x70) bytes with SDA sampled while SCLK is high. Byte 2 = 0x66
-// selects UC8279; 0xFF assumes UC8253; other IDs are Inconclusive (use UC8253).
-// A BUSY timeout is diagnostic and does not suppress the read, matching stock.
-// No FLG/MTP signature is required. Safe before FreeInkDisplay::begin(); pins
-// are released afterwards and the driver re-resets the panel.
+// VER (0x70) bytes with SDA sampled while SCLK is high: stock reads three, we
+// read seven for the diagnostics. Byte 2 = 0x66 selects UC8279; 0xFF assumes
+// the UC8253 driver (the original X3's chip is a UC8179c); other IDs are
+// Inconclusive (use UC8253). A BUSY timeout is diagnostic and does not
+// suppress the read, matching stock. No FLG/MTP signature is required. Safe
+// before FreeInkDisplay::begin(); pins are released afterwards and the driver
+// re-resets the panel.
 enum class X3DisplayVerdict : uint8_t { Uc8253Assumed, Uc8279Confirmed, Inconclusive };
 
 // Probe using the fixed X3 pins, independent of the current ACTIVE profile.
-// Reports three raw VER bytes with the remaining two zero-filled. The legacy
-// FLG out-param is zero (not read). Only meaningful on a confirmed X3; without
-// FREEINK_DEVICE_X3 this is a no-op returning Uc8253Assumed.
+// Reports the first five raw VER bytes (all seven are in the probe diag). The
+// legacy FLG out-param is zero (not read). Only meaningful on a confirmed X3;
+// without FREEINK_DEVICE_X3 this is a no-op returning Uc8253Assumed.
 X3DisplayVerdict detectX3DisplayController(uint8_t verBytes[5] = nullptr, uint8_t* flg = nullptr);
 
 // --- Board-agnostic display-controller fingerprint ---------------------------
@@ -79,7 +81,9 @@ DisplayControllerVerdict detectXteinkDisplayController(uint8_t verBytes[5] = nul
 // until a probe has run (`valid` false).
 struct XteinkDisplayProbeDiag {
   bool valid = false;        // a probe has run this boot
-  uint8_t ver[5] = {0};      // VER (0x70) bytes from the authoritative pass
+  // VER (0x70) bytes from the authoritative pass, verBytesRead of them. On a
+  // UC8179c the seventh is CHIP_REV, fixed at 0x0C (UC8179c p. 32).
+  uint8_t ver[7] = {0};
   uint8_t flg = 0;           // FLG (0x71) status byte from pass 1
   uint8_t verdict = 0;       // DisplayControllerVerdict as its raw value
   bool promoted = false;     // applyXteinkDisplayController() switched drivers
@@ -91,10 +95,12 @@ struct XteinkDisplayProbeDiag {
   // the panel shows nothing.
   bool mtpValid = false;
   uint8_t mtp[48] = {0};
-  // X3 reads only three VER bytes and leaves flg/mtp zero (not sampled).
-  // X4-family probes read five VER bytes plus FLG and may capture MTP.
+  // Both paths read seven VER bytes; the verdicts use the bytes stock uses
+  // (X3: byte 2; X4 family: bytes 0-4). X3 leaves flg/mtp zero (not sampled).
+  // X4-family probes also read FLG and may capture MTP.
   uint8_t verBytesRead = 0;
-  bool busyTimedOut = false;  // bounded stock X3 identification wait expired
+  bool stockX3Protocol = false;  // the stock X3 read ran (X3, X4C): no FLG, no MTP
+  bool busyTimedOut = false;     // bounded stock X3 identification wait expired
 };
 const XteinkDisplayProbeDiag& getXteinkDisplayProbeDiag();
 
