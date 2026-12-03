@@ -56,9 +56,11 @@ constexpr InitCmd kStickyInit[] = {
     {0xE9, 1, 0, true, {0x01}},
 };
 
-// Stock's OTP waveform codes (0xE6) for 21..30 C: full 0xEE, partial 0x19.
-// Fixed room-temperature bucket. Stock reads the panel temperature
-// (CMD 0x40, a half-duplex read the shared SPI bus can't do mid-run) and picks
+// Stock's waveform selectors for 21..30 C: full 0xEE, partial 0x19. They are forced
+// temperatures (TS_SET 0xE6, 1 C per step, two's complement; SSD2677 p. 26), which pick
+// the panel's OTP range: 0x19 = 25 C, 08/0F/19/23 = 8/15/25/35 C, E8/EB/EE/F1 =
+// -24/-21/-18/-15 C, 0xFA = -6 C. Fixed room-temperature bucket. Stock reads the panel
+// temperature (CMD 0x40, a half-duplex read the shared SPI bus can't do mid-run) and picks
 // E8/EB/EE/F1 and 08/0F/19/23 by <11/11-20/21-30/>=31 C.
 constexpr uint8_t OTP_FULL_ROOM = 0xEE;
 constexpr uint8_t OTP_FAST_ROOM = 0x19;
@@ -172,7 +174,7 @@ void Ssd2677Driver::initPanel(EpdBus& bus) {
   _imageRetained = false;
 }
 
-// Sticky: select the OTP waveform for the next frame (stock
+// Sticky: select the OTP waveform for the next frame by its forced temperature (stock
 // ssd2677_latch_*_waveform). Stock re-runs reset + init whenever the waveform
 // changes, then latches it before the frame data.
 void Ssd2677Driver::latchOtpWaveform(EpdBus& bus, uint8_t code) {
