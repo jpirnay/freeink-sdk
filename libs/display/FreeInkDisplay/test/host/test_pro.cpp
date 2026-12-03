@@ -1946,12 +1946,12 @@ static void testGray16Image() {
     bool turnOff = false, fast = false, captureFirst = false;
     uint8_t first = 0;
     bool supportsGray16Image() const override { return true; }
-    bool displayGray16Image(EpdBus&, const uint8_t* l, bool off, bool f) override {
+    bool displayGray16Image(EpdBus&, const uint8_t* l, RefreshMode mode, bool off) override {
       ++draws;
       levels = l;
       if (captureFirst) first = l[0];
       turnOff = off;
-      fast = f;
+      fast = mode == RefreshMode::Fast;
       return true;
     }
   };
@@ -1972,19 +1972,20 @@ static void testGray16Image() {
   assert(display.supportsGray16Image());
   assert(!display.displayGray16Image(nullptr) && driver.draws == 0);
   assert(display.displayGray16Image(image) && driver.levels == image && driver.turnOff && !driver.fast);
-  assert(display.displayGray16Image(image, false, true) && !driver.turnOff && driver.fast && driver.draws == 2);
-  // Inverted output: levels reach the driver complemented, every pixel is
-  // driven on the first frame after the change, and the caller's image is restored.
+  assert(display.displayGray16Image(image, FreeInkDisplay::FAST_REFRESH, false) && !driver.turnOff && driver.fast && driver.draws == 2);
+  // Inverted output has no 16-level image (FreeInkDisplay.h, supportsGray16Image): the call is
+  // refused, the driver is not reached and the caller's image is left as it was.
   const size_t imageBytes = static_cast<size_t>(display.getDisplayWidth() / 2) * display.getDisplayHeight();
   std::vector<uint8_t> big(imageBytes, 0x1E);
   driver.captureFirst = true;
   display.setInverted(true);
-  assert(display.supportsGray16Image());
-  assert(display.displayGray16Image(big.data(), true, true) && driver.draws == 3);
-  assert(driver.first == 0xE1 && !driver.fast && big[0] == 0x1E && big[imageBytes - 1] == 0x1E);
-  assert(display.displayGray16Image(big.data(), true, true) && driver.fast && driver.first == 0xE1);
+  assert(!display.supportsGray16Image());
+  assert(!display.displayGray16Image(big.data(), FreeInkDisplay::FAST_REFRESH, true) && driver.draws == 2);
+  assert(big[0] == 0x1E && big[imageBytes - 1] == 0x1E);
   display.setInverted(false);
-  assert(display.displayGray16Image(big.data(), true, true) && driver.first == 0x1E && !driver.fast);
+  assert(display.supportsGray16Image());
+  assert(display.displayGray16Image(big.data(), FreeInkDisplay::FAST_REFRESH, true) && driver.draws == 3);
+  assert(driver.first == 0x1E);
 }
 
 int main(int argc, char** argv) {
