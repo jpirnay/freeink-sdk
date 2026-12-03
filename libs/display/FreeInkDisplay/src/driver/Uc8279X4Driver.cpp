@@ -248,7 +248,7 @@ Uc8279X4Driver::Uc8279X4Driver(const Uc8279X4Config& cfg)
 
 uint32_t Uc8279X4Driver::spiHz() const {
   // No public UC8279 sheet. Its UC8179c sibling states "up to 20MHz" (p. 3) and a 100 ns write cycle (p. 59);
-  // X3 units (UC8179c) in the field have run at 40 MHz for months (reported 2026-12-03). The board profile decides.
+  // on the X3 (UC8179c) the field and bench evidence at 40 MHz disagree (2026-12-03). The board profile decides.
   return BoardConfig::ACTIVE.displaySpiHz != 0 ? BoardConfig::ACTIVE.displaySpiHz : 16000000;
 }
 

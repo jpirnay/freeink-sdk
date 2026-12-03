@@ -1187,10 +1187,10 @@ constexpr uint32_t XTEINK_DISPLAY_SPI_HZ = 10000000u;
 // controller varies by batch and its bring-up is still in progress. The X3 is a
 // different case — it is shipped, it is device-validated at 20 MHz (its chip is a
 // UC8179c, whose sheet states 20 MHz on p. 3 but asks for a 100 ns write cycle,
-// 10 MHz, on p. 59; X3 units in the field have run 40 MHz for months, reported 2026-12-03), and halving its
-// clock roughly doubles the plane-write time on a 792x528 panel: ~21 ms -> ~42 ms
-// of the refresh, paid
-// on every page turn by users who are not the reason this resync happened.
+// 10 MHz, on p. 59; field and bench evidence at 40 MHz disagree, 2026-12-03), and
+// halving its clock roughly doubles the plane-write time on a 792x528 panel:
+// ~21 ms -> ~42 ms of the refresh, paid on every page turn by users who are not
+// the reason this resync happened.
 //
 // Not a disagreement with upstream, just a refusal to change a validated board
 // as a side effect of a merge done for a different one. Revisit deliberately,

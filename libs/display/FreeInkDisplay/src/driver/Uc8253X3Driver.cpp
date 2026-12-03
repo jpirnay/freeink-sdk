@@ -77,7 +77,8 @@ Uc8253X3Driver::Uc8253X3Driver(const Uc8253X3Config& cfg)
 
 uint32_t Uc8253X3Driver::spiHz() const {
   // The X3's chip is a UC8179c (the driver keeps its UC8253 name). Its sheet states "up to 20MHz" (p. 3) and a
-  // 100 ns write cycle (p. 59); X3 units in the field have run at 40 MHz for months (reported 2026-12-03). The board profile decides.
+  // 100 ns write cycle (p. 59). Field units are reported to run 40 MHz, but a bench unit at 40 MHz never saw
+  // BUSY end (2026-12-03). Unresolved, so the board profile decides.
   return BoardConfig::ACTIVE.displaySpiHz != 0 ? BoardConfig::ACTIVE.displaySpiHz : 16000000;
 }
 
