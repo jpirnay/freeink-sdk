@@ -39,6 +39,11 @@ constexpr uint16_t CTRL_W = 240;
 constexpr uint16_t CTRL_H = 416;
 constexpr uint16_t CTRL_WB = CTRL_W / 8;  // 30
 
+// The extra settle after the reset before each refresh. The UC8253c asks for a 50 us low pulse (p. 6) and more than
+// 1 ms before the first command (p. 44), and EpdBus::reset() holds 10 ms of each. begin() keeps its 200 ms; before
+// each refresh the same 200 ms came on top of the reset's own 30.
+constexpr uint16_t kRefreshResetSettleMs = 0;
+
 // How long a deferred start looks for BUSY to drop after the refresh command: the grace EpdBus::waitBusy()
 // gives an active-low BUSY.
 constexpr unsigned long BUSY_ASSERT_MS = 100;
@@ -218,7 +223,7 @@ bool Uc8253MurphyDriver::displayStart(EpdBus& bus, const uint8_t* fb, const uint
   // every refresh. The UC8253 retains LUT/RAM state between refreshes, and reusing
   // it leaves pixels half-latched (the previous frame bleeds through / flashes
   // without settling). A fresh reset+init each time clears that residue.
-  bus.reset(200);
+  bus.reset(kRefreshResetSettleMs);
   _isScreenOn = false;
   initController(bus);
 
@@ -299,7 +304,7 @@ bool Uc8253MurphyDriver::displayGrayFrameStart(EpdBus& bus, const uint8_t* fb, R
     _textNew[i] = static_cast<uint8_t>(d.rest | d.toWhite);
   }
 
-  bus.reset(200);  // see display(); a cold start also keeps DTM1 and DTM2 in their roles
+  bus.reset(kRefreshResetSettleMs);  // see display(); a cold start also keeps DTM1 and DTM2 in their roles
   _isScreenOn = false;
   initController(bus);
   loadLut(bus, _cfg.text);
@@ -354,7 +359,7 @@ void Uc8253MurphyDriver::nudgeGray(EpdBus& bus, const bool turnOff) {
   const bool warm = _rolesTraded;
   _rolesTraded = false;
   if (!warm) {
-    bus.reset(200);  // see display()
+    bus.reset(kRefreshResetSettleMs);  // see display()
     _isScreenOn = false;
     initController(bus);
   }

@@ -364,6 +364,48 @@ void testTextBankIsAsLongAsFastAndGrayNetsToZero() {
   assert(netDrive(MURPHY_LUT_24_TEXT) == 15);                            // and to black
 }
 
+bool settlesAre(const EpdBus& bus, uint16_t ms) {
+  if (bus.resetSettles.empty()) return false;
+  for (const uint16_t settle : bus.resetSettles) {
+    if (settle != ms) return false;
+  }
+  return true;
+}
+
+// Every refresh still resets the controller (see displayStart), but only begin() waits long after it: the UC8253c
+// asks for a 50 us low pulse (p. 6) and more than 1 ms before the first command (p. 44), and EpdBus::reset() holds
+// 10 ms of each.
+void testOnlyBeginSettlesAfterItsReset() {
+  {
+    EpdBus bus;
+    Uc8253MurphyDriver driver(withGray());
+    driver.begin(bus);
+    assert(bus.resetSettles == std::vector<uint16_t>({200}));
+    Bits page = blank(0xFF);
+    bus.clear();
+    driver.display(bus, page.data(), page.data(), RefreshMode::Fast, true);  // the sunlight fix powers off
+    assert(settlesAre(bus, 0));
+    bus.clear();
+    Bits lsb = blank(0x00), msb = blank(0x00);
+    msb.set(5, 7, true);
+    nudge(driver, bus, lsb, msb);  // after a power-off: the cold gray pass
+    assert(count(bus, 0x01) == 1 && settlesAre(bus, 0));
+  }
+  {
+    EpdBus bus;
+    Uc8253MurphyDriver driver(withText());
+    driver.begin(bus);
+    driver.setOnePassText(true);
+    const Bits white = blank(0xFF), black = blank(0x00);
+    driver.display(bus, white.data(), nullptr, RefreshMode::Half, false);
+    driver.copyGrayscaleLsb(bus, white.data());
+    driver.copyGrayscaleMsb(bus, black.data());
+    bus.clear();
+    driver.displayGrayFrame(bus, black.data(), RefreshMode::Fast, false);  // the rest-text pass
+    assert(count(bus, 0x12) == 1 && settlesAre(bus, 0));
+  }
+}
+
 void testOnePassPicksEachPixelsDrive() {
   const auto cfg = withText();
   const Bits white = blank(0xFF), black = blank(0x00);
@@ -822,5 +864,6 @@ int main() {
   testANudgeAfterAPowerOffBetweenFramesTakesTheColdPath();
   testAPowerOffWhileACleanPushPaintsSendsItsNudgeWarmFirst();
   testTheRecordOfTheGlassOutlivesAPowerOffBetweenFrames();
+  testOnlyBeginSettlesAfterItsReset();
   std::cout << "PASS: UC8253 Murphy gray nudge, gray-aware FAST and deferred refresh\n";
 }
