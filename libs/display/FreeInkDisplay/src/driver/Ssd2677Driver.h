@@ -58,6 +58,9 @@ class Ssd2677Driver : public PanelDriver {
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
   void powerOffBetweenFrames(EpdBus& bus) override;
+  // The Picco starts its power-on when a page turn begins (P 19/35: >80 ms), so the ramp runs while the host renders;
+  // the page's first write waits for what is left of it. Not on the Sticky: its waveform change resets the chip.
+  void beginPowerOn(EpdBus& bus) override;
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   // The Picco's B/W frames and its single push defer: the start returns once the waveform is fired, with the
   // driver's history already saying what the glass will hold, and displayFinish() waits the waveform out, powers
@@ -136,6 +139,7 @@ class Ssd2677Driver : public PanelDriver {
   bool ensureLsb();
   void powerOn(EpdBus& bus);
   void powerOff(EpdBus& bus);
+  void powerOffNoWait(EpdBus& bus);  // power-off left running; settle() waits it out before the next access
   void powerAndRefresh(EpdBus& bus, bool turnOff);
   void settle(EpdBus& bus);  // wait out a deferred refresh (no-op when none)
   // Cross-dissolve codes from the old page's levels and the new base (1 bpp).
@@ -218,7 +222,8 @@ class Ssd2677Driver : public PanelDriver {
   uint8_t _textSoftPull = 0xFF;   // its frames there; 0xFF = its calibrated pull-back, 0 = off
   bool _holdPower = false;   // display() leaves the rails on (16-level text base)
   bool _deferRefresh = false;    // powerAndRefresh returns without waiting (text base)
-  bool _refreshInFlight = false; // a deferred waveform may still run; settle() before any bus access
+  bool _refreshInFlight = false; // a deferred waveform or power-off may still run; settle() before any bus access
+  bool _powerOffInFlight = false;  // what may still run is a power-off (powerOffNoWait), not a waveform
   unsigned long _refreshStartMs = 0;
   uint8_t _g16ScrubEvery = 0;  // fast turns between full clean turns; 0 = always full
   uint8_t _g16FastTurns = 0;   // fast turns since the last full one
