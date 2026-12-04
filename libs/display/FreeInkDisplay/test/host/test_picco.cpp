@@ -829,7 +829,7 @@ static void expectDeferredRefresh2677(Ssd2677Driver& s) {
 }
 
 // True when every power-off but the last write has a wait before the write after it: the SSD2677 takes no command
-// while BUSY_N is low (P 14/35), and a power-off holds it low for about 230 ms.
+// while BUSY_N is low (P 14/35), and a power-off holds it low until its sequence ends (P 28/35).
 static bool powerOffsWaitedOut(const EpdBus& bus) {
   for (size_t i = 0; i + 1 < bus.writes.size(); ++i) {
     if (bus.writes[i].command != 0x02) continue;

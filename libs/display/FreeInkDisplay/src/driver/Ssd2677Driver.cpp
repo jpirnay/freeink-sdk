@@ -347,9 +347,9 @@ void Ssd2677Driver::powerOff(EpdBus& bus) {
   _needsPowerOn = true;
 }
 
-// The power-off without holding the host for its ~230 ms (P 28/35: one frame, then the rails discharge). BUSY_N stays
-// low meanwhile and the chip takes no command (P 14/35), so settle() waits it out before the next access, as after
-// a deferred refresh. RAM and registers are kept (P 18/35).
+// The power-off without holding the host while it runs (P 28/35: one frame, then the rails discharge; the gray16
+// port from Free-Ink #223 puts it at ~230 ms). BUSY_N stays low meanwhile and the chip takes no command (P 14/35),
+// so settle() waits it out before the next access, as after a deferred refresh. RAM and registers are kept (P 18/35).
 void Ssd2677Driver::powerOffNoWait(EpdBus& bus) {
   if (_needsPowerOn) return;
   bus.cmd(CMD_POWER_OFF);
