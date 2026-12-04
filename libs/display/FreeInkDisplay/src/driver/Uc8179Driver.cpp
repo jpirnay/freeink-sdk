@@ -549,6 +549,23 @@ void Uc8179Driver::requestResync(uint8_t settlePasses) {
 
 void Uc8179Driver::skipInitialResync() { _needFullClear = false; }
 
+void Uc8179Driver::powerOffBetweenFrames(EpdBus& bus) {
+  // FreeInkDisplay finishes a deferred refresh (displayFinish) before it calls this; one still pending here
+  // has its own end to run, so leave the rails to it.
+  if (_pendingRefresh || !_isScreenOn) return;
+  bus.cmd(CMD_POWER_OFF);
+  bus.waitBusy(" 8179_IDLE_POF");
+  _isScreenOn = false;
+}
+
+void Uc8179Driver::beginPowerOn(EpdBus& bus) {
+  if (_isScreenOn || _pendingRefresh) return;
+  // The refresh's first write waits for the power-on (EpdBus::settle); its register writes then go to a powered
+  // controller, as on every FAST that follows another with the rails up.
+  bus.cmdNoWait(CMD_POWER_ON, " 8179_PON");
+  _isScreenOn = true;
+}
+
 void Uc8179Driver::deepSleep(EpdBus& bus) {
 #if FREEINK_ONE_PASS_TEXT_AA
   _textAa.invalidate();

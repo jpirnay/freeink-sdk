@@ -86,6 +86,10 @@ class Uc8179Driver : public PanelDriver {
 
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
+  // The host's idle power-off (HalCapabilities::powersPanelOffWhenIdle in the firmware): the booster down with RAM and
+  // registers kept. The next refresh raises it, early through beginPowerOn() on a page turn, and keeps its mode.
+  void powerOffBetweenFrames(EpdBus& bus) override;
+  void beginPowerOn(EpdBus& bus) override;
 
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
