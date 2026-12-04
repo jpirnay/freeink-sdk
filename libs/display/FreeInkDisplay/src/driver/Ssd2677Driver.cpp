@@ -347,6 +347,26 @@ void Ssd2677Driver::powerOff(EpdBus& bus) {
   _needsPowerOn = true;
 }
 
+// The power-off without holding the host for its ~230 ms (P 28/35: one frame, then the rails discharge). BUSY_N stays
+// low meanwhile and the chip takes no command (P 14/35), so settle() waits it out before the next access, as after
+// a deferred refresh. RAM and registers are kept (P 18/35).
+void Ssd2677Driver::powerOffNoWait(EpdBus& bus) {
+  if (_needsPowerOn) return;
+  bus.cmd(CMD_POWER_OFF);
+  bus.data(0x00);
+  _needsPowerOn = true;
+  _refreshInFlight = true;
+  _powerOffInFlight = true;
+  _refreshStartMs = millis();
+}
+
+void Ssd2677Driver::beginPowerOn(EpdBus& bus) {
+  if (isSticky() || !_needsPowerOn) return;
+  settle(bus);  // a power-off still running
+  bus.cmdNoWait(CMD_POWER_ON, " SSD2677 early power-on");
+  _needsPowerOn = false;
+}
+
 void Ssd2677Driver::powerOn(EpdBus& bus) {
   settle(bus);
   if (_needsPowerOn) {
@@ -360,9 +380,17 @@ void Ssd2677Driver::settle(EpdBus& bus) {
   finishRefresh(bus);  // a refresh startRefresh() left running (display(), the rest pass)
   if (!_refreshInFlight) return;
   _refreshInFlight = false;
-  // Still driving, or fired so recently that BUSY may not have asserted yet:
-  // the normal completion wait. Otherwise the waveform is long done.
-  if (bus.isBusy() || millis() - _refreshStartMs < 50) bus.waitRefreshComplete("refresh");
+  const bool powerOff = _powerOffInFlight;
+  _powerOffInFlight = false;
+  // Still driving, or fired so recently that BUSY may not have asserted yet: the wait powerOff() or the refresh
+  // would have had. Otherwise it is long done.
+  if (bus.isBusy() || millis() - _refreshStartMs < 50) {
+    if (powerOff) {
+      bus.waitBusy(" SSD2677 power off");
+    } else {
+      bus.waitRefreshComplete("refresh");
+    }
+  }
 }
 
 void Ssd2677Driver::powerAndRefresh(EpdBus& bus, bool turnOff) {
@@ -406,7 +434,7 @@ void Ssd2677Driver::finishRefresh(EpdBus& bus) {
   if (!_refreshPending) return;
   _refreshPending = false;
   if (!_pendingSawBusy || bus.isBusy()) bus.waitRefreshComplete("refresh");
-  if (_pendingPowerOff) powerOff(bus);
+  if (_pendingPowerOff) powerOffNoWait(bus);
 }
 
 void Ssd2677Driver::finishPending(EpdBus& bus) {
@@ -1289,15 +1317,8 @@ bool Ssd2677Driver::finishGray16Text(EpdBus& bus, const uint8_t* levels, bool tu
   if (_textDissolved && _textSoftLevel != 0xFF) pull[_textSoftLevel] = 3;  // pulled back in the dissolve
   sendLevelCodes(bus, levels, pull);
   refreshWith(bus, _lutPull, false);
-  if (turnOff) {
-    // Power off without waiting for the rails to discharge (~230 ms): the
-    // page is complete, and the next bus access settles it.
-    bus.cmd(CMD_POWER_OFF);
-    bus.data(0x00);
-    _needsPowerOn = true;
-    _refreshInFlight = true;
-    _refreshStartMs = millis();
-  }
+  // The page is complete; the next bus access settles the power-off.
+  if (turnOff) powerOffNoWait(bus);
   // B/W history: _old holds the base; every inked level has since moved off
   // it, so flag them in _lsb and the next stock B/W frame drives each to its
   // target, as after the 4-shade text pass.
@@ -1359,6 +1380,7 @@ void Ssd2677Driver::deepSleep(EpdBus& bus) {
   _textAa.invalidate();
   _textBegun = false;
   powerOff(bus);
+  settle(bus);  // a power-off the page left running: the sleep command must not go out while BUSY_N is low
   // Stock (FUN_4200b608): 0x07 with the 0xA5 check code.
   bus.cmd(CMD_DEEP_SLEEP);
   bus.data(0xA5);

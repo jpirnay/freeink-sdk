@@ -828,6 +828,70 @@ static void expectDeferredRefresh2677(Ssd2677Driver& s) {
   display.displayBuffer(FreeInkDisplay::FULL_REFRESH);
 }
 
+// True when every power-off but the last write has a wait before the write after it: the SSD2677 takes no command
+// while BUSY_N is low (P 14/35), and a power-off holds it low for about 230 ms.
+static bool powerOffsWaitedOut(const EpdBus& bus) {
+  for (size_t i = 0; i + 1 < bus.writes.size(); ++i) {
+    if (bus.writes[i].command != 0x02) continue;
+    bool waited = false;
+    for (const size_t c : bus.busyWaitWriteCounts) waited |= c == i + 1;
+    for (const size_t c : bus.refreshWaitWriteCounts) waited |= c == i + 1;
+    if (!waited) return false;
+  }
+  return true;
+}
+
+// A reader page powers off without holding the host: the power-off goes out after the waveform, and whatever reaches
+// the controller next waits it out. The page turn's early power-on (beginPowerOn) waits it out, starts the power-on
+// and leaves it running while the host renders; the page then sends no power-on of its own.
+static void expectSe0400PageTurnPower(Ssd2677Driver& s) {
+  EpdBus bus;
+  const Bytes white(48000, 0xFF);
+  Bytes page(48000, 0xFF), next(48000, 0xFF);
+  page[0] = 0x0F;
+  next[1] = 0x0F;
+  s.begin(bus);
+  s.display(bus, white.data(), nullptr, RefreshMode::Full, false);
+  s.setReaderRefresh(true);
+
+  bus.clear();
+  assert(s.displayStart(bus, page.data(), nullptr, RefreshMode::Fast, false));
+  s.displayFinish(bus, nullptr);
+  const size_t off = bus.writes.size() - 1;
+  assert(bus.writes[off].command == 0x02 && s._needsPowerOn);
+  for (const size_t c : bus.busyWaitWriteCounts) assert(c <= off);
+  for (const size_t c : bus.refreshWaitWriteCounts) assert(c <= off);
+
+  s.beginPowerOn(bus);
+  assert(bus.writes.size() == off + 2 && bus.writes.back().command == 0x04 && bus.noWaits == 1);
+  assert(powerOffsWaitedOut(bus) && !s._needsPowerOn);
+  s.beginPowerOn(bus);  // the rails are coming up: nothing more
+  assert(bus.writes.size() == off + 2 && bus.noWaits == 1);
+
+  bus.clear();
+  assert(s.displayStart(bus, next.data(), nullptr, RefreshMode::Fast, false));
+  s.displayFinish(bus, nullptr);
+  assert(commands(bus, 0x04) == 0 && bus.writes.back().command == 0x02 && s._needsPowerOn);
+
+  // A page without the early power-on: its first write waits the power-off out, then it powers on itself.
+  bus.clear();
+  assert(s.displayStart(bus, page.data(), nullptr, RefreshMode::Fast, false));
+  assert(!bus.busyWaitWriteCounts.empty() && bus.busyWaitWriteCounts[0] == 0 && commands(bus, 0x04) == 1);
+  s.displayFinish(bus, nullptr);
+  assert(powerOffsWaitedOut(bus));
+
+  // Deep sleep straight after a page: the sleep command waits for the power-off.
+  bus.clear();
+  assert(s.displayStart(bus, next.data(), nullptr, RefreshMode::Fast, false));
+  s.displayFinish(bus, nullptr);
+  s.deepSleep(bus);
+  assert(bus.writes.back().command == 0x07 && powerOffsWaitedOut(bus));
+
+  s.begin(bus);
+  s.display(bus, white.data(), nullptr, RefreshMode::Full, false);
+  s.setReaderRefresh(false);
+}
+
 // The single push defers as well. FAST: the rest pass is fired with the history already the page's, the finish
 // waits and powers off. A clean refresh: the start fires the B/W page and the finish sends its gray overlay, from
 // the planes staged for that page even when the next page's arrive while it paints.
@@ -1659,6 +1723,7 @@ int main(int argc, char** argv) {
     expectNightGray2677(s);
     expectDarkGray2677(s);
     expectDeferredRefresh2677(s);
+    expectSe0400PageTurnPower(s);
     expectGray16Image(s);
     expectGray8Canvas(s);
     std::printf("Picco se0400: probe, init, packing, refresh and its deferral, 16-level image passed\n");

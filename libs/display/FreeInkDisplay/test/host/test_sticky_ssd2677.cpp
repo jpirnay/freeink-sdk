@@ -240,6 +240,13 @@ int main(int argc, char** argv) {
   assert(bus.busyWaitWriteCounts == std::vector<size_t>({0, 1, 10, 13, 15}));
   assert(bus.waits == 6);
 
+  // No early power-on: the reset and init of the next waveform change would lose it.
+  bus.clear();
+  s.display(bus, white.data(), nullptr, RefreshMode::Full, false);  // a full frame powers off
+  bus.clear();
+  s.beginPowerOn(bus);
+  assert(bus.writes.empty() && bus.noWaits == 0);
+
   // Deep sleep: the rails are on after a fast frame, so they go off first.
   bus.clear();
   s.display(bus, white.data(), nullptr, RefreshMode::Fast, false);
