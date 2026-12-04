@@ -10,7 +10,8 @@
 // for the drivers that answer PanelDriver::borrowGray8Canvas() with a 16-level image (SSD2677 Picco, UC8179 X4 Pro).
 //
 // Integer only: the canvas value goes to CIE L* through a table, is stretched onto the L* the panel spans (its
-// black and white level), and Floyd-Steinberg places it on the nearest level, carrying the error in tenths of L*.
+// black and white level), and Floyd-Steinberg places it on the nearest level, carrying the error in tenths of L*. A
+// panel that maps grays onto its span in its own way passes a table of the L* each gray aims at instead.
 namespace freeink::gray16 {
 
 // CIE L* of each sRGB gray value, in hundredths (0 .. 10000). test_gray16_canvas recomputes every entry from the
@@ -42,12 +43,10 @@ constexpr bool strictlyFalling(const uint16_t (&levelTenths)[16]) {
   return true;
 }
 
-// `canvas` (width x height, one byte per pixel, rows of `width`) dithered onto the levels whose L* (x10) is
-// `levelTenths`, level 0 the lightest and level 15 the darkest, strictly falling. The result is written in place,
-// 4 bits per pixel, two pixels a byte (high nibble = the left pixel): the layout displayGray16Image() takes.
-// Without the heap for two error rows each pixel takes its nearest level, undithered.
-inline void canvasToLevels(uint8_t* canvas, const uint16_t width, const uint16_t height,
-                           const uint16_t (&levelTenths)[16]) {
+namespace detail {
+// canvasToLevels() below; `targetTenths` (256 entries) or, when null, the even stretch onto black..white.
+inline void ditherOntoLevels(uint8_t* canvas, const uint16_t width, const uint16_t height,
+                             const uint16_t (&levelTenths)[16], const uint16_t* targetTenths) {
   const int32_t white = levelTenths[0];
   const int32_t black = levelTenths[15];
   // The nearest level, from the midpoints between neighbours: with the levels strictly falling, `want` is nearer level
@@ -63,8 +62,11 @@ inline void canvasToLevels(uint8_t* canvas, const uint16_t width, const uint16_t
   for (uint32_t y = 0; y < height; ++y) {
     const uint32_t row = y * width;
     for (uint32_t x = 0; x < width; ++x) {
-      // The gray's L* stretched onto black..white, in tenths: kLightnessCenti / 10000 of the span, rounded.
-      const int32_t target = black + ((white - black) * kLightnessCenti[canvas[row + x]] + 5000) / 10000;
+      // The panel's own target, or the gray's L* stretched onto black..white, in tenths: kLightnessCenti / 10000 of
+      // the span, rounded.
+      const uint8_t gray = canvas[row + x];
+      const int32_t target = targetTenths ? static_cast<int32_t>(targetTenths[gray])
+                                          : black + ((white - black) * kLightnessCenti[gray] + 5000) / 10000;
       const int32_t want = target + (cur ? cur[x + 1] : 0);
       uint8_t level = 0;
       while (level < 15 && 2 * want < twiceMidpoint[level]) ++level;
@@ -87,6 +89,23 @@ inline void canvasToLevels(uint8_t* canvas, const uint16_t width, const uint16_t
     }
   }
   heap_caps_free(err);
+}
+}  // namespace detail
+
+// `canvas` (width x height, one byte per pixel, rows of `width`) dithered onto the levels whose L* (x10) is
+// `levelTenths`, level 0 the lightest and level 15 the darkest, strictly falling. The result is written in place,
+// 4 bits per pixel, two pixels a byte (high nibble = the left pixel): the layout displayGray16Image() takes.
+// Without the heap for two error rows each pixel takes its nearest level, undithered. Each gray aims at its L*
+// stretched evenly onto the panel's black..white.
+inline void canvasToLevels(uint8_t* canvas, const uint16_t width, const uint16_t height,
+                           const uint16_t (&levelTenths)[16]) {
+  detail::ditherOntoLevels(canvas, width, height, levelTenths, nullptr);
+}
+
+// As above, each gray aiming at `targetTenths[gray]` (L* x10), the panel's own mapping onto its black..white.
+inline void canvasToLevels(uint8_t* canvas, const uint16_t width, const uint16_t height,
+                           const uint16_t (&levelTenths)[16], const uint16_t (&targetTenths)[256]) {
+  detail::ditherOntoLevels(canvas, width, height, levelTenths, targetTenths);
 }
 
 }  // namespace freeink::gray16
