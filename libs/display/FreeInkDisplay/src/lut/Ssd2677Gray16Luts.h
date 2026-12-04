@@ -302,3 +302,26 @@ inline constexpr uint8_t kGray16DesignWhite[3] = {1, 2, 3};
 inline constexpr uint8_t kGray16DesignPaths[16][3] = {{0, 0, 0}, {1, 3, 0}, {2, 3, 0}, {3, 3, 0}, {1, 2, 0}, {0, 3, 1},
                                                       {2, 2, 0}, {3, 2, 0}, {1, 1, 0}, {0, 2, 1}, {2, 1, 0}, {3, 1, 0},
                                                       {1, 0, 0}, {0, 1, 1}, {3, 0, 0}, {0, 0, 1}};
+
+// L* (x10) each sRGB gray of the 8-bit canvas aims at, 0 = black .. 255 = white; Ssd2677Driver::canvasToGray16()
+// dithers it onto the measured levels above. Halfway in L* between two mappings onto the panel's 7.9..70.6: the gray's
+// L* stretched evenly over that span (Gray16Canvas.h's default), and black-point compensation in luminance (the
+// gray's luminance scaled between the panel's black and white luminance). The even stretch lifts a dark picture's
+// shadows by a share of the panel's black, which made dark covers look flat; the luminance mapping alone came out too
+// dark. Chosen by eye on a retail Picco (2026-12-04, sleep covers, LAB:CURVE in a test build): 0 %, 25 %, 50 %, 75 %,
+// 100 % of the luminance mapping, 50 % best, 25 % about as good. test_picco recomputes every entry; the ends equal the
+// lightest and darkest level (static_assert in Ssd2677Driver.cpp), so a new level table needs this one recomputed.
+inline constexpr uint16_t kGray16TargetTenths[256] = {
+    79,  80,  82,  83,  85,  86,  87,  89,  90,  92,  93,  94,  96,  97,  99,  101, 103, 104, 106, 108, 111, 113,
+    115, 117, 120, 122, 125, 127, 130, 132, 135, 137, 140, 142, 145, 147, 150, 153, 155, 158, 160, 163, 165, 168,
+    171, 173, 176, 179, 181, 184, 187, 189, 192, 195, 197, 200, 203, 205, 208, 211, 213, 216, 219, 221, 224, 227,
+    229, 232, 235, 237, 240, 243, 245, 248, 251, 253, 256, 259, 261, 264, 267, 270, 272, 275, 278, 280, 283, 286,
+    288, 291, 294, 296, 299, 302, 304, 307, 310, 312, 315, 318, 320, 323, 326, 328, 331, 333, 336, 339, 341, 344,
+    347, 349, 352, 355, 357, 360, 362, 365, 368, 370, 373, 375, 378, 381, 383, 386, 388, 391, 394, 396, 399, 401,
+    404, 407, 409, 412, 414, 417, 419, 422, 425, 427, 430, 432, 435, 437, 440, 443, 445, 448, 450, 453, 455, 458,
+    460, 463, 465, 468, 470, 473, 475, 478, 481, 483, 486, 488, 491, 493, 496, 498, 501, 503, 506, 508, 511, 513,
+    516, 518, 521, 523, 525, 528, 530, 533, 535, 538, 540, 543, 545, 548, 550, 553, 555, 558, 560, 562, 565, 567,
+    570, 572, 575, 577, 580, 582, 584, 587, 589, 592, 594, 596, 599, 601, 604, 606, 609, 611, 613, 616, 618, 621,
+    623, 625, 628, 630, 633, 635, 637, 640, 642, 645, 647, 649, 652, 654, 656, 659, 661, 664, 666, 668, 671, 673,
+    675, 678, 680, 683, 685, 687, 690, 692, 694, 697, 699, 701, 704, 706,
+};

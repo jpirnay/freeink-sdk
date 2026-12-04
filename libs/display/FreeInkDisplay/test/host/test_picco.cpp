@@ -1286,14 +1286,38 @@ static void expectGray16Image(Ssd2677Driver& s) {
   assert(bus.writes.empty());
 }
 
+// CIE L* from luminance and back, both branches: the panel's black, 7.9, sits on the linear one.
+static double lstarOfY(const double y) { return y > 216.0 / 24389 ? 116.0 * std::cbrt(y) - 16.0 : 24389.0 / 27 * y; }
+static double yOfLstar(const double l) { return l > 8 ? std::pow((l + 16) / 116, 3) : l * 27 / 24389; }
+static double yOfSrgbGray(const int gray) {
+  const double c = gray / 255.0;
+  return c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
+}
+
+// Where canvas gray `gray` lands on the Picco: halfway in L* between the gray's L* stretched evenly onto the panel's
+// measured 7.9..70.6 and black-point compensation in luminance (the gray's luminance scaled between the panel's black
+// and white luminance), which keeps a dark picture's shadows nearer the panel's black.
+static double piccoTargetL(const int gray) {
+  const double y = yOfSrgbGray(gray), yb = yOfLstar(7.9), yw = yOfLstar(70.6);
+  const double even = 7.9 + 62.7 * lstarOfY(y) / 100.0;
+  const double inY = lstarOfY(yb + (yw - yb) * y);
+  return (even + inY) / 2;
+}
+
 // Ported from Free-Ink 10b7ae5 (Julia Nguyen): the table-driven packPixels against the per-bit reference.
 // The 8-bit canvas on top of the 16-level image (this fork): white is level 0, black level 15, a flat gray dithers to
-// levels whose mean L* sits on the gray's own, mapped onto the panel's measured 7.9..70.6; the canvas goes up as the
-// 16-level image and is packed in place.
+// levels whose mean L* sits on piccoTargetL(); the canvas goes up as the 16-level image and is packed in place.
 static void expectGray8Canvas(Ssd2677Driver& s) {
   static constexpr double kL[16] = {70.6, 64.9, 61.4, 57.2, 54.4, 49.1, 42.6, 38.3,
                                     33.6, 25.8, 23.8, 18.7, 16.0, 13.4, 11.6, 7.9};
   assert(s.grayLevels() == 16);
+  for (int gray = 0; gray < 256; ++gray) {
+    if (kGray16TargetTenths[gray] != std::lround(10 * piccoTargetL(gray))) {
+      std::printf("kGray16TargetTenths[%d] = %u, want %ld\n", gray, kGray16TargetTenths[gray],
+                  std::lround(10 * piccoTargetL(gray)));
+      assert(false);
+    }
+  }
   {
     Bytes c(8 * 2, 0xFF);
     Ssd2677Driver::canvasToGray16(c.data(), 8, 2);
@@ -1309,8 +1333,7 @@ static void expectGray8Canvas(Ssd2677Driver& s) {
     double sum = 0;
     for (int i = 0; i < w * h / 2; ++i) sum += kL[c[i] >> 4] + kL[c[i] & 15];
     const double mean = sum / (w * h);
-    const double cl = gray / 255.0, y = cl <= 0.04045 ? cl / 12.92 : std::pow((cl + 0.055) / 1.055, 2.4);
-    const double lstar = 116.0 * std::cbrt(y) - 16.0, want = 7.9 + 62.7 * lstar / 100.0;
+    const double want = piccoTargetL(gray);
     assert(std::fabs(mean - want) < 1.0);
   }
   uint16_t stride = 0;
