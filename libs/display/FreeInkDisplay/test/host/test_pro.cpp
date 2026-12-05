@@ -199,6 +199,66 @@ static void testEarlyPowerOn() {
   }
 }
 
+// The idle power-off between frames (the host's powersPanelOffWhenIdle): the rails go down once, the page turn's
+// early power-on raises them without waiting, and the page after it is still a FAST: the 90 C range and the
+// whole-panel partial, not the clean refresh.
+static void testUc8179IdlePowerOff() {
+  const auto b = frame(6);
+  EpdBus bus;
+  Uc8179Driver d;
+  d.begin(bus);
+  d.display(bus, b.data(), nullptr, RefreshMode::Full, false);
+  d.display(bus, b.data(), nullptr, RefreshMode::Fast, false);
+  assert(d._isScreenOn);
+  bus.clear();
+  d.powerOffBetweenFrames(bus);
+  assert(countWrites(bus, 0x02) == 1 && bus.waits == 1 && !d._isScreenOn);
+  bus.clear();
+  d.powerOffBetweenFrames(bus);  // already down: nothing
+  assert(bus.writes.empty());
+  d.beginPowerOn(bus);
+  assert(countWrites(bus, 0x04) == 1 && bus.noWaits == 1 && d._isScreenOn);
+  d.beginPowerOn(bus);  // already up: nothing
+  assert(countWrites(bus, 0x04) == 1);
+  bus.clear();
+  d.display(bus, b.data(), nullptr, RefreshMode::Fast, false);
+  assert(countWrites(bus, 0x04) == 0 && lastRegister(bus, 0xE5) == 0x5A && countWrites(bus, 0x91) == 1);
+  // Without the early power-on the page raises the rails itself, and is still a FAST.
+  d.powerOffBetweenFrames(bus);
+  bus.clear();
+  d.display(bus, b.data(), nullptr, RefreshMode::Fast, false);
+  assert(countWrites(bus, 0x04) == 1 && lastRegister(bus, 0xE5) == 0x5A && countWrites(bus, 0x91) == 1);
+  // A refresh in flight keeps its rails, and needs no power-on.
+  assert(d.displayStart(bus, b.data(), nullptr, RefreshMode::Fast, false));
+  bus.clear();
+  d.powerOffBetweenFrames(bus);
+  d.beginPowerOn(bus);
+  assert(bus.writes.empty());
+  d.displayFinish(bus, b.data());
+}
+
+// The SSD1677's power-off between frames on the C3 X4 and the X4 Pro: 0x22 = 0x03, and the next FAST's own sequence
+// (0xFC) brings clock and analog back up. It stays a FAST, not the HALF (0xD7).
+static void testSsd1677IdlePowerOff() {
+  const auto board = BoardConfig::ACTIVE.board;
+  const auto b = frame(7);
+  for (auto x4 : {BoardConfig::Board::XteinkX4, BoardConfig::Board::XteinkX4Pro}) {
+    BoardConfig::ACTIVE.board = x4;
+    EpdBus bus;
+    Ssd1677Driver d;
+    d.begin(bus);
+    d.display(bus, b.data(), nullptr, RefreshMode::Fast, false);  // the first paint's clean refresh
+    d.display(bus, b.data(), nullptr, RefreshMode::Fast, false);
+    bus.clear();
+    d.powerOffBetweenFrames(bus);
+    assert(countWrites(bus, 0x22, 0x03) == 1 && !d._isScreenOn);
+    bus.clear();
+    d.display(bus, b.data(), nullptr, RefreshMode::Fast, false);
+    assert(countWrites(bus, 0x22, 0xfc) == 1 && countWrites(bus, 0x22, 0xd7) == 0);
+  }
+  BoardConfig::ACTIVE.board = board;
+}
+
 template <class Driver>
 static void testAsyncFrame() {
   Driver driver;
@@ -2068,6 +2128,8 @@ int main(int argc, char** argv) {
   testStream<Uc8279X4Driver>(false, 120);
   testSsd();
   testEarlyPowerOn();
+  testUc8179IdlePowerOff();
+  testSsd1677IdlePowerOff();
   testAsyncFrame<Uc8179Driver>();
   testAsyncFrame<Uc8279X4Driver>();
   testDisplayedFrame();
