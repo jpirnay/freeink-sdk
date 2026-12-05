@@ -87,7 +87,9 @@ const uint8_t* selectImagePacket() {
 }
 
 const GrayLut* selectAaLuts() {
-  // Pro 0x02/0x03 use QY; Firmware 26110201 maps 0x67..0x69 to ZHX.
+  // Pro 0x02/0x03 use QY; Firmware 26110201 maps 0x67..0x69 to ZHX. X4C
+  // V7.1.21 points BOE 4.28 D/E (0x41/0x42) at the ZHX bank too, which the
+  // X4 Pro's BOE units also get here (not yet checked on X4 Pro glass).
   // Keep the established ZHX fallback for other boards and unknown IDs.
   const uint8_t v = BoardConfig::ACTIVE.displayControllerVariant;
   return (v == 0x02 || v == 0x03) ? kXtfAa02 : kXtfAa68;
@@ -314,6 +316,9 @@ void Uc8279X4Driver::begin(EpdBus& bus) {
 }
 
 void Uc8279X4Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
+  // Leaving the reader: the first fast B/W screen after a text AA page runs one
+  // clean (Half) refresh, which clears the page's ghost from the new screen.
+  if (mode == RefreshMode::Fast && _textAa.onPanel() && !_readerRefresh) mode = RefreshMode::Half;
   // CrossPoint's AA path draws its B/W base with an ordinary Fast paint. Right
   // after an AA page, route that base through stock's non-flashing prev->current
   // transition instead of a plain DU — this keeps the gray edge charge in check
@@ -407,6 +412,9 @@ void Uc8279X4Driver::beginPowerOn(EpdBus& bus) {
 }
 
 bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
+  // Leaving the reader: the first fast B/W screen after a text AA page runs one
+  // clean (Half) refresh, which clears the page's ghost from the new screen.
+  if (mode == RefreshMode::Fast && _textAa.onPanel() && !_readerRefresh) mode = RefreshMode::Half;
   _textAa.invalidate();
   const bool paintDestination = _directGrayOnPanel;
   _directGrayOnPanel = false;
@@ -717,13 +725,6 @@ void Uc8279X4Driver::writeGrayscalePlaneStrip(EpdBus& bus, GrayPlane plane, cons
   }
 }
 
-bool Uc8279X4Driver::displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w,
-                                            uint16_t h) {
-  if (!_textAa.beginWindow(fb, x, y, w, h)) return false;
-  displayGray(bus, fb, /*turnOff=*/true, nullptr, /*factoryMode=*/false);
-  return _textAa.onPanel();
-}
-
 void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut,
                                  bool factoryMode) {
   if (_textAa.active()) {
@@ -760,7 +761,9 @@ void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
     bus.cmd(0x2A);
     const uint8_t zero[3] = {};
     bus.data(zero, sizeof(zero));
-    const auto* bank = variant >= 0x67 && variant <= 0x69 ? kX4ProTextUc8279Zhx : kX4ProTextUc8279;
+    // QY panels (0x02/0x03) use the QY bank; ZHX (0x67..0x69) and BOE D/E
+    // (0x41/0x42) use ZHX, matching selectAaLuts().
+    const auto* bank = variant == 0x02 || variant == 0x03 ? kX4ProTextUc8279 : kX4ProTextUc8279Zhx;
     for (unsigned i = 0; i < 5; ++i) {
       bus.cmd(0x20 + i);
       bus.data(bank + i * 49, 49);

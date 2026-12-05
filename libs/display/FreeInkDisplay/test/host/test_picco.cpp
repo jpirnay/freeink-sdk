@@ -1075,6 +1075,17 @@ static void expectOnePassTextAa(Ssd1677Driver& d, bool expected) {
   // The panel's own table, with its voltage tail, not the X4 Pro one.
   assert(*lastLut(bus) == Bytes(lut_picco_depg_text, lut_picco_depg_text + 105));
   assert(lastRegister(bus, 0x2C) == lut_picco_depg_text[109]);
+  auto update = base;
+  update[0] = 0x1c;
+  bus.clear();
+  assert(d.canUpdateGrayscaleWindow());
+  assert(d.displayGrayscaleWindow(bus, update.data(), 6, 0, 2, 1));
+  activations = 0;
+  for (const auto& write : bus.writes) {
+    activations += write.command == 0x22 && write.bytes == Bytes{0xcc};
+  }
+  assert(activations == 1);
+  assert(d.displayGrayscaleWindow(bus, base.data(), 6, 0, 2, 1));
   d.cleanupGrayscaleBuffers(bus, base.data());
   // Leaving the reader: gray pixels are driven to the new page, black/white are differential.
   d.setReaderRefresh(false);
@@ -1084,7 +1095,7 @@ static void expectOnePassTextAa(Ssd1677Driver& d, bool expected) {
   for (const auto& w : bus.writes)
     if (w.command == 0x26) red = &w.bytes;
   assert(red && (*red)[0] == 0x07 && (*red)[1] == 0xFF);
-  assert(lastRegister(bus, 0x22) == 0x0C);  // stays a fast refresh
+  assert(lastRegister(bus, 0x22) == 0xCC);  // fast refresh also powers the panel back on
 }
 
 // Every pixel, bit by bit: the drive is the page's state unless the glass already holds it. Gray that

@@ -22,7 +22,8 @@ public:
   X4ProTextAa &operator=(const X4ProTextAa &) = delete;
 
   // Sized to the panel: one 1bpp plane is widthBytes x height bytes; the
-  // helper holds 12 of them (three planes, an ink plane, a byte per pixel).
+  // helper holds 13 of them (three planes, an ink plane, a byte per pixel and
+  // the hot mask).
   void allocate(bool enabled, uint16_t widthBytes, uint16_t height) {
     const uint32_t size = static_cast<uint32_t>(widthBytes) * height;
     if (size != _size) {
@@ -36,16 +37,27 @@ public:
 #if defined(BOARD_HAS_PSRAM)
     if (_enabled && !_storage)
       _storage = static_cast<uint8_t *>(
-          heap_caps_malloc(size * 12, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+          heap_caps_malloc(size * 13, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
 #endif
     invalidate();
   }
   bool ready() const { return _enabled && _storage != nullptr; }
+  // EEGO-style page turns: a pixel that stays gray holds like one that stays
+  // white, and no charge history is kept (every unchanged white and gray pixel
+  // holds). The previous page's gray mask then lives in the charge planes.
+  void setHoldGray(bool on) {
+    _holdGray = on;
+    invalidate();
+  }
+  bool holdsGray() const { return _holdGray; }
   bool active() const { return _active; }
   bool onPanel() const { return _onPanel; }
   const uint8_t *base() const { return _storage; }
   const uint8_t *low() const { return _storage + _size; }
   const uint8_t *high() const { return _storage + _size * 2; }
+  // Ink is the complement of the shown B/W page while onPanel() && !active().
+  // begin() and stage() keep it; beginWindow() changes it before its upload.
+  const uint8_t *ink() const { return _storage + _size * 3; }
   void invalidate() {
     _active = _onPanel = _history = _chargeValid = false;
     _window = {};
@@ -115,6 +127,7 @@ public:
       hi[i] = ~toBlack;
       _storage[i] = (_storage[i] & ~mask) | white;
       ink[i] = (ink[i] & ~mask) | (~white & mask);
+      if (_holdGray) _storage[_size * 4 + i] &= static_cast<uint8_t>(~mask);  // a window is B/W only
     });
     return true;
   }
@@ -135,26 +148,33 @@ public:
     auto *lo = _storage + _size;
     auto *hi = _storage + _size * 2;
     const auto *ink = _storage + _size * 3;
-    const auto *charge = reinterpret_cast<const int8_t *>(_storage + _size * 4);
-    const int threshold =
-        _median + 11; // ceil(10 * 1024 / 998), stock threshold mask.
+    const auto *hot = _storage + _size * 12;
+    const auto *wasGray = _storage + _size * 4;
+    auto *nowGray = _storage + _size * 5;
     for (uint32_t i = 0; i < _size; ++i) {
       const uint8_t gray = lo[i] | hi[i];
       const uint8_t white = _storage[i] & ~gray;
       uint8_t hold = _history ? static_cast<uint8_t>(white & ~ink[i]) : 0;
-      if (_chargeValid) {
-        for (unsigned bit = 0; bit < 8; ++bit)
-          if (charge[i * 8 + bit] > threshold)
-            hold &= static_cast<uint8_t>(~(0x80 >> bit));
+      uint8_t grayHold = 0;
+      if (_holdGray) {
+        if (_history) grayHold = static_cast<uint8_t>(gray & wasGray[i]);
+        nowGray[i] = gray;
+      } else if (_chargeValid) {
+        hold &= static_cast<uint8_t>(~hot[i]);
       }
-      lo[i] = gray | (white & ~hold);
-      hi[i] = white;
+      // Codes (high, low): 00 black, 01 gray, 10 hold, 11 white.
+      lo[i] = static_cast<uint8_t>((gray & ~grayHold) | (white & ~hold));
+      hi[i] = static_cast<uint8_t>(white | grayHold);
     }
     return true;
   }
   void finish(int blackDose, int grayDose, int holdDose, int whiteDose) {
     auto* ink = _storage + _size * 3;
     auto* whitePlane = _storage + _size * 2;
+    if (_holdGray) {
+      finishHoldGray(ink, whitePlane);
+      return;
+    }
     auto* charge = reinterpret_cast<int8_t*>(_storage + _size * 4);
     const int doses[4] = {blackDose, grayDose, holdDose, whiteDose};
     uint32_t histogram[256] = {};
@@ -211,11 +231,51 @@ public:
         break;
       }
     }
+    // Precompute which pixels are too charged to hold, as stock does after its
+    // charge update, so the next compose() reads one bit per pixel.
+    auto* hot = _storage + _size * 12;
+    const int threshold = _median + 11;  // ceil(10 * 1024 / 998), stock threshold mask.
+    for (uint32_t i = 0; i < _size; ++i) {
+      constexpr uint64_t repeatByte = UINT64_C(0x0101010101010101);
+      uint64_t eight = 0;
+      memcpy(&eight, charge + i * 8, sizeof(eight));
+      const int8_t first = static_cast<int8_t>(charge[i * 8]);
+      if (eight == repeatByte * static_cast<uint8_t>(first)) {
+        hot[i] = first > threshold ? 0xff : 0;
+        continue;
+      }
+      uint8_t mask = 0;
+      for (unsigned bit = 0; bit < 8; ++bit)
+        if (charge[i * 8 + bit] > threshold) mask |= static_cast<uint8_t>(0x80 >> bit);
+      hot[i] = mask;
+    }
     _active = false;
     _history = _chargeValid = _onPanel = true;
   }
 
 private:
+  // finish() for setHoldGray(true): record the page now on the panel; no charge.
+  void finishHoldGray(uint8_t* ink, uint8_t* whitePlane) {
+    auto* wasGray = _storage + _size * 4;
+    const auto* nowGray = _storage + _size * 5;
+    for (uint32_t i = 0; i < _size; ++i) {
+      if (_window.endRow != 0) {
+        whitePlane[i] = ~ink[i];  // B/W cleanup needs the whole shown baseline.
+        continue;
+      }
+      const uint8_t gray = nowGray[i];
+      const uint8_t white = static_cast<uint8_t>(whitePlane[i] & ~gray);
+      ink[i] = static_cast<uint8_t>(~white);
+      _storage[i] = static_cast<uint8_t>(white | gray);  // the B/W baseline treats gray as white
+      wasGray[i] = gray;
+      // The planes are already sent: high() goes back to the shown page's white
+      // mask, which a later B/W refresh restores as its old plane.
+      whitePlane[i] = white;
+    }
+    _active = false;
+    _history = _onPanel = true;
+  }
+
  struct Window {
    uint16_t firstRow = 0, endRow = 0;
    uint16_t firstByte = 0, lastByte = 0;
@@ -241,6 +301,6 @@ private:
   int _median = 0;
   bool _enabled = false;
   bool _active = false, _onPanel = false, _history = false,
-       _chargeValid = false, _failed = false;
+       _chargeValid = false, _failed = false, _holdGray = false;
 };
 } // namespace freeink
