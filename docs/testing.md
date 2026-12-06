@@ -130,12 +130,13 @@ the codepoint-vs-glyph-ID contract boundary, deinit()/re-init cache
 invalidation, and a null-pointer safety check on `Gsub::LigatureGlyphId`.
 
 Covers the GPOS and legacy kern table readers (FreeInkOpenType): both PairPos
-formats, the `kern` feature under any script, lookups adding up, the
-LookupFlag filtering GDEF feeds (glyph classes, mark attachment classes and
-mark glyph sets) and whether a font's kerning depends on it
-(`KernsByGdefClass`), the resolved-once API against the per-call walk,
-malformed-table robustness, and on DejaVuSans the resolved reader against the
-per-call one, the kern table reader against `FT_Get_Kerning`, and GDEF in
+formats, the `kern` feature under any script and its two tiers (latn's or
+DFLT's lookups first, the other scripts' for the glyphs those leave out;
+`SplitsKernByScript` against glyph lists and ranges), lookups adding up, the LookupFlag filtering GDEF feeds
+(glyph classes, mark attachment classes and mark glyph sets) and whether a
+font's kerning depends on it (`KernsByGdefClass`), the resolved-once API
+against the per-call walk, malformed-table robustness, and on DejaVuSans the
+resolved reader against the per-call one, the kern table reader against `FT_Get_Kerning`, and GDEF in
 resident and streamed faces under the combined GPOS + GDEF stream budget.
 
 ## BLE HID host

@@ -114,6 +114,29 @@ std::vector<uint8_t> pairPos1(uint16_t left, uint16_t right, int16_t xAdvance) {
   return bytes;
 }
 
+// PairPosFormat1 kerning each glyph of first..last (one CoverageFormat2 range)
+// before `right` by xAdvance, through one PairSet their coverage indices share.
+std::vector<uint8_t> pairPosRange(uint16_t first, uint16_t last, uint16_t right, int16_t xAdvance) {
+  std::vector<uint8_t> bytes;
+  const unsigned sets = last - first + 1u;
+  const uint16_t coverageAt = uint16_t(10 + sets * 2);
+  appendU16be(bytes, 1);                   // PosFormat
+  appendU16be(bytes, coverageAt);          // Coverage offset
+  appendU16be(bytes, 0x0004);              // ValueFormat1: XAdvance
+  appendU16be(bytes, 0);                   // ValueFormat2
+  appendU16be(bytes, uint16_t(sets));      // PairSetCount
+  for (unsigned i = 0; i < sets; ++i) appendU16be(bytes, uint16_t(coverageAt + 10));  // the shared PairSet
+  appendU16be(bytes, 2);      // CoverageFormat2
+  appendU16be(bytes, 1);      // RangeCount
+  appendU16be(bytes, first);  // StartGlyphID
+  appendU16be(bytes, last);   // EndGlyphID
+  appendU16be(bytes, 0);      // StartCoverageIndex
+  appendU16be(bytes, 1);      // PairValueCount
+  appendU16be(bytes, right);
+  appendU16be(bytes, uint16_t(xAdvance));
+  return bytes;
+}
+
 // PairPosFormat2: 2x2 class matrix, (class1=1, class2=1) -> xAdvance, where
 // class 1 holds exactly `left` / `right`; everything else is class 0 with a
 // zero record. ValueFormat1 = X_ADVANCE only.
@@ -639,6 +662,89 @@ void setPairLookupFlags(std::vector<uint8_t>& font, uint16_t flags) {
 
 }  // namespace
 
+// The kern lookups of the script a shaper picks for Latin (latn, else DFLT) decide a pair whose left glyph they cover;
+// the other named scripts' lookups kern only the glyphs those leave out. A font that splits its kern lookups by script
+// then kerns each script's letters by its own lookups, with no input naming the script.
+void testScriptTiers() {
+  using freeink::font::gpos::kFallbackLookup;
+  using freeink::font::gpos::kLookupStart;
+  using freeink::font::gpos::ResolveKernSubtables;
+  using freeink::font::gpos::SplitsKernByScript;
+  const auto kern = [](const std::vector<uint8_t>& gpos, uint32_t left, uint32_t right, bool* covered = nullptr) {
+    return kernWithGdef(gpos, nullptr, 0, left, right, covered);
+  };
+  bool covered = false;
+
+  // latn and grek each kern 10/20 (Segoe Script's lookups do): the Latin pair takes latn's alone.
+  const auto split = gposWith({{"grek", {1}}, {"latn", {0}}},
+                              {lookup(2, pairPos1(10, 20, -100), false),
+                               lookupOf(2, {pairPos1(10, 20, -50), pairPos1(30, 40, -25)})});
+  expect(kern(split, 10, 20) == -100, "a glyph latn's kern lookups cover kerns by them alone");
+  expect(kern(split, 30, 40, &covered) == -25 && covered, "a glyph they leave out kerns by another script's lookups");
+  expect(kern(split, 40, 30, &covered) == 0 && !covered, "a glyph no lookup covers is not covered");
+  expect(SplitsKernByScript(split.data(), split.size()), "scripts listing different kern lookups split them");
+  uint32_t entries[8] = {};
+  expect(ResolveKernSubtables(split.data(), split.size(), entries, 8) == 5 && (entries[0] & kLookupStart) &&
+             !(entries[0] & kFallbackLookup) && (entries[2] & kLookupStart) && (entries[2] & kFallbackLookup) &&
+             !(entries[3] & (kLookupStart | kFallbackLookup)),
+         "resolved: another script's lookup is marked as the fallback");
+
+  // latn covers 10, though not with 50: the pair stays unkerned, as in Latin text, while cyrl's lookup kerns it.
+  const auto unpaired = gposWith({{"cyrl", {1}}, {"latn", {0}}},
+                                 {lookup(2, pairPos1(10, 20, -100), false), lookup(2, pairPos1(10, 50, -30), false)});
+  expect(kern(unpaired, 10, 50, &covered) == 0 && covered, "latn's lookups decide a glyph they cover, any right glyph");
+
+  // A lookup only DFLT lists never reaches a script the font names: beside latn it kerns nothing.
+  const auto dfltOnly = gposWith({{"DFLT", {1}}, {"latn", {0}}},
+                                 {lookup(2, pairPos1(10, 20, -100), false), lookup(2, pairPos1(30, 40, -25), false)});
+  expect(kern(dfltOnly, 30, 40, &covered) == 0 && !covered, "a lookup only DFLT lists is left out beside latn");
+  expect(kern(dfltOnly, 10, 20) == -100, "latn kerns beside it");
+  expect(ResolveKernSubtables(dfltOnly.data(), dfltOnly.size(), nullptr, 0) == 2, "resolved: it has no entry");
+  expect(SplitsKernByScript(dfltOnly.data(), dfltOnly.size()), "a lookup only DFLT lists splits them too");
+
+  // Without latn, DFLT's lookups decide, and a named script's kern what they leave out.
+  const auto noLatin = gposWith({{"DFLT", {0}}, {"cyrl", {1}}},
+                                {lookup(2, pairPos1(10, 20, -100), false),
+                                 lookupOf(2, {pairPos1(10, 20, -7), pairPos1(30, 40, -25)})});
+  expect(kern(noLatin, 10, 20) == -100, "without latn, DFLT's lookups decide");
+  expect(kern(noLatin, 30, 40) == -25, "and cyrl's kern the glyphs they leave out");
+
+  // A latn lookup whose flags skip the left glyph (a mark, here) does not cover it.
+  const auto marks = syntheticGdef(3, 1);
+  const auto flagged = gposWith({{"cyrl", {1}}, {"latn", {0}}}, {lookup(2, pairPos1(10, 20, -100), false, 0x0008),
+                                                                 lookup(2, pairPos1(10, 20, -30), false)});
+  expect(kernWithGdef(flagged, marks.data(), marks.size(), 10, 20) == -30,
+         "a latn lookup that skips the left glyph leaves it to the other scripts");
+  expect(kernWithGdef(flagged, nullptr, 0, 10, 20) == -100, "without GDEF the latn lookup covers it");
+
+  // Scripts that share their kern lookups kern as the union of them always did.
+  const auto shared =
+      gposWith({{"cyrl", {0}}, {"grek", {0}}, {"latn", {0}}}, {lookup(2, pairPos1(10, 20, -100), false)});
+  expect(!SplitsKernByScript(shared.data(), shared.size()), "scripts sharing their kern lookups do not split them");
+  const auto latinOnly = gposWith({{"latn", {0}}}, {lookup(2, pairPos1(10, 20, -100), false)});
+  expect(!SplitsKernByScript(latinOnly.data(), latinOnly.size()), "one script does not split them");
+  const auto cyrillicOnly = gposWith({{"cyrl", {0}}, {"grek", {1}}}, {lookup(2, pairPos1(10, 20, -100), false),
+                                                                    lookup(2, pairPos1(10, 20, -20), false)});
+  expect(kern(cyrillicOnly, 10, 20) == -120, "with neither latn nor DFLT every script's lookups apply");
+  expect(!SplitsKernByScript(cyrillicOnly.data(), cyrillicOnly.size()), "so they kern as before");
+  // Another script's lookup for glyphs latn's leave out kerns them as the union did (Arial's Greek and Cyrillic).
+  const auto disjoint = gposWith({{"grek", {1}}, {"latn", {0}}},
+                                 {lookup(2, pairPos1(10, 20, -100), false), lookup(2, pairPos1(30, 40, -25), false)});
+  expect(kern(disjoint, 10, 20) == -100 && kern(disjoint, 30, 40) == -25, "each script's glyphs kern by its lookup");
+  expect(!SplitsKernByScript(disjoint.data(), disjoint.size()),
+         "a fallback lookup for other glyphs does not split them");
+  const auto ranges =
+      gposWith({{"grek", {1}}, {"latn", {0}}},
+               {lookup(2, pairPosRange(4, 12, 20, -100), false), lookup(2, pairPos1(30, 40, -25), false)});
+  expect(kern(ranges, 8, 20) == -100, "a range coverage kerns each glyph of it");
+  expect(!SplitsKernByScript(ranges.data(), ranges.size()), "nor beside a range of primary glyphs it misses");
+  const auto meets =
+      gposWith({{"grek", {1}}, {"latn", {0}}},
+               {lookup(2, pairPosRange(4, 12, 20, -100), false), lookup(2, pairPos1(8, 40, -25), false)});
+  expect(SplitsKernByScript(meets.data(), meets.size()), "a fallback lookup for a primary glyph splits them");
+  expect(!SplitsKernByScript(nullptr, 0), "no GPOS does not split them");
+}
+
 int main(int argc, char** argv) {
   using freeink::font::gpos::PairKernAdjustment;
 
@@ -666,6 +772,7 @@ int main(int argc, char** argv) {
   expect(true, "truncation/corruption sweep completed");
   testLookupFlags();
   testKernsByGdefClass();
+  testScriptTiers();
 
   // --- Lookups and scripts --------------------------------------------------
   using freeink::font::gpos::ResolveKernSubtables;
