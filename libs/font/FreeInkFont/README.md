@@ -240,11 +240,15 @@ GPOS kerning applies the `kern` feature's lookups as a shaper does: in
 LookupList order, the first subtable that matches the pair counting in each
 lookup, the lookups' adjustments added up. Which lookups is where the two
 differ. A shaper applies only those of the run's script, and falls back to the
-legacy `kern` table when that script has none; this reader, which has no
-script input, takes the union of every script's DefaultLangSys `kern`
-lookups. The two agree when the font points every script at the same lookups,
-as most fonts do (Latin, Cyrillic and Greek then kern alike); a font that
-splits its kern lookups by script gets their union.
+legacy `kern` table when that script has none. This reader has no script
+input, so it takes the DefaultLangSys `kern` lookups in two tiers. The primary
+tier is latn's, else DFLT's. The fallback tier is the lookups the other named
+scripts add. A pair whose left glyph a primary lookup covers kerns by the
+primary tier, any other by the fallback. A lookup only DFLT lists is left out
+beside a primary script. A font that points every script at the same lookups,
+as most fonts do, kerns every pair by all of them. A font that splits its kern
+lookups by script kerns Latin by latn's lookups and Greek or Cyrillic letters
+by the lookups their scripts add; `SplitsKernByScript` tells such a font.
 Given the font's `GDEF` table, both overloads apply each lookup's LookupFlag
 as HarfBuzz does: a lookup that skips either glyph of the pair (a base glyph,
 ligature or mark by its GDEF class, or a mark outside the lookup's mark

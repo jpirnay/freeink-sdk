@@ -16,6 +16,13 @@ namespace {
 using otl::View;
 
 constexpr uint32_t kTagKern = otl::tag("kern");
+constexpr uint32_t kTagLatn = otl::tag("latn");
+constexpr uint32_t kTagDflt = otl::tag("DFLT");
+constexpr uint32_t kTagDfltLower = otl::tag("dflt");
+// The script a shaper takes Latin text's lookups from, by preference.
+constexpr uint32_t kPrimaryScripts[] = {kTagLatn, kTagDflt};
+// The resolved entries keep their flags in the offsets' top bits.
+constexpr uint32_t kEntryFlags = kLookupStart | kFallbackLookup;
 // A kern feature lists a handful of lookups; more is malformed or hostile.
 constexpr unsigned kMaxKernLookups = 64;
 // Reads a walk may make: a hostile table costs bounded time. Resolving is done
@@ -189,9 +196,13 @@ bool skips(const Gdef& gdef, const unsigned flags, const unsigned markSet, PairG
   return false;
 }
 
-// The lookups the 'kern' feature of any script's DefaultLangSys lists, sorted
-// (LookupList order, the order a shaper applies them) and without repeats.
-unsigned kernLookups(View gpos, uint16_t (&out)[kMaxKernLookups], unsigned& work, const unsigned budget) {
+// The kern lookups that apply, sorted (LookupList order, the order a shaper applies them) and without repeats, each
+// with its tier (Gpos.h): primary when the 'kern' feature of the primary script's DefaultLangSys (latn's, else DFLT's)
+// lists it, else fallback when another named script's does. A lookup only DFLT or dflt lists beside them is left out.
+// `splits` is set when that can kern a pair otherwise than every script's lookups together: a lookup is left out, or
+// the font has a primary script and a lookup it does not list.
+unsigned kernLookups(View gpos, uint16_t (&out)[kMaxKernLookups], bool (&fallback)[kMaxKernLookups], unsigned& work,
+                     const unsigned budget, bool* splits = nullptr) {
   View scripts = gpos.sub(gpos.u16(4));
   View features = gpos.sub(gpos.u16(6));
   View lookups = gpos.sub(gpos.u16(8));
@@ -204,8 +215,22 @@ unsigned kernLookups(View gpos, uint16_t (&out)[kMaxKernLookups], unsigned& work
       !lookups.has(2, size_t(lookupCount) * 2)) {
     return 0;
   }
+  const auto defaultLangSys = [&](const unsigned s) -> View {
+    const View script = scripts.sub(scripts.u16(2 + size_t(s) * 6 + 4));
+    const View langSys = script.has(0, 4) ? script.sub(script.u16(0)) : View{};
+    return langSys.has(0, 6) && langSys.has(6, size_t(langSys.u16(4)) * 2) ? langSys : View{};
+  };
+  unsigned primary = scriptCount;
+  for (const uint32_t wanted : kPrimaryScripts) {
+    for (unsigned s = 0; s < scriptCount && primary == scriptCount && ++work <= budget; ++s) {
+      if (scripts.u32(2 + size_t(s) * 6) == wanted && defaultLangSys(s).data != nullptr) primary = s;
+    }
+  }
+  constexpr uint8_t kByPrimary = 1;
+  constexpr uint8_t kByNamed = 2;
+  uint8_t listedBy[kMaxKernLookups] = {};
   unsigned count = 0;
-  const auto addFeature = [&](const unsigned featureIndex) {
+  const auto addFeature = [&](const unsigned featureIndex, const uint8_t lister) {
     if (++work > budget || featureIndex >= featureCount) return;
     const size_t record = 2 + size_t(featureIndex) * 6;
     if (features.u32(record) != kTagKern) return;
@@ -217,33 +242,56 @@ unsigned kernLookups(View gpos, uint16_t (&out)[kMaxKernLookups], unsigned& work
       if (index >= lookupCount) continue;
       unsigned at = 0;
       while (at < count && out[at] < index) ++at;
-      if ((at < count && out[at] == index) || count == kMaxKernLookups) continue;
+      if (at < count && out[at] == index) {
+        listedBy[at] |= lister;
+        continue;
+      }
+      if (count == kMaxKernLookups) continue;
       memmove(out + at + 1, out + at, (count - at) * sizeof out[0]);
+      memmove(listedBy + at + 1, listedBy + at, (count - at) * sizeof listedBy[0]);
       out[at] = uint16_t(index);
+      listedBy[at] = lister;
       ++count;
     }
   };
   for (unsigned s = 0; s < scriptCount && ++work <= budget; ++s) {
-    const View script = scripts.sub(scripts.u16(2 + size_t(s) * 6 + 4));
-    const View langSys = script.has(0, 4) ? script.sub(script.u16(0)) : View{};
-    if (!langSys.has(0, 6)) continue;
+    const View langSys = defaultLangSys(s);
+    if (langSys.data == nullptr) continue;
+    const uint32_t tag = scripts.u32(2 + size_t(s) * 6);
+    // A shaper takes DFLT's lookups only for text in a script the font has no record for, so a lookup DFLT alone
+    // lists reaches none of the scripts it names.
+    const uint8_t lister = (s == primary ? kByPrimary : 0) | (tag != kTagDflt && tag != kTagDfltLower ? kByNamed : 0);
     const unsigned requiredFeatureIndex = langSys.u16(2);
     const unsigned featureIndexCount = langSys.u16(4);
-    if (!langSys.has(6, size_t(featureIndexCount) * 2)) continue;
-    if (requiredFeatureIndex != 0xFFFFu) addFeature(requiredFeatureIndex);
-    for (unsigned i = 0; i < featureIndexCount && work <= budget; ++i) addFeature(langSys.u16(6 + i * 2));
+    if (requiredFeatureIndex != 0xFFFFu) addFeature(requiredFeatureIndex, lister);
+    for (unsigned i = 0; i < featureIndexCount && work <= budget; ++i) addFeature(langSys.u16(6 + i * 2), lister);
   }
-  return count;
+  unsigned kept = 0;
+  bool leftOut = false;
+  bool anyFallback = false;
+  for (unsigned k = 0; k < count; ++k) {
+    if (listedBy[k] == 0) {  // only a DFLT that is not the primary lists it
+      leftOut = true;
+      continue;
+    }
+    out[kept] = out[k];
+    fallback[kept] = (listedBy[k] & kByPrimary) == 0;
+    anyFallback = anyFallback || fallback[kept];
+    ++kept;
+  }
+  if (splits != nullptr) *splits = leftOut || (primary != scriptCount && anyFallback);
+  return kept;
 }
 
 // For each kern lookup with a PairPos subtable, in the order they apply:
-// `visitLookup(lookup)`, then `visitSubtable(subtable)` for each of those
-// subtables.
+// `visitLookup(lookup, fallback)`, then `visitSubtable(subtable)` for each of
+// those subtables.
 template <typename VisitLookup, typename VisitSubtable>
 void forEachKernLookup(View gpos, const unsigned budget, VisitLookup visitLookup, VisitSubtable visitSubtable) {
   unsigned work = 0;
   uint16_t indices[kMaxKernLookups];
-  const unsigned count = kernLookups(gpos, indices, work, budget);
+  bool fallback[kMaxKernLookups];
+  const unsigned count = kernLookups(gpos, indices, fallback, work, budget);
   View lookups = gpos.sub(gpos.u16(8));
   for (unsigned k = 0; k < count; ++k) {
     View lookup = lookups.sub(lookups.u16(2 + size_t(indices[k]) * 2));
@@ -261,7 +309,7 @@ void forEachKernLookup(View gpos, const unsigned budget, VisitLookup visitLookup
         subtable = subtable.sub(subtable.u32(4));
       }
       if (subtable.data == nullptr) continue;
-      if (!visited) visitLookup(lookup);
+      if (!visited) visitLookup(lookup, fallback[k]);
       visited = true;
       visitSubtable(subtable);
     }
@@ -335,6 +383,31 @@ class Accumulator {
   bool covered_ = false;
   bool matched_ = false;  // in the current lookup
   Mode mode_ = Mode::Unread;
+};
+
+// The two tiers of one pair: the primary lookups' sum when one of them covers the left glyph, else the fallback
+// lookups' sum. Once a primary lookup covers it, the fallback ones are not read.
+class TieredSum {
+ public:
+  TieredSum(unsigned left, unsigned right, const uint8_t* gdefBytes, size_t gdefSize)
+      : primary_(left, right, gdefBytes, gdefSize), fallback_(left, right, gdefBytes, gdefSize) {}
+
+  int32_t total() const { return primary_.covered() ? primary_.total() : fallback_.total(); }
+  bool covered() const { return primary_.covered() || fallback_.covered(); }
+
+  void startLookup(View lookup, const bool fallback) {
+    current_ = fallback ? &fallback_ : &primary_;
+    current_->startLookup(lookup);
+  }
+  void apply(View subtable) {
+    if (current_ == &fallback_ && primary_.covered()) return;
+    current_->apply(subtable);
+  }
+
+ private:
+  Accumulator primary_;
+  Accumulator fallback_;
+  Accumulator* current_ = &primary_;
 };
 
 // The glyphs GDEF classes as marks, as ranges where they lie together (Bookerly and Noto Sans: 45 and 43 runs), held
@@ -473,7 +546,7 @@ bool KernsByGdefClass(const uint8_t* gposBytes, size_t gposSize, const uint8_t* 
   unsigned flags = 0;
   unsigned work = 0;
   forEachKernLookup(
-      gpos, kResolveBudget, [&](View lookup) { flags = lookup.u16(2); },
+      gpos, kResolveBudget, [&](View lookup, bool) { flags = lookup.u16(2); },
       [&](View subtable) {
         if (kerns || (flags & kSkippingFlags) == 0) return;
         if (flags & (kIgnoreBaseGlyphs | kIgnoreLigatures)) {
@@ -485,14 +558,26 @@ bool KernsByGdefClass(const uint8_t* gposBytes, size_t gposSize, const uint8_t* 
   return kerns;
 }
 
+bool SplitsKernByScript(const uint8_t* gposBytes, size_t gposSize) {
+  const View gpos{gposBytes, gposSize};
+  if (gposBytes == nullptr || !gpos.has(0, 10)) return false;
+  unsigned work = 0;
+  uint16_t indices[kMaxKernLookups];
+  bool fallback[kMaxKernLookups];
+  bool splits = false;
+  kernLookups(gpos, indices, fallback, work, kResolveBudget, &splits);
+  return splits;
+}
+
 int32_t PairKernAdjustment(const uint8_t* gposBytes, size_t gposSize, uint32_t leftGlyph, uint32_t rightGlyph,
                            const uint8_t* gdefBytes, size_t gdefSize) {
   if (gposBytes == nullptr || leftGlyph == 0 || rightGlyph == 0) return 0;
   const View gpos{gposBytes, gposSize};
   if (!gpos.has(0, 10)) return 0;
-  Accumulator sum(leftGlyph, rightGlyph, gdefBytes, gdefSize);
+  TieredSum sum(leftGlyph, rightGlyph, gdefBytes, gdefSize);
   forEachKernLookup(
-      gpos, kQueryBudget, [&](View lookup) { sum.startLookup(lookup); }, [&](View subtable) { sum.apply(subtable); });
+      gpos, kQueryBudget, [&](View lookup, bool fallback) { sum.startLookup(lookup, fallback); },
+      [&](View subtable) { sum.apply(subtable); });
   return sum.total();
 }
 
@@ -501,7 +586,8 @@ int32_t PairKernAdjustment(const uint8_t* gposBytes, size_t gposSize, uint32_t l
 }
 
 unsigned ResolveKernSubtables(const uint8_t* gposBytes, size_t gposSize, uint32_t* subtables, unsigned capacity) {
-  if (gposBytes == nullptr) return 0;
+  // An offset must leave the entry flags' bits free: no real GPOS table comes near 1 GiB.
+  if (gposBytes == nullptr || gposSize > ~kEntryFlags) return 0;
   const View gpos{gposBytes, gposSize};
   if (!gpos.has(0, 10)) return 0;
   unsigned count = 0;
@@ -510,21 +596,23 @@ unsigned ResolveKernSubtables(const uint8_t* gposBytes, size_t gposSize, uint32_
     ++count;
   };
   forEachKernLookup(
-      gpos, kResolveBudget, [&](View lookup) { add(lookup, kLookupStart); }, [&](View subtable) { add(subtable, 0); });
+      gpos, kResolveBudget,
+      [&](View lookup, bool fallback) { add(lookup, kLookupStart | (fallback ? kFallbackLookup : 0)); },
+      [&](View subtable) { add(subtable, 0); });
   return count;
 }
 
 int32_t PairKernAdjustment(const uint8_t* gposBytes, size_t gposSize, const uint32_t* subtables, unsigned count,
                            uint32_t leftGlyph, uint32_t rightGlyph, const uint8_t* gdefBytes, size_t gdefSize,
                            bool* covered) {
-  Accumulator sum(leftGlyph, rightGlyph, gdefBytes, gdefSize);
+  TieredSum sum(leftGlyph, rightGlyph, gdefBytes, gdefSize);
   if (gposBytes != nullptr && subtables != nullptr && leftGlyph != 0 && rightGlyph != 0) {
     const View gpos{gposBytes, gposSize};
     for (unsigned i = 0; i < count; ++i) {
       // A lookup whose entry cannot be read still starts afresh, unflagged.
-      const View table = gpos.sub(subtables[i] & ~kLookupStart);
+      const View table = gpos.sub(subtables[i] & ~kEntryFlags);
       if (subtables[i] & kLookupStart) {
-        sum.startLookup(table);
+        sum.startLookup(table, (subtables[i] & kFallbackLookup) != 0);
       } else if (table.data != nullptr) {
         sum.apply(table);
       }

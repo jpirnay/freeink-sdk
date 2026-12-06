@@ -12,17 +12,24 @@
 // bounds-checked and capped against malformed/hostile font data, in the same
 // style as the GSUB ligature reader (see Gsub.h).
 //
-// The lookups are those of the 'kern' feature of every script's
-// DefaultLangSys (its required feature included), taken together, since this
-// API has no script input. A shaper applies only the run's script's kern
-// lookups, and falls back to the legacy 'kern' table (KernTable.h) when that
-// script has none. The two agree when the font points every script at the
-// same kern lookups, as most fonts do (Latin, Cyrillic and Greek then kern
-// alike); a font that splits its kern lookups by script gets their union
-// here. Named language systems are not consulted either: there is no
-// language input. The lookups apply as a shaper applies them: in LookupList
-// order, the first subtable that matches the pair in each, their adjustments
-// added.
+// A shaper applies only the kern lookups of the run's script. This API has
+// no script input, so the lookups of the 'kern' feature of each script's
+// DefaultLangSys (its required feature included) come in two tiers. The
+// primary tier is latn's, else DFLT's: what a shaper applies to Latin text.
+// The fallback tier is the lookups the other named scripts list besides.
+// A pair whose left glyph a primary lookup covers (one that does not skip
+// it, below) takes the primary tier's adjustment; any other pair takes the
+// fallback tier's. So a font that splits its kern lookups by script kerns
+// Latin by latn's alone, and Greek or Cyrillic letters by the lookups their
+// scripts add. When every script points at the same lookups, as most fonts
+// do, both tiers together are those lookups. A lookup that DFLT (or dflt)
+// alone lists is left out beside a primary script: a shaper takes DFLT's
+// lookups only for a script the font has no record for. Unlike a shaper,
+// these readers do not fall back to the legacy 'kern' table (KernTable.h)
+// for a script without kern lookups, and named language systems are not
+// consulted: there is no language input. Within a tier the lookups apply as
+// a shaper applies them: in LookupList order, the first subtable that
+// matches the pair in each, their adjustments added.
 //
 // Only the FIRST value record's X-advance adjustment is returned (how much
 // the left glyph's advance changes before drawing the right glyph) — that is
@@ -75,6 +82,12 @@ int32_t PairKernAdjustment(const uint8_t* gposBytes, size_t gposSize, uint32_t l
 // at. Bounded: past about 260,000 glyph checks the answer is true.
 bool KernsByGdefClass(const uint8_t* gposBytes, size_t gposSize, const uint8_t* gdefBytes, size_t gdefSize);
 
+// Whether these readers can kern a pair of this font otherwise than every script's kern lookups applied together (as
+// they did before the tiers): a kern lookup is left out, or the font has a primary script and a fallback lookup. False
+// for a font whose scripts all list the same kern lookups. A caller keeping pairs kerned the old way need drop them
+// only for such a font.
+bool SplitsKernByScript(const uint8_t* gposBytes, size_t gposSize);
+
 // --- Resolved once, for many pairs ---
 
 // The kern feature's lookups in the order they apply, each followed by its
@@ -83,6 +96,8 @@ bool KernsByGdefClass(const uint8_t* gposBytes, size_t gposSize, const uint8_t* 
 // entry has kLookupStart set: the resolved overload reads its LookupFlag
 // there, and its subtables' matches start afresh.
 constexpr uint32_t kLookupStart = 0x80000000u;
+// Set beside kLookupStart on a lookup of the fallback tier (see above).
+constexpr uint32_t kFallbackLookup = 0x40000000u;
 
 // Writes up to `capacity` entries (lookups and subtables) to `subtables`
 // (null: only count) and returns how many the font has: more than `capacity`
