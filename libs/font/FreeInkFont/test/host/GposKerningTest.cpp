@@ -114,6 +114,29 @@ std::vector<uint8_t> pairPos1(uint16_t left, uint16_t right, int16_t xAdvance) {
   return bytes;
 }
 
+// PairPosFormat1 kerning each glyph of first..last (one CoverageFormat2 range)
+// before `right` by xAdvance, through one PairSet their coverage indices share.
+std::vector<uint8_t> pairPosRange(uint16_t first, uint16_t last, uint16_t right, int16_t xAdvance) {
+  std::vector<uint8_t> bytes;
+  const unsigned sets = last - first + 1u;
+  const uint16_t coverageAt = uint16_t(10 + sets * 2);
+  appendU16be(bytes, 1);                   // PosFormat
+  appendU16be(bytes, coverageAt);          // Coverage offset
+  appendU16be(bytes, 0x0004);              // ValueFormat1: XAdvance
+  appendU16be(bytes, 0);                   // ValueFormat2
+  appendU16be(bytes, uint16_t(sets));      // PairSetCount
+  for (unsigned i = 0; i < sets; ++i) appendU16be(bytes, uint16_t(coverageAt + 10));  // the shared PairSet
+  appendU16be(bytes, 2);      // CoverageFormat2
+  appendU16be(bytes, 1);      // RangeCount
+  appendU16be(bytes, first);  // StartGlyphID
+  appendU16be(bytes, last);   // EndGlyphID
+  appendU16be(bytes, 0);      // StartCoverageIndex
+  appendU16be(bytes, 1);      // PairValueCount
+  appendU16be(bytes, right);
+  appendU16be(bytes, uint16_t(xAdvance));
+  return bytes;
+}
+
 // PairPosFormat2: 2x2 class matrix, (class1=1, class2=1) -> xAdvance, where
 // class 1 holds exactly `left` / `right`; everything else is class 0 with a
 // zero record. ValueFormat1 = X_ADVANCE only.
@@ -704,6 +727,21 @@ void testScriptTiers() {
                                                                     lookup(2, pairPos1(10, 20, -20), false)});
   expect(kern(cyrillicOnly, 10, 20) == -120, "with neither latn nor DFLT every script's lookups apply");
   expect(!SplitsKernByScript(cyrillicOnly.data(), cyrillicOnly.size()), "so they kern as before");
+  // Another script's lookup for glyphs latn's leave out kerns them as the union did (Arial's Greek and Cyrillic).
+  const auto disjoint = gposWith({{"grek", {1}}, {"latn", {0}}},
+                                 {lookup(2, pairPos1(10, 20, -100), false), lookup(2, pairPos1(30, 40, -25), false)});
+  expect(kern(disjoint, 10, 20) == -100 && kern(disjoint, 30, 40) == -25, "each script's glyphs kern by its lookup");
+  expect(!SplitsKernByScript(disjoint.data(), disjoint.size()),
+         "a fallback lookup for other glyphs does not split them");
+  const auto ranges =
+      gposWith({{"grek", {1}}, {"latn", {0}}},
+               {lookup(2, pairPosRange(4, 12, 20, -100), false), lookup(2, pairPos1(30, 40, -25), false)});
+  expect(kern(ranges, 8, 20) == -100, "a range coverage kerns each glyph of it");
+  expect(!SplitsKernByScript(ranges.data(), ranges.size()), "nor beside a range of primary glyphs it misses");
+  const auto meets =
+      gposWith({{"grek", {1}}, {"latn", {0}}},
+               {lookup(2, pairPosRange(4, 12, 20, -100), false), lookup(2, pairPos1(8, 40, -25), false)});
+  expect(SplitsKernByScript(meets.data(), meets.size()), "a fallback lookup for a primary glyph splits them");
   expect(!SplitsKernByScript(nullptr, 0), "no GPOS does not split them");
 }
 

@@ -83,9 +83,10 @@ int32_t PairKernAdjustment(const uint8_t* gposBytes, size_t gposSize, uint32_t l
 bool KernsByGdefClass(const uint8_t* gposBytes, size_t gposSize, const uint8_t* gdefBytes, size_t gdefSize);
 
 // Whether these readers can kern a pair of this font otherwise than every script's kern lookups applied together (as
-// they did before the tiers): a kern lookup is left out, or the font has a primary script and a fallback lookup. False
-// for a font whose scripts all list the same kern lookups. A caller keeping pairs kerned the old way need drop them
-// only for such a font.
+// they did before the tiers): a kern lookup only DFLT lists is left out, or a fallback lookup covers a left glyph a
+// primary one covers. False when each glyph kerns by the same lookups as before: most fonts, whose scripts list the
+// same lookups or kern each its own letters. True as well past the walk's budget or 64 primary subtables. A caller
+// keeping pairs kerned the old way need drop them only for a font this is true of.
 bool SplitsKernByScript(const uint8_t* gposBytes, size_t gposSize);
 
 // --- Resolved once, for many pairs ---

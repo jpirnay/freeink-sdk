@@ -131,8 +131,8 @@ invalidation, and a null-pointer safety check on `Gsub::LigatureGlyphId`.
 
 Covers the GPOS and legacy kern table readers (FreeInkOpenType): both PairPos
 formats, the `kern` feature under any script and its two tiers (latn's or
-DFLT's lookups first, the other scripts' for the glyphs those leave out,
-`SplitsKernByScript`), lookups adding up, the LookupFlag filtering GDEF feeds
+DFLT's lookups first, the other scripts' for the glyphs those leave out;
+`SplitsKernByScript` against glyph lists and ranges), lookups adding up, the LookupFlag filtering GDEF feeds
 (glyph classes, mark attachment classes and mark glyph sets) and whether a
 font's kerning depends on it (`KernsByGdefClass`), the resolved-once API
 against the per-call walk, malformed-table robustness, and on DejaVuSans the

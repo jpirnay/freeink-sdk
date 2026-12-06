@@ -53,15 +53,22 @@ unsigned xAdvanceOffset(unsigned valueFormat) {
   return offset;
 }
 
+// A PairPos subtable's Coverage table (the first glyphs it kerns), or an
+// empty View: also for a subtable of another format, or one with no X-advance
+// data to kern with.
+View kernCoverage(View subtable) {
+  const unsigned format = subtable.u16(0);
+  if ((format != 1 && format != 2) || (subtable.u16(4) & kXAdvanceBit) == 0) return View{};
+  return subtable.sub(subtable.u16(2));
+}
+
 // Where a PairPos subtable lists `left` among the first glyphs it kerns (its
 // coverage index), or -1: also for a subtable of another format, or one with
 // no X-advance data to kern with. Format 2 resolves every covered left glyph
 // to a (possibly zero) record through its class matrix.
 int leftCoverage(View subtable, unsigned left) {
-  const unsigned format = subtable.u16(0);
-  if (format != 1 && format != 2) return -1;
-  if ((subtable.u16(4) & kXAdvanceBit) == 0) return -1;
-  return otl::coverageIndex(subtable.sub(subtable.u16(2)), left);
+  const View coverage = kernCoverage(subtable);
+  return coverage.data != nullptr ? otl::coverageIndex(coverage, left) : -1;
 }
 
 // A PairPos subtable's adjustment for (left, right), `left` at `coverage`
@@ -198,11 +205,10 @@ bool skips(const Gdef& gdef, const unsigned flags, const unsigned markSet, PairG
 
 // The kern lookups that apply, sorted (LookupList order, the order a shaper applies them) and without repeats, each
 // with its tier (Gpos.h): primary when the 'kern' feature of the primary script's DefaultLangSys (latn's, else DFLT's)
-// lists it, else fallback when another named script's does. A lookup only DFLT or dflt lists beside them is left out.
-// `splits` is set when that can kern a pair otherwise than every script's lookups together: a lookup is left out, or
-// the font has a primary script and a lookup it does not list.
+// lists it, else fallback when another named script's does. A lookup only DFLT or dflt lists beside them is left out,
+// and `leftOut` (when given) says whether one was.
 unsigned kernLookups(View gpos, uint16_t (&out)[kMaxKernLookups], bool (&fallback)[kMaxKernLookups], unsigned& work,
-                     const unsigned budget, bool* splits = nullptr) {
+                     const unsigned budget, bool* leftOut = nullptr) {
   View scripts = gpos.sub(gpos.u16(4));
   View features = gpos.sub(gpos.u16(6));
   View lookups = gpos.sub(gpos.u16(8));
@@ -267,31 +273,29 @@ unsigned kernLookups(View gpos, uint16_t (&out)[kMaxKernLookups], bool (&fallbac
     for (unsigned i = 0; i < featureIndexCount && work <= budget; ++i) addFeature(langSys.u16(6 + i * 2), lister);
   }
   unsigned kept = 0;
-  bool leftOut = false;
-  bool anyFallback = false;
+  if (leftOut != nullptr) *leftOut = false;
   for (unsigned k = 0; k < count; ++k) {
     if (listedBy[k] == 0) {  // only a DFLT that is not the primary lists it
-      leftOut = true;
+      if (leftOut != nullptr) *leftOut = true;
       continue;
     }
     out[kept] = out[k];
     fallback[kept] = (listedBy[k] & kByPrimary) == 0;
-    anyFallback = anyFallback || fallback[kept];
     ++kept;
   }
-  if (splits != nullptr) *splits = leftOut || (primary != scriptCount && anyFallback);
   return kept;
 }
 
 // For each kern lookup with a PairPos subtable, in the order they apply:
 // `visitLookup(lookup, fallback)`, then `visitSubtable(subtable)` for each of
-// those subtables.
+// those subtables. False when the budget ran out before the last of them.
 template <typename VisitLookup, typename VisitSubtable>
-void forEachKernLookup(View gpos, const unsigned budget, VisitLookup visitLookup, VisitSubtable visitSubtable) {
+bool forEachKernLookup(View gpos, const unsigned budget, VisitLookup visitLookup, VisitSubtable visitSubtable,
+                       bool* leftOut = nullptr) {
   unsigned work = 0;
   uint16_t indices[kMaxKernLookups];
   bool fallback[kMaxKernLookups];
-  const unsigned count = kernLookups(gpos, indices, fallback, work, budget);
+  const unsigned count = kernLookups(gpos, indices, fallback, work, budget, leftOut);
   View lookups = gpos.sub(gpos.u16(8));
   for (unsigned k = 0; k < count; ++k) {
     View lookup = lookups.sub(lookups.u16(2 + size_t(indices[k]) * 2));
@@ -300,7 +304,7 @@ void forEachKernLookup(View gpos, const unsigned budget, VisitLookup visitLookup
     if ((type != 2 && type != 9) || !lookup.has(6, size_t(subtableCount) * 2)) continue;
     bool visited = false;
     for (unsigned j = 0; j < subtableCount; ++j) {
-      if (++work > budget) return;
+      if (++work > budget) return false;
       View subtable = lookup.sub(lookup.u16(6 + j * 2));
       if (type == 9) {
         // Extension Positioning: format 1 wraps another lookup type at a
@@ -314,6 +318,66 @@ void forEachKernLookup(View gpos, const unsigned budget, VisitLookup visitLookup
       visitSubtable(subtable);
     }
   }
+  return work <= budget;
+}
+
+// A Coverage table's glyphs as ranges, in table order: format 1 a range of one
+// glyph each, format 2 its ranges, at most otl::kMaxRanges of them.
+class CoverageRanges {
+ public:
+  explicit CoverageRanges(View coverage) : coverage_(coverage) {
+    const unsigned format = coverage.u16(0);
+    const unsigned raw = coverage.u16(2);
+    const unsigned count = raw < otl::kMaxRanges ? raw : otl::kMaxRanges;
+    if ((format == 1 || format == 2) && coverage.has(4, size_t(count) * (format == 1 ? 2 : 6))) {
+      format_ = format;
+      count_ = count;
+    }
+  }
+
+  // The next range, false past the last one.
+  bool next(unsigned& first, unsigned& last) {
+    if (at_ >= count_) return false;
+    const size_t record = 4 + size_t(at_) * (format_ == 1 ? 2 : 6);
+    first = coverage_.u16(record);
+    last = format_ == 1 ? first : coverage_.u16(record + 2);
+    // OpenType requires them sorted and apart; the merge in coveragesMeet() relies on it.
+    if (first > last || (at_ > 0 && first <= previousLast_)) sorted_ = false;
+    previousLast_ = last;
+    ++at_;
+    return true;
+  }
+  bool sorted() const { return sorted_; }
+
+ private:
+  View coverage_;
+  unsigned format_ = 0;
+  unsigned count_ = 0;
+  unsigned at_ = 0;
+  unsigned previousLast_ = 0;
+  bool sorted_ = true;
+};
+
+// Whether two Coverage tables share a glyph, by a merge of their ranges. True
+// as well for ranges out of order and past the budget: the caller then takes
+// the font's pairs to have changed.
+bool coveragesMeet(View a, View b, unsigned& work, const unsigned budget) {
+  CoverageRanges rangesA(a);
+  CoverageRanges rangesB(b);
+  unsigned aFirst = 0, aLast = 0, bFirst = 0, bLast = 0;
+  bool haveA = rangesA.next(aFirst, aLast);
+  bool haveB = rangesB.next(bFirst, bLast);
+  while (haveA && haveB) {
+    if (++work > budget || !rangesA.sorted() || !rangesB.sorted()) return true;
+    if (aLast < bFirst) {
+      haveA = rangesA.next(aFirst, aLast);
+    } else if (bLast < aFirst) {
+      haveB = rangesB.next(bFirst, bLast);
+    } else {
+      return true;
+    }
+  }
+  return false;
 }
 
 // What a shaper does with the kern feature's lookups for one pair: each lookup
@@ -561,12 +625,40 @@ bool KernsByGdefClass(const uint8_t* gposBytes, size_t gposSize, const uint8_t* 
 bool SplitsKernByScript(const uint8_t* gposBytes, size_t gposSize) {
   const View gpos{gposBytes, gposSize};
   if (gposBytes == nullptr || !gpos.has(0, 10)) return false;
+  // The union kerned a pair otherwise only through a lookup now left out, or a fallback lookup that covers a left
+  // glyph a primary one covers: a glyph either tier alone covers kerns by the same lookups as before.
+  constexpr unsigned kMaxPrimaryCoverages = 64;
+  View primary[kMaxPrimaryCoverages];
+  unsigned primaryCount = 0;
+  bool inFallback = false;
+  bool overflow = false;
+  bool leftOut = false;
+  const bool walked = forEachKernLookup(
+      gpos, kResolveBudget, [&](View, bool fallback) { inFallback = fallback; },
+      [&](View subtable) {
+        const View coverage = kernCoverage(subtable);
+        if (inFallback || coverage.data == nullptr) return;
+        if (primaryCount == kMaxPrimaryCoverages) {
+          overflow = true;
+          return;
+        }
+        primary[primaryCount++] = coverage;
+      },
+      &leftOut);
+  if (!walked || overflow || leftOut) return true;
+  if (primaryCount == 0) return false;
+  bool meets = false;
   unsigned work = 0;
-  uint16_t indices[kMaxKernLookups];
-  bool fallback[kMaxKernLookups];
-  bool splits = false;
-  kernLookups(gpos, indices, fallback, work, kResolveBudget, &splits);
-  return splits;
+  const bool walkedAgain = forEachKernLookup(
+      gpos, kResolveBudget, [&](View, bool fallback) { inFallback = fallback; },
+      [&](View subtable) {
+        const View coverage = kernCoverage(subtable);
+        if (meets || !inFallback || coverage.data == nullptr) return;
+        for (unsigned i = 0; i < primaryCount && !meets; ++i) {
+          meets = coveragesMeet(primary[i], coverage, work, kResolveBudget);
+        }
+      });
+  return meets || !walkedAgain;
 }
 
 int32_t PairKernAdjustment(const uint8_t* gposBytes, size_t gposSize, uint32_t leftGlyph, uint32_t rightGlyph,
