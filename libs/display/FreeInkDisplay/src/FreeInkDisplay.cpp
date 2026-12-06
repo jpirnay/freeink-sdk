@@ -1184,6 +1184,7 @@ bool FreeInkDisplay::displayGrayscaleWindow(uint16_t x, uint16_t y, uint16_t w, 
   DisplayPmLock pmLock;
   syncPendingAsync();
   if (!_driver->displayGrayscaleWindow(_bus, frameBuffer, x, y, w, h)) return false;
+  _activeHoldsDisplayed = false;
   _shadowValid = false;
   _redRamSynced = false;
   return true;
@@ -1228,6 +1229,7 @@ void FreeInkDisplay::displayGrayCalibration(uint16_t customX, uint16_t customY, 
   syncPendingAsync();
   _shadowValid = false;
   _redRamSynced = false;
+  _activeHoldsDisplayed = false;
   _driver->displayGrayCalibration(_bus, frameBuffer, customX, customY, customW, customH);
 }
 
@@ -1239,6 +1241,7 @@ bool FreeInkDisplay::displayRetainedGrayscaleOverlay(uint16_t x, uint16_t y, uin
   syncPendingAsync();
   cancelGrayscalePass();
   if (!_driver->displayRetainedGrayscaleOverlay(_bus, restore ? nullptr : frameBuffer, x, y, w, h)) return false;
+  _activeHoldsDisplayed = false;
   _shadowValid = false;
   _redRamSynced = false;
   return true;
@@ -1283,6 +1286,9 @@ bool FreeInkDisplay::displayGrayscaleBase(GrayscaleMode mode, RefreshMode fallba
   cancelGrayscalePass();
   const auto caps = grayscaleCapabilities(mode);
   if (!caps.supported()) return false;
+  // The base comes from the write buffer (Absolute: from the planes that follow), so the secondary no longer
+  // holds the panel's frame -- unless the inverted path below paints it with displayBuffer(), which swaps.
+  _activeHoldsDisplayed = false;
   // From Free-Ink PR #212 by Justin Mitchell. A pending polarity change used to go out through displayBuffer()
   // first, whose swap then handed beginGrayscale() the frame from two refreshes ago: after Dark Mode, the sleep
   // cover and the BMP viewer laid their gray planes over the Dark Mode page on every Separate-base panel. The
@@ -1306,6 +1312,7 @@ bool FreeInkDisplay::displayGrayscaleBase(GrayscaleMode mode, RefreshMode fallba
 void FreeInkDisplay::displayGrayscaleBase(RefreshMode fallback, bool turnOffScreen) {
   cancelGrayscalePass();
   _grayPassFailed = false;
+  _activeHoldsDisplayed = false;  // as in the overload above
   if (_inverted || _inversionDirty) {
     displayBuffer(fallback, turnOffScreen);
     return;
@@ -1429,6 +1436,7 @@ bool FreeInkDisplay::displayGray16Image(const uint8_t* levels, RefreshMode mode,
   syncPendingAsync();
   _shadowValid = false;
   _redRamSynced = false;
+  _activeHoldsDisplayed = false;  // a picture from `levels`, which no host buffer holds
   return _driver->displayGray16Image(_bus, levels, toInternal(mode), turnOffScreen);
 }
 
@@ -1589,6 +1597,7 @@ void FreeInkDisplay::setHoldPeriodicFullRefresh(bool hold) {
 void FreeInkDisplay::grayscaleRevert() {
   if (_inverted || !_driver) return;
   DisplayPmLock pmLock;
+  _activeHoldsDisplayed = false;  // reverted to the write buffer's frame
   _driver->grayscaleRevert(_bus, frameBuffer);
 }
 

@@ -14,6 +14,9 @@ The timer rollover case checks unsigned elapsed-time arithmetic.
 `removeDir()` runs over a small directory model: depth-first order, a 127-byte
 name that fits its buffer, and a 128-byte folder or file name, which must be
 refused without reopening the folder being removed.
+`test_sdmmc_device` runs the production `SdmmcBlockDevice` over a fake ESP-IDF
+card: a failed read, single- or multi-sector, sets the read-error flag that
+`SDCardManager::begin()` classifies a mount failure by.
 
 For host sanitizers:
 

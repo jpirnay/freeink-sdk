@@ -169,10 +169,15 @@ bool SdmmcBlockDevice::readSectors(Sector_t sector, uint8_t* dst, size_t ns) {
   if (!_card || !_dmaBuffer || !dst || ns == 0) return false;
   if (ns == 1) {
     auto* const card = static_cast<sdmmc_card_t*>(_card);
-    return _readAhead.read(static_cast<uint32_t>(sector), dst, static_cast<uint32_t>(sectorCount()), _dmaBuffer,
-                           [card](const uint32_t first, uint8_t* to, const uint32_t count) {
-                             return sdmmc_read_sectors(card, to, first, count) == ESP_OK;
-                           });
+    const bool ok =
+        _readAhead.read(static_cast<uint32_t>(sector), dst, static_cast<uint32_t>(sectorCount()), _dmaBuffer,
+                        [card](const uint32_t first, uint8_t* to, const uint32_t count) {
+                          return sdmmc_read_sectors(card, to, first, count) == ESP_OK;
+                        });
+    // SdFat mounts through single-sector reads, and SDCardManager::begin() tells a card
+    // that does not answer from a volume that does not mount by this flag.
+    if (!ok) _readError = true;
+    return ok;
   }
   _readAhead.invalidate();  // the loop below reuses the buffer the window is kept in
   while (ns > 0) {

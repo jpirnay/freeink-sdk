@@ -21,6 +21,7 @@ idf_component_register(
        "libs/font/FreeInkFont/src/TtfFont.cpp"
        "libs/font/FreeInkFont/src/Gsub.cpp"
        "libs/font/FreeInkFont/src/Gpos.cpp"
+       "libs/font/FreeInkFont/src/KernTable.cpp"
        "libs/font/FreeInkFont/src/FontAlloc.c"
        "idf/src/ArduinoCompat.cpp"
   INCLUDE_DIRS "idf/include"
@@ -28,6 +29,7 @@ idf_component_register(
                "libs/display/FreeInkDisplay/include"
                "libs/ui/FreeInkUI/include"
                "libs/font/FreeInkFont/include"
+               "libs/font/FreeInkOpenType/include"
   PRIV_INCLUDE_DIRS "libs/display/FreeInkDisplay/src"
                     "libs/font/FreeInkFont/third_party/stb"
   REQUIRES esp_driver_gpio esp_driver_spi esp_timer heap
