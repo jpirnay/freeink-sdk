@@ -524,6 +524,76 @@ class CombinedGrayDriver : public BwOnlyDriver {
   }
 };
 
+#ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
+// Accepts every gray window, overlay and 16-level image, so the facade's state after one can be checked.
+class GrayEntriesDriver : public BwOnlyDriver {
+ public:
+  bool canUpdateGrayscaleWindow() const override { return true; }
+  bool displayGrayscaleWindow(EpdBus&, const uint8_t*, uint16_t, uint16_t, uint16_t, uint16_t) override {
+    return true;
+  }
+  bool displayRetainedGrayscaleOverlay(EpdBus&, const uint8_t*, uint16_t, uint16_t, uint16_t, uint16_t) override {
+    return true;
+  }
+  bool supportsGray16Image() const override { return true; }
+  bool displayGray16Image(EpdBus&, const uint8_t*, RefreshMode, bool) override { return true; }
+};
+
+// After a gray base, window, overlay, calibration, revert or 16-level picture the glass shows what came from the
+// write buffer, the planes or the picture, not the secondary's frame: displayedFrame() must not name it, or a host
+// seeds RED from (and weighs its next FAST against) a frame the panel no longer shows. A gray pass that shades the
+// frame a display put there keeps it.
+static void testGrayEntriesReplaceDisplayedFrame() {
+  const auto page = frame(71), next = frame(72), lsb = frame(73), msb = frame(74);
+  Ssd1677Driver ssd;
+  FreeInkDisplay display(12, 11, 13, 18, 14, 6);
+  display._driver = &ssd;
+  display.begin();
+  const auto show = [&display](const Bytes& f) {
+    std::memcpy(display.getFrameBuffer(), f.data(), f.size());
+    display.displayBuffer(FreeInkDisplay::FAST_REFRESH);
+    assert(display.displayedFrame() && std::equal(f.begin(), f.end(), display.displayedFrame()));
+  };
+  show(page);
+  display.copyGrayscaleBuffers(lsb.data(), msb.data());
+  display.displayGrayBuffer();
+  display.cleanupGrayscaleWithPreviousBuffer();
+  assert(display.displayedFrame() && display.secondaryHoldsFrameOnScreen());
+  for (const GrayscaleMode mode : {GrayscaleMode::Overlay, GrayscaleMode::Absolute}) {
+    show(page);
+    std::memcpy(display.getFrameBuffer(), next.data(), next.size());
+    assert(display.displayGrayscaleBase(mode, FreeInkDisplay::FAST_REFRESH));
+    assert(!display.displayedFrame() && !display.secondaryHoldsFrameOnScreen());
+    display.copyGrayscaleBuffers(lsb.data(), msb.data());
+    display.displayGrayBuffer();
+    display.cleanupGrayscaleBuffers(next.data());
+    assert(!display.displayedFrame());
+  }
+  show(page);
+  display.displayGrayscaleBase(FreeInkDisplay::FAST_REFRESH);
+  assert(!display.displayedFrame());
+  display.releaseBuffers();
+
+  GrayEntriesDriver entries;
+  FreeInkDisplay other(12, 11, 13, 18, 14, 6);
+  other._driver = &entries;
+  other.begin();
+  const Bytes levels(800 * 480, 0x80);
+  for (int step = 0; step < 5; ++step) {
+    std::memcpy(other.getFrameBuffer(), page.data(), page.size());
+    other.displayBuffer(FreeInkDisplay::FAST_REFRESH);
+    assert(other.displayedFrame());
+    if (step == 0) assert(other.displayGrayscaleWindow(0, 0, 8, 8));
+    if (step == 1) assert(other.displayRetainedGrayscaleOverlay(0, 0, 8, 8));
+    if (step == 2) other.displayGrayCalibration(0, 0, 8, 8);
+    if (step == 3) other.grayscaleRevert();
+    if (step == 4) assert(other.displayGray16Image(levels.data()));
+    assert(!other.displayedFrame());
+  }
+  other.releaseBuffers();
+}
+#endif
+
 static void testCapabilities() {
   FreeInkDisplay display(1, 2, 3, 4, 5, 6);
   assert(!display.grayscaleCapabilities().supported());
@@ -2337,6 +2407,7 @@ int main(int argc, char** argv) {
   testAsyncFrame<Uc8279X4Driver>();
   testDisplayedFrame();
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
+  testGrayEntriesReplaceDisplayedFrame();
   testGrayCleanupBaseline();
   testComposedOnePass();
   testSsdComposedOnePass();
