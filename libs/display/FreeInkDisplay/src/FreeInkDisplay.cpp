@@ -29,6 +29,9 @@
 #if FREEINK_DRIVER_SSD1677
 #include "driver/Ssd1677Driver.h"
 #endif
+#if FREEINK_DEVICE_XUEGAO
+#include "driver/XueGaoDriver.h"
+#endif
 #if FREEINK_DEVICE_PICCO || FREEINK_DEVICE_STICKY
 #include "driver/Ssd2677Driver.h"
 #endif
@@ -168,6 +171,12 @@ void FreeInkDisplay::setDisplayM5PaperColor() {
 }
 
 void FreeInkDisplay::selectDriver() {
+  if (BoardConfig::ACTIVE.displayController == BoardConfig::DisplayController::XueGao) {
+#if FREEINK_DEVICE_XUEGAO
+    _driver = &xueGaoDriver();
+    return;
+#endif
+  }
   // Selection is purely _panelSel + the linked FREEINK_DRIVER_* set — no device
   // names. Multi-driver C3 builds pick X3 vs X4 via setDisplayX3(); single-driver
   // builds (M5/Murphy/Silkscreen/LilyGo) fall through to the one linked driver below.
