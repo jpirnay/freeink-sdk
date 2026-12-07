@@ -171,12 +171,12 @@ void FreeInkDisplay::setDisplayM5PaperColor() {
 }
 
 void FreeInkDisplay::selectDriver() {
-  if (BoardConfig::ACTIVE.displayController == BoardConfig::DisplayController::XueGao) {
 #if FREEINK_DEVICE_XUEGAO
+  if (BoardConfig::ACTIVE.displayController == BoardConfig::DisplayController::XueGao) {
     _driver = &xueGaoDriver();
     return;
-#endif
   }
+#endif
   // Selection is purely _panelSel + the linked FREEINK_DRIVER_* set — no device
   // names. Multi-driver C3 builds pick X3 vs X4 via setDisplayX3(); single-driver
   // builds (M5/Murphy/Silkscreen/LilyGo) fall through to the one linked driver below.
