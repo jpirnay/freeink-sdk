@@ -148,13 +148,40 @@ int main() {
  d.copyGrayscaleMsb(bus, fb.data());
  d.displayGray(bus, fb.data(), false, nullptr, true);                         // absolute pass: greys on glass again
  d.cleanupGrayscaleBuffers(bus, fb.data());
- // A half drives every pixel to its target, which is what retires the claim: the next
- // grayscale base may diff again.
+ // A half drives every pixel to its target, which is what retires the claim: the reader's
+ // overlay base may diff again.
+ d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Half,false);
+ before = bus.refreshes;
+ d.beginGrayscale(bus, fb.data(), freeink::GrayscaleMode::Overlay, freeink::RefreshMode::Half, false);
+ assert(bus.refreshes == before + 1);                                         // differential base
+ assert(bus.planesAtRefresh[before] == 0);                                    // no scrub
+ d.copyGrayscaleLsb(bus, fb.data());
+ d.copyGrayscaleMsb(bus, fb.data());
+ d.displayGray(bus, fb.data(), false, nullptr, false);
+ d.cleanupGrayscaleBuffers(bus, fb.data());
+ // An absolute base (a sleep cover) scrubs over a B/W screen as well, a half before it or not:
+ // its differential from the screen left the screen's blacks under the cover's light grays
+ // (X3, 2026-12-06: Home, drawn by a _half, clearly visible through the sleep cover).
  d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Half,false);
  before = bus.refreshes;
  d.beginGrayscale(bus, fb.data(), absolute, freeink::RefreshMode::Half, false);
- assert(bus.refreshes == before + 1);                                         // differential base
- assert(bus.planesAtRefresh[before] == 0);                                    // no scrub
+ assert(bus.refreshes == before + 2);
+ assert(bus.planesAtRefresh[before] == 3);                                    // the scrub: both planes white
+ assert(bus.planesAtRefresh[before + 1] == 2);                                // the base, from a white DTM1
+ d.copyGrayscaleLsb(bus, fb.data());
+ d.copyGrayscaleMsb(bus, fb.data());
+ d.displayGray(bus, fb.data(), false, nullptr, true);
+ d.cleanupGrayscaleBuffers(bus, fb.data());
+ // An overlay pass not cleaned up yet: the base reverts it, and the revert's scrub is the one scrub.
+ d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Half,false);
+ d.beginGrayscale(bus, fb.data(), freeink::GrayscaleMode::Overlay, freeink::RefreshMode::Half, false);
+ d.copyGrayscaleLsb(bus, fb.data());
+ d.copyGrayscaleMsb(bus, fb.data());
+ d.displayGray(bus, fb.data(), false, nullptr, false);                        // the gray bank stays loaded
+ before = bus.refreshes;
+ d.beginGrayscale(bus, fb.data(), absolute, freeink::RefreshMode::Half, false);
+ assert(bus.refreshes == before + 2);                                         // the revert's scrub, then the base
+ assert(bus.planesAtRefresh[before] == 3 && bus.planesAtRefresh[before + 1] == 2);
  d.copyGrayscaleLsb(bus, fb.data());
  d.copyGrayscaleMsb(bus, fb.data());
  d.displayGray(bus, fb.data(), false, nullptr, true);

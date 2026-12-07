@@ -413,11 +413,16 @@ void Uc8253X3Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMod
     bus.cmdData2(CMD_PANEL_SETTING, 0x3F, 0x0A);
     return;
   }
-  displayGrayscaleBase(bus, fb, fallback, turnOff);
+  pushGrayscaleBase(bus, fb, fallback, turnOff, /*absoluteBase=*/mode == GrayscaleMode::Absolute);
   _absoluteInput = mode == GrayscaleMode::Absolute;
 }
 
 void Uc8253X3Driver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff) {
+  pushGrayscaleBase(bus, fb, fallback, turnOff, /*absoluteBase=*/false);
+}
+
+void Uc8253X3Driver::pushGrayscaleBase(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff,
+                                       bool absoluteBase) {
   _absoluteInput = false;
   _directGrayPass = false;
   // OEM V5.6.33 grayscale base update: write the new frame to DTM2 and fire
@@ -430,6 +435,7 @@ void Uc8253X3Driver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, Refres
   // request), fall back to the normal display path and follow it with the
   // settle flavor of the same bank (DTM1 == DTM2 after display()'s post-
   // refresh sync, so only the gentle WW/BB cells fire).
+  const bool reverted = _inGrayscaleMode;
   if (_inGrayscaleMode) {
     // grayscaleRevert scrubs the panel to white and leaves BOTH DTM planes
     // all-white with _redRamSynced set, so DTM1 matches the displayed state
@@ -459,12 +465,20 @@ void Uc8253X3Driver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, Refres
   // pixel shows what its black arrived from: a _half gives every pixel the same 24
   // frames whatever it held, the page's black text is pushed deeper than the white
   // around it, and the text shows through the light gray of a sleep cover (X3,
-  // 2026-11-08, reader -> sleep in both AA modes; Home -> sleep was clean, with no
-  // gray on the glass and so the plain differential below). Scrub to white first,
-  // as the revert does, then run the differential from that white: every black
-  // pixel of the base now arrives from white. Same cost as the _half + settle it
-  // replaces: one _half and one _aa_pre_bw_mid.
-  if (_grayOnGlass) scrubToWhite(bus, " X3_GRAYBASE_scrub");
+  // 2026-11-08, reader -> sleep in both AA modes). Scrub to white first, as the
+  // revert does, then run the differential from that white: every black pixel of
+  // the base now arrives from white. Same cost as the _half + settle it replaces:
+  // one _half and one _aa_pre_bw_mid.
+  //
+  // An absolute pass (a sleep cover) scrubs over a B/W screen too. The plain
+  // differential gives a pixel black on the screen and black in the base only the
+  // gentle BB settle and one arriving from white the strong drive (above), so the
+  // base's blacks differ by what the screen held. Seen on the X3: Home -> sleep
+  // cover, plain differential, showed Home clearly through the cover (2026-12-06);
+  // reader -> sleep cover, scrubbed, was clean (2026-12-07). The overlay pass the
+  // reader runs on every page keeps the plain differential: a _half there would
+  // cost each turn ~460 ms.
+  if (!reverted && (_grayOnGlass || absoluteBase)) scrubToWhite(bus, " X3_GRAYBASE_scrub");
   bus.sendPlaneFlipped(CMD_DTM2, fb, _h, _wb);
   loadBankCdi(bus, 0xA9, 0x07, _cfg.preBwMid);
   triggerRefresh(bus, turnOff, " X3_GRAYBASE_diff");

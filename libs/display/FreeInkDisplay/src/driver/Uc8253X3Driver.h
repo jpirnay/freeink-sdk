@@ -117,6 +117,9 @@ private:
   // The wake waveform and the one-pass gate read this, so an early power-on does not change what they choose.
   bool railsWereDown() const { return !_isScreenOn || _earlyPowerOn; }
   void scrubToWhite(EpdBus &bus, const char *label);
+  // The grayscale base push behind displayGrayscaleBase() and beginGrayscale(); an absolute base scrubs the glass to
+  // white first whatever it holds (see the comment at the scrub).
+  void pushGrayscaleBase(EpdBus &bus, const uint8_t *fb, RefreshMode fallback, bool turnOff, bool absoluteBase);
   void grayWindowIn(EpdBus &bus);
 
   const Uc8253X3Config& _cfg;
