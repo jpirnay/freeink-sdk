@@ -38,6 +38,7 @@ struct FakeGauge {
   int refuse = -1;  // index of the transaction the bus refuses
   int reinits = 0;
   uint16_t fcc = 3000;  // FullChargeCapacity()
+  uint16_t rm = 2987;   // RemainingCapacity()
   std::vector<std::string> log;
   std::array<uint8_t, 0x100> dm{};  // from DM_BASE
   uint16_t mac = 0;                 // selected block
@@ -96,6 +97,7 @@ struct FakeGauge {
     if (!record("R" + hex(reg))) return false;
     if (reg == 0x3A) word = static_cast<uint16_t>((cfg ? 0x0400 : 0) | sec << 1);
     if (reg == 0x3C) word = get(DM_DC);
+    if (reg == 0x10) word = rm;
     if (reg == 0x12) word = fcc;
     if (reg == 0x40) word = static_cast<uint16_t>(dm.at(mac - DM_BASE) | dm.at(mac - DM_BASE + 1) << 8);
     if (reg == 0x60) {
@@ -247,38 +249,43 @@ void testCapacityIsReadBack() {
   FakeGauge fake;
   gauge = &fake;
   BoardConfig::ACTIVE = BoardConfig::XTEINK_X3;
-  uint16_t design = 0;
-  uint16_t fullCharge = 0;
-  CHECK(BatteryMonitor::readCapacity(design, fullCharge));
-  CHECK(design == 3000);
-  CHECK(fullCharge == 3000);
+  BatteryMonitor::GaugeCapacity capacity;
+  CHECK(BatteryMonitor::readCapacity(capacity));
+  CHECK(capacity.remainingMah == 2987);
+  CHECK(capacity.fullChargeMah == 3000);
+  CHECK(capacity.designMah == 3000);
   run(fake);
+  fake.rm = 641;
   fake.log.clear();
-  CHECK(BatteryMonitor::readCapacity(design, fullCharge));
-  CHECK(design == TARGET);
-  CHECK(fullCharge == TARGET);
+  CHECK(BatteryMonitor::readCapacity(capacity));
+  CHECK(capacity.remainingMah == 641);
+  CHECK(capacity.fullChargeMah == TARGET);
+  CHECK(capacity.designMah == TARGET);
   CHECK(fake.writes() == 0);
+
+  // A refused read anywhere leaves the last answer whole rather than mixing two reads.
+  const auto untouched = [&] {
+    return capacity.remainingMah == 7 && capacity.fullChargeMah == 7 && capacity.designMah == 7;
+  };
 
   auto cw2017 = BoardConfig::XTEINK_X3;
   cw2017.batteryGauge.gaugeType = BoardConfig::GaugeType::Cw2017;
   for (const auto& board : {BoardConfig::XTEINK_X4, cw2017}) {
     BoardConfig::ACTIVE = board;
     fake.log.clear();
-    design = fullCharge = 7;
-    CHECK(!BatteryMonitor::readCapacity(design, fullCharge));
+    capacity = {7, 7, 7};
+    CHECK(!BatteryMonitor::readCapacity(capacity));
     CHECK(fake.log.empty());
-    CHECK(design == 7);
-    CHECK(fullCharge == 7);
+    CHECK(untouched());
   }
 
   BoardConfig::ACTIVE = BoardConfig::XTEINK_X3;
-  for (int refuse = 0; refuse < 2; ++refuse) {
+  for (int refuse = 0; refuse < 3; ++refuse) {
     fake.log.clear();
     fake.refuse = refuse;
-    design = fullCharge = 7;
-    CHECK(!BatteryMonitor::readCapacity(design, fullCharge));
-    CHECK(design == 7);
-    CHECK(fullCharge == 7);
+    capacity = {7, 7, 7};
+    CHECK(!BatteryMonitor::readCapacity(capacity));
+    CHECK(untouched());
   }
 }
 
