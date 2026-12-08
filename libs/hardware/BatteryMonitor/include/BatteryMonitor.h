@@ -114,6 +114,12 @@ public:
     // about 8 s in all: call from the task that owns the gauge until it returns false.
     static bool loadDesignCapacity();
 
+    // A BQ27220's DesignCapacity() and FullChargeCapacity() in mAh: what its percentage
+    // is counted against (StateOfCharge() = RemainingCapacity() / FullChargeCapacity(),
+    // TRM SLUUBD4A 2.21), and so whether loadDesignCapacity() has taken. false, with
+    // both left unchanged, on a board whose gauge is not a BQ27220 or when a read fails.
+    static bool readCapacity(uint16_t& designMah, uint16_t& fullChargeMah);
+
     // Cuts the battery off from the system through the charger IC's BATFET
     // (ship mode) — a full power-off the MCU cannot undo; what turns the device
     // back on is up to the charger. SGM41562 only (REG06 bit 5), not the AW32001
