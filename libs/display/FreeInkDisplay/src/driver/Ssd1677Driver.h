@@ -191,6 +191,10 @@ class Ssd1677Driver : public PanelDriver {
   void writeGrayRam(EpdBus& bus, uint8_t command, const uint8_t* data, uint16_t len);
   void parkBorderForCustomLut(EpdBus& bus);
   void initController(EpdBus& bus);
+  // X4 only: reads the display options (0x2D) and turns RAM ping-pong on when the panel's OTP leaves it off.
+  void enableRamPingPong(EpdBus& bus);
+  // Half-duplex 4-wire register read; X4 only, false elsewhere. The caller holds the bus lock.
+  bool readRegister(EpdBus& bus, uint8_t cmd, uint8_t* out, uint8_t len);
   void setRamArea(EpdBus& bus, uint16_t x, uint16_t y, uint16_t w, uint16_t h);
   void writeRam(EpdBus& bus, uint8_t ramCmd, const uint8_t* data, uint32_t size);
   // async: fire MASTER_ACTIVATION and return without waiting on BUSY.

@@ -11,8 +11,8 @@
 #if __has_include(<driver/gpio.h>)
 #include <driver/gpio.h>  // gpio_hold_dis (Picco/Sticky panel probe)
 #endif
-#if FREEINK_DEVICE_STICKY
-#include <SPI.h>  // hand the shared bus pins back after the Sticky panel probe
+#if FREEINK_DEVICE_STICKY || FREEINK_DEVICE_X4
+#include <SPI.h>  // hand the shared bus pins back after the Sticky panel probe or the X4's option read
 #endif
 
 #if FREEINK_DEVICE_PICCO
@@ -54,6 +54,11 @@ constexpr uint8_t CMD_SOURCE_VOLTAGE = 0x04;
 constexpr uint8_t CMD_WRITE_VCOM = 0x2C;
 constexpr uint8_t CMD_WRITE_TEMP = 0x1A;
 constexpr uint8_t CMD_DEEP_SLEEP = 0x10;
+constexpr uint8_t CMD_READ_DISPLAY_OPTION = 0x2D;   // 11 bytes: A, the VCOM register, then 0x37's B..J (P 30/47)
+constexpr uint8_t CMD_WRITE_DISPLAY_OPTION = 0x37;  // 10 bytes: A..J (P 32/47)
+constexpr uint8_t DISPLAY_OPTION_LEN = 11;
+constexpr uint8_t OPTION_F = 6;                     // 0x37 byte F in the 0x2D reply
+constexpr uint8_t OPTION_F_RAM_PING_PONG = 0x40;    // F[6]: RAM ping-pong for display mode 2
 
 constexpr uint8_t DRIVER_OUTPUT_SCAN = 0x02;  // SM=1 (no odd/even split; SM=0 interlaces, P 36/47), TB=0
 constexpr uint8_t SCAN_TB_FLIP = 0x01;        // OR into the scan byte for mirrorY
@@ -451,6 +456,7 @@ void Ssd1677Driver::begin(EpdBus& bus) {
   _textAa.setHoldGray(BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic());
   bus.reset();
   initController(bus);
+  enableRamPingPong(bus);
 #if FREEINK_DEVICE_PICCO
   if (_cfg.piccoWaveforms) {
     if (!_piccoOld)
@@ -1485,6 +1491,104 @@ void Ssd1677Driver::loadLut(EpdBus& bus, const unsigned char* data, const int si
   bus.data(pgm_read_byte(&data[109]));
 
   _customLutActive = true;
+}
+
+// Witch Reader #1067. The X4's FAST (0xFC, display mode 2, the OTP waveform) drives only the pixels where BW and RED
+// differ, so RED has to hold the frame on the glass. With RAM ping-pong on, the controller keeps RED current itself
+// after each mode-2 update; with it off, RED keeps whatever the host last wrote. The bit comes from the panel's OTP
+// (0x37's bytes "can be stored in OTP", P 32/47). On the X4 we tested it reads on; cleared by hand, a run of
+// deferred FASTs while the frame buffer was lent left the page before on the glass under the new one, which is
+// #1067's photo, and set again the run was clean. 0x37 also carries the display-mode bits of each waveform set
+// (B..F), so the other bytes are written back as read, and only when the bit is off: a panel whose OTP sets it is
+// never written.
+void Ssd1677Driver::enableRamPingPong(EpdBus& bus) {
+#if FREEINK_DEVICE_X4
+  if (BoardConfig::ACTIVE.board != BoardConfig::Board::XteinkX4 || _cfg.piccoWaveforms) return;
+  uint8_t first[DISPLAY_OPTION_LEN] = {};
+  uint8_t second[DISPLAY_OPTION_LEN] = {};
+  const bool readable = readRegister(bus, CMD_READ_DISPLAY_OPTION, first, DISPLAY_OPTION_LEN) &&
+                        readRegister(bus, CMD_READ_DISPLAY_OPTION, second, DISPLAY_OPTION_LEN) &&
+                        memcmp(first, second, DISPLAY_OPTION_LEN) == 0;
+  bool allHigh = true;  // an SDA nobody drives reads 0xFF
+  for (const uint8_t b : first) allHigh = allHigh && b == 0xFF;
+  if (!readable || allHigh) {
+    EPD_LOG("[%u] [EPD] SSD1677 display options unreadable, RAM ping-pong left as is\n",
+            static_cast<unsigned>(millis()));
+    return;
+  }
+  bool set = false;
+  if ((first[OPTION_F] & OPTION_F_RAM_PING_PONG) == 0) {
+    uint8_t record[DISPLAY_OPTION_LEN - 1];
+    record[0] = first[0];                                   // A
+    memcpy(record + 1, first + 2, DISPLAY_OPTION_LEN - 2);  // B..J; first[1] is the VCOM register (0x2C)
+    record[OPTION_F - 1] |= OPTION_F_RAM_PING_PONG;
+    bus.cmd(CMD_WRITE_DISPLAY_OPTION);
+    bus.data(record, sizeof(record));
+    readRegister(bus, CMD_READ_DISPLAY_OPTION, second, DISPLAY_OPTION_LEN);
+    set = (second[OPTION_F] & OPTION_F_RAM_PING_PONG) != 0;
+  }
+  const char* state = (first[OPTION_F] & OPTION_F_RAM_PING_PONG) ? "on in OTP"
+                      : set                                       ? "off in OTP, set"
+                                                                  : "off in OTP, setting it failed";
+  EPD_LOG("[%u] [EPD] SSD1677 display options %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X: "
+          "RAM ping-pong %s\n",
+          static_cast<unsigned>(millis()), first[0], first[1], first[2], first[3], first[4], first[5], first[6],
+          first[7], first[8], first[9], first[10], state);
+#else
+  (void)bus;
+#endif
+}
+
+// The sheet's 4-wire read (P 12/47): the command with D/C# low, then the controller shifts each byte out MSB first
+// on SDA, D/C# high. Register reads have no dummy byte (only RAM reads, 0x27, do). SCL at ~100 kHz; the sheet allows
+// 2.5 MHz. SCLK and MOSI belong to the SPI bus, which the X4 shares with the SD card, so they are taken from it as
+// GPIOs and handed back; the caller holds the bus lock. The same bit-bang as epdReadId3Wire().
+bool Ssd1677Driver::readRegister(EpdBus& bus, uint8_t cmd, uint8_t* out, uint8_t len) {
+#if FREEINK_DEVICE_X4
+  const EpdPins& p = bus.pins();
+  spi_t* spi = SPI.bus();
+  if (!out || len == 0 || p.sclk < 0 || p.mosi < 0 || p.cs < 0 || p.dc < 0 || spi == nullptr) return false;
+  bus.settle();
+  bus.waitBusy(" register read");
+  spiDetachSCK(spi);
+  spiDetachMOSI(spi);
+  pinMode(p.sclk, OUTPUT);
+  digitalWrite(p.sclk, LOW);
+  pinMode(p.mosi, OUTPUT);
+  const auto pulse = [&] {
+    digitalWrite(p.sclk, HIGH);
+    delayMicroseconds(5);
+    digitalWrite(p.sclk, LOW);
+    delayMicroseconds(5);
+  };
+  digitalWrite(p.dc, LOW);
+  digitalWrite(p.cs, LOW);
+  delayMicroseconds(5);
+  for (uint8_t c = cmd, i = 0; i < 8; ++i, c = static_cast<uint8_t>(c << 1)) {
+    digitalWrite(p.mosi, (c & 0x80) ? HIGH : LOW);
+    pulse();
+  }
+  pinMode(p.mosi, INPUT_PULLUP);
+  digitalWrite(p.dc, HIGH);
+  delayMicroseconds(5);
+  for (uint8_t k = 0; k < len; ++k) {
+    uint8_t b = 0;
+    for (uint8_t i = 0; i < 8; ++i) {
+      b = static_cast<uint8_t>((b << 1) | (digitalRead(p.mosi) == HIGH ? 1 : 0));
+      pulse();
+    }
+    out[k] = b;
+  }
+  digitalWrite(p.cs, HIGH);
+  pinMode(p.mosi, OUTPUT);
+  return spiAttachSCK(spi, p.sclk) && spiAttachMOSI(spi, p.mosi);
+#else
+  (void)bus;
+  (void)cmd;
+  (void)out;
+  (void)len;
+  return false;
+#endif
 }
 
 void Ssd1677Driver::deepSleep(EpdBus& bus) {
