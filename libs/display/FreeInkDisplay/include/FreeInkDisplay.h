@@ -92,6 +92,8 @@ class FreeInkDisplay {
   // Selected controller/backend identity; nullptr until a driver is selected by begin().
   // Read-only: never probes hardware or substitutes the board profile default.
   const char* getControllerName() const;
+  // TEST (Witch Reader #1067): see PanelDriver::panelOptions().
+  size_t getPanelOptions(uint8_t* bytes, size_t cap, const char** state) const;
   // Panel part number when the board's probe identified one; nullptr otherwise.
   // Read-only like getControllerName().
   const char* getPanelName() const;

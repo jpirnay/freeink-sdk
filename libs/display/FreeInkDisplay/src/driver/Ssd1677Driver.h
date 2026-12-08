@@ -97,6 +97,7 @@ const Ssd1677Config& ssd1677DefaultConfig();
 class Ssd1677Driver : public PanelDriver {
  public:
   const char* controllerName() const override { return "SSD1677"; }
+  size_t panelOptions(uint8_t* bytes, size_t cap, const char** state) const override;
   explicit Ssd1677Driver(const Ssd1677Config& cfg = ssd1677DefaultConfig());
 
   uint32_t spiHz() const override;
@@ -237,6 +238,10 @@ class Ssd1677Driver : public PanelDriver {
   // a clean differential baseline. Also applies when an incremental board opts
   // into an initial HALF, since turnOff requests carry no cold-start signal.
   bool _needsInitialFull = false;
+  // TEST (#1067): what begin() read from 0x2D, before any change, and its outcome.
+  uint8_t _displayOptions[11] = {};
+  uint8_t _displayOptionsLen = 0;
+  const char* _displayOptionsState = nullptr;
 };
 
 // Singleton accessor (Meyers, zero-heap). Selects the config for the active board.

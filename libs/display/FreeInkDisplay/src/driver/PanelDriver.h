@@ -37,6 +37,15 @@ class PanelDriver {
   // Custom drivers may leave it unavailable instead of reporting a guessed name.
   virtual const char* controllerName() const { return nullptr; }
 
+  // TEST (Witch Reader #1067): the controller's display-option bytes as begin() read them and what it did about
+  // them, for a report screen. 0 bytes and a null state where the driver reads none.
+  virtual size_t panelOptions(uint8_t* bytes, size_t cap, const char** state) const {
+    (void)bytes;
+    (void)cap;
+    if (state) *state = nullptr;
+    return 0;
+  }
+
   // --- bus configuration (consumed by the facade before begin()) ---
   virtual uint32_t spiHz() const = 0;
   virtual BusyPolarity busyPolarity() const = 0;
