@@ -1631,6 +1631,66 @@ static void testLendDuringRefresh() {
   assert(display.returnSecondaryBuffer());
   display.releaseBuffers();
 }
+
+// The recorded writes replayed into a model of the SSD1677: its two RAM planes and the glass. A display update (a
+// CTRL1 write, then the activation) drives a pixel to its BW bit where it bypasses RED (HALF, FULL) or where the two
+// planes differ (FAST); where they agree, the glass keeps what it shows. Activations with no CTRL1 write before them
+// (the power sequences) leave the glass alone. `differential` says whether the last update read RED.
+static Bytes glassAfter(const EpdBus& bus, bool* differential = nullptr) {
+  Bytes bw(48000, 0xFF), red(48000, 0xFF), glass(48000, 0xFF);
+  int ctrl1 = -1;
+  for (const auto& w : bus.writes) {
+    if ((w.command == 0x24 || w.command == 0x26) && w.bytes.size() == glass.size()) {
+      (w.command == 0x24 ? bw : red) = w.bytes;
+    } else if (w.command == 0x21 && !w.bytes.empty()) {
+      ctrl1 = w.bytes[0];
+    } else if (w.command == 0x20 && ctrl1 >= 0) {
+      const bool readsRed = (ctrl1 & 0x40) == 0;
+      for (size_t i = 0; i < glass.size(); ++i) {
+        const uint8_t driven = readsRed ? uint8_t(bw[i] ^ red[i]) : uint8_t(0xFF);
+        glass[i] = uint8_t((glass[i] & ~driven) | (bw[i] & driven));
+      }
+      if (differential) *differential = readsRed;
+      ctrl1 = -1;
+    }
+  }
+  return glass;
+}
+
+// The X4's build-through (Witch Reader): near a chapter's end the host lends the secondary to a background build,
+// after seeding RED with the frame on screen, and the pages that follow go out as deferred FASTs against the
+// controller's RED (single-buffer fast differential). Each has to diff against the page before it, so each has to
+// leave its own page in RED. Witch Reader #1067 showed the pages of a build-through stacked on its last page: every
+// pixel a page left behind, never driven, until the next HALF. The first FAST after the return reads RED as well.
+static void testLentFastKeepsBaseline() {
+  const auto board = BoardConfig::ACTIVE.board;
+  BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4;
+  Ssd1677Driver driver;
+  FreeInkDisplay display(12, 11, 13, 18, 14, 6);
+  display._driver = &driver;
+  display.begin();
+  assert(display.fastRefreshNeedsHostFrame());
+  const Bytes pages[] = {frame(11), frame(22), frame(33), frame(44), frame(55), frame(66)};
+  const auto show = [&](const Bytes& page, FreeInkDisplay::RefreshMode mode) {
+    std::memcpy(display.getFrameBuffer(), page.data(), page.size());
+    display.triggerDisplay(mode, false);
+    display.completeDisplay();
+    bool differential = false;
+    assert(glassAfter(display._bus, &differential) == page);
+    assert(differential == (mode == FreeInkDisplay::FAST_REFRESH));  // not promoted to a clean refresh
+  };
+  show(pages[0], FreeInkDisplay::HALF_REFRESH);
+  display.syncRedRamFromFrameBuffer();
+  assert(display.borrowSecondaryBuffer(nullptr) != nullptr);
+  display.setSingleBufferFastDiff(true);
+  for (int i = 1; i <= 3; ++i) show(pages[i], FreeInkDisplay::FAST_REFRESH);
+  assert(display.returnSecondaryBuffer());
+  display.setSingleBufferFastDiff(false);
+  show(pages[4], FreeInkDisplay::FAST_REFRESH);
+  show(pages[5], FreeInkDisplay::FAST_REFRESH);
+  display.releaseBuffers();
+  BoardConfig::ACTIVE.board = board;
+}
 #endif
 // Upstream's bounds test for the facade's windowed gray update, on a driver that offers one: this fork's
 // UC8179 keeps its single push and does not take upstream's window update (resync 2026-11-27).
@@ -2413,6 +2473,7 @@ int main(int argc, char** argv) {
   testSsdComposedOnePass();
   testSsdLabFrame();
   testLendDuringRefresh();
+  testLentFastKeepsBaseline();
 #endif
   std::puts("Pro plane bytes, transaction counts, clean refreshes, power state and async frame ownership passed");
 }

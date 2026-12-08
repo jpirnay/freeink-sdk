@@ -1064,14 +1064,20 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
   // Stock X4 syncs both controller RAM planes after activation. Do the same in
   // single-buffer mode so the next differential update starts from a matched
   // BW/RED baseline instead of assuming BW survived the refresh unchanged.
-  // (Async updates always come with a facade-owned prev, so this never runs
-  // while a refresh is still in flight.)
   if ((prev == nullptr || _cfg.blackPulseClean || grayRecovery) && !async &&
       (!_cfg.piccoWaveforms || grayRecovery)) {
     setRamArea(bus, 0, 0, _w, _h);
     writeRam(bus, CMD_WRITE_RAM_BW, fb, _bufferSize);
     writeRam(bus, CMD_WRITE_RAM_RED, fb, _bufferSize);
   }
+  // An async update with no host prev comes from a facade whose secondary is lent or
+  // released (single-buffer fast differential). Left alone, RED keeps the frame before
+  // this one and the next such update diffs against it: every pixel this frame set and
+  // the next one clears stays on the glass until a clean refresh (Witch Reader #1067:
+  // the pages of a build-through stacked on its last page). The same sync, once the
+  // waveform is over: displayFinish() is handed this frame, which the facade keeps
+  // intact until then.
+  if (prev == nullptr && async && !_cfg.piccoWaveforms) _pendingFrameSync = true;
   if (!async && _piccoOld) memcpy(_piccoOld, fb, _bufferSize);
   if (!async && _pendingPowerOff) {
     _pendingPowerOff = false;
