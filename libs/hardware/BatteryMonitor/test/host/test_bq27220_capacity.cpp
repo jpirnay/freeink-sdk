@@ -240,6 +240,48 @@ void testEveryRefusedTransactionEndsClosed() {
   }
 }
 
+// readCapacity() reports the two capacities the percentage is counted against, before
+// and after a load, and writes nothing. A board without a BQ27220, or a refused read,
+// reports nothing and leaves the caller's values alone.
+void testCapacityIsReadBack() {
+  FakeGauge fake;
+  gauge = &fake;
+  BoardConfig::ACTIVE = BoardConfig::XTEINK_X3;
+  uint16_t design = 0;
+  uint16_t fullCharge = 0;
+  CHECK(BatteryMonitor::readCapacity(design, fullCharge));
+  CHECK(design == 3000);
+  CHECK(fullCharge == 3000);
+  run(fake);
+  fake.log.clear();
+  CHECK(BatteryMonitor::readCapacity(design, fullCharge));
+  CHECK(design == TARGET);
+  CHECK(fullCharge == TARGET);
+  CHECK(fake.writes() == 0);
+
+  auto cw2017 = BoardConfig::XTEINK_X3;
+  cw2017.batteryGauge.gaugeType = BoardConfig::GaugeType::Cw2017;
+  for (const auto& board : {BoardConfig::XTEINK_X4, cw2017}) {
+    BoardConfig::ACTIVE = board;
+    fake.log.clear();
+    design = fullCharge = 7;
+    CHECK(!BatteryMonitor::readCapacity(design, fullCharge));
+    CHECK(fake.log.empty());
+    CHECK(design == 7);
+    CHECK(fullCharge == 7);
+  }
+
+  BoardConfig::ACTIVE = BoardConfig::XTEINK_X3;
+  for (int refuse = 0; refuse < 2; ++refuse) {
+    fake.log.clear();
+    fake.refuse = refuse;
+    design = fullCharge = 7;
+    CHECK(!BatteryMonitor::readCapacity(design, fullCharge));
+    CHECK(design == 7);
+    CHECK(fullCharge == 7);
+  }
+}
+
 }  // namespace
 
 bool hostI2cWrite(const uint8_t addr, const std::vector<uint8_t>& bytes) {
@@ -259,6 +301,7 @@ int main() {
   testOtherCapacitiesAndBoardsAreLeftAlone();
   testCapacityLearnedAgainstTheDefaultIsReplaced();
   testEveryRefusedTransactionEndsClosed();
+  testCapacityIsReadBack();
 
   std::printf("%d checks, %d failures\n", checksRun, checksFailed);
   return checksFailed == 0 ? 0 : 1;

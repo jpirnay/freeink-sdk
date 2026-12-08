@@ -862,6 +862,24 @@ bool BatteryMonitor::loadDesignCapacity() {
   return false;
 }
 
+bool BatteryMonitor::readCapacity(uint16_t& designMah, uint16_t& fullChargeMah) {
+#if FREEINK_BATTERY_I2C_GAUGE
+  const auto& g = BoardConfig::ACTIVE.batteryGauge;
+  uint16_t design = 0;
+  uint16_t fullCharge = 0;
+  if (g.gaugeType == BoardConfig::GaugeType::Bq27220 && readReg16(g.gaugeAddr, BQ27220_DESIGN_CAPACITY, design) &&
+      readReg16(g.gaugeAddr, BQ27220_FULL_CHARGE_CAPACITY, fullCharge)) {
+    designMah = design;
+    fullChargeMah = fullCharge;
+    return true;
+  }
+#else
+  (void)designMah;
+  (void)fullChargeMah;
+#endif
+  return false;
+}
+
 BatteryMonitor::Status BatteryMonitor::readStatus() const {
   Status status;
 
