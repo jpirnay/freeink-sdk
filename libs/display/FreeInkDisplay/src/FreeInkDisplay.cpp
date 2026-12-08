@@ -266,6 +266,14 @@ void FreeInkDisplay::selectDriver() {
 
 const char* FreeInkDisplay::getControllerName() const { return _driver ? _driver->controllerName() : nullptr; }
 
+size_t FreeInkDisplay::getPanelOptions(uint8_t* bytes, size_t cap, const char** state) const {
+  if (!_driver) {
+    if (state) *state = nullptr;
+    return 0;
+  }
+  return _driver->panelOptions(bytes, cap, state);
+}
+
 const char* FreeInkDisplay::getPanelName() const {
 #if FREEINK_DEVICE_PICCO
   if (BoardConfig::isPicco()) return piccoPanelName();

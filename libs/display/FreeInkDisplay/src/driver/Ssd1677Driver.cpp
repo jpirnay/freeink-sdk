@@ -1511,7 +1511,10 @@ void Ssd1677Driver::enableRamPingPong(EpdBus& bus) {
                         memcmp(first, second, DISPLAY_OPTION_LEN) == 0;
   bool allHigh = true;  // an SDA nobody drives reads 0xFF
   for (const uint8_t b : first) allHigh = allHigh && b == 0xFF;
+  memcpy(_displayOptions, first, DISPLAY_OPTION_LEN);
+  _displayOptionsLen = DISPLAY_OPTION_LEN;
   if (!readable || allHigh) {
+    _displayOptionsState = "unreadable";
     EPD_LOG("[%u] [EPD] SSD1677 display options unreadable, RAM ping-pong left as is\n",
             static_cast<unsigned>(millis()));
     return;
@@ -1530,6 +1533,7 @@ void Ssd1677Driver::enableRamPingPong(EpdBus& bus) {
   const char* state = (first[OPTION_F] & OPTION_F_RAM_PING_PONG) ? "on in OTP"
                       : set                                       ? "off in OTP, set"
                                                                   : "off in OTP, setting it failed";
+  _displayOptionsState = state;
   EPD_LOG("[%u] [EPD] SSD1677 display options %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X: "
           "RAM ping-pong %s\n",
           static_cast<unsigned>(millis()), first[0], first[1], first[2], first[3], first[4], first[5], first[6],
@@ -1589,6 +1593,13 @@ bool Ssd1677Driver::readRegister(EpdBus& bus, uint8_t cmd, uint8_t* out, uint8_t
   (void)len;
   return false;
 #endif
+}
+
+size_t Ssd1677Driver::panelOptions(uint8_t* bytes, size_t cap, const char** state) const {
+  if (state) *state = _displayOptionsState;
+  const size_t n = bytes ? (cap < _displayOptionsLen ? cap : _displayOptionsLen) : 0;
+  if (n) memcpy(bytes, _displayOptions, n);
+  return n;
 }
 
 void Ssd1677Driver::deepSleep(EpdBus& bus) {
