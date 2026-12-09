@@ -1931,6 +1931,41 @@ static void testOldPlaneTracking() {
   assert(!x4.oldPlaneCurrent());
 }
 
+// A call that changes nothing (a return with nothing lent, a realloc of a present secondary, a refused borrow or release)
+// forgets nothing: the secondary, or a keep-lend's framebuffer, stays the frame on the glass. Witch Reader's network
+// trim returns unconditionally, then seeds RED and releases: a forgotten frame left the seeded plane flagged stale, and
+// what the tracking enables (a keep-lend, the one-pass mask) off.
+static void testNoOpCallsKeepFrame() {
+  const auto before = frame(201), shown = frame(202), next = frame(203);
+  {
+    X4Rig x4;
+    x4.push(before, FreeInkDisplay::HALF_REFRESH);
+    x4.push(shown, FreeInkDisplay::FAST_REFRESH);
+    assert(!x4.oldPlaneCurrent());
+    assert(!x4.display.returnSecondaryBuffer());
+    assert(x4.display.reallocSecondaryBuffer());
+    assert(x4.display.displayedFrame() != nullptr);
+    x4.display.syncRedRamFromFrameBuffer();
+    assert(x4.oldPlaneCurrent());
+    assert(x4.display.releaseSecondaryBuffer());
+    assert(!x4.display.releaseSecondaryBuffer() && x4.display.borrowSecondaryBuffer(nullptr) == nullptr);
+    x4.display.setSingleBufferFastDiff(true);
+    x4.push(next, FreeInkDisplay::FAST_REFRESH);
+    expectBaseline(x4.replay(), next, false);
+  }
+  {  // Refused while a keep-lend is out: the caller's word is still taken at its end.
+    X4Rig x4;
+    x4.push(before, FreeInkDisplay::HALF_REFRESH);
+    x4.push(shown, FreeInkDisplay::FAST_REFRESH);
+    assert(x4.display.lendScratch(FreeInkDisplay::LendKeeps::DisplayedFrame, nullptr) != nullptr);
+    assert(x4.display.borrowSecondaryBuffer(nullptr) == nullptr);
+    assert(!x4.display.releaseSecondaryBuffer() && !x4.display.reallocSecondaryBuffer());
+    assert(x4.display.endScratchLend(FreeInkDisplay::WriteBufferHolds::DisplayedFrame));
+    const uint8_t* const displayed = x4.display.displayedFrame();
+    assert(displayed != nullptr && std::equal(shown.begin(), shown.end(), displayed));
+  }
+}
+
 // The lend that says what it keeps (lendScratch, endScratchLend), on L1, L3 and L4's call sequences above: the baseline
 // holds with ping-pong on and off, and the host does nothing but state its intent. The plane takes the frame on the
 // glass at the lend only where the facade does not know it to hold that frame.
@@ -2936,6 +2971,7 @@ int main(int argc, char** argv) {
   testSearchParseLend();
   testLendAfterDualFast();
   testOldPlaneTracking();
+  testNoOpCallsKeepFrame();
   testScratchLendKeptPage();
   testScratchLendSearch();
   testScratchLendPrewarm();

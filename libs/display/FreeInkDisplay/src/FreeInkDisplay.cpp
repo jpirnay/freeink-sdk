@@ -511,7 +511,6 @@ uint8_t* FreeInkDisplay::allocFrameBufferStorage() const {
 }
 
 void FreeInkDisplay::releaseBuffers() {
-  forgetDisplayedFrame();
   cancelGrayscalePass();
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
   // The secondary block is in the host's hands — freeing it here would be a
@@ -519,6 +518,7 @@ void FreeInkDisplay::releaseBuffers() {
   if (_secondaryLent) return;
 #endif
   if (_buildLent) return;  // the borrower still holds frameBuffer0; returnBuildStorage() first
+  forgetDisplayedFrame();
   syncPendingAsync();  // a refresh in flight was fed from these buffers
   free(frameBuffer0);
   frameBuffer0 = nullptr;
@@ -536,13 +536,13 @@ void FreeInkDisplay::releaseBuffers() {
 }
 
 bool FreeInkDisplay::reallocBuffers() {
-  forgetDisplayedFrame();
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
   // While lent, frameBuffer0/1 still hold the block, so the slot checks below
   // would reattach it as frameBufferActive and memset the borrower's scratch.
   if (_secondaryLent) return false;
 #endif
   if (_buildLent) return false;  // would memset the borrower's scratch
+  forgetDisplayedFrame();
   if (!frameBuffer0) frameBuffer0 = allocFrameBufferStorage();
   if (!frameBuffer0) return false;
   frameBuffer = frameBuffer0;
@@ -557,11 +557,11 @@ bool FreeInkDisplay::reallocBuffers() {
 }
 
 uint8_t* FreeInkDisplay::lendBuildStorage(uint32_t* sizeOut) {
-  forgetDisplayedFrame();
   if (_buildLent || frameBuffer0 == nullptr) {
     if (sizeOut != nullptr) *sizeOut = 0;
     return nullptr;
   }
+  forgetDisplayedFrame();
   syncPendingAsync();  // a refresh in flight was reading these bytes
   _buildLent = true;
   frameBuffer = nullptr;                          // rendering is unavailable while the bytes are lent
@@ -571,8 +571,8 @@ uint8_t* FreeInkDisplay::lendBuildStorage(uint32_t* sizeOut) {
 }
 
 void FreeInkDisplay::returnBuildStorage() {
-  forgetDisplayedFrame();
   if (!_buildLent) return;
+  forgetDisplayedFrame();
   _buildLent = false;
   frameBuffer = frameBuffer0;
   if (frameBuffer0 != nullptr) memset(frameBuffer0, 0xFF, bufferSize);  // build clobbered it
@@ -585,8 +585,8 @@ void FreeInkDisplay::returnBuildStorage() {
 // buffer out of internal DRAM during chapter compilation. allocFrameBufferStorage()
 // is PSRAM-first with a malloc fallback, so this is correct with or without PSRAM.
 bool FreeInkDisplay::releaseSecondaryBuffer() {
-  forgetDisplayedFrame();
   if (!frameBufferActive) return false;
+  forgetDisplayedFrame();
   // A deferred refresh is still reading these bytes: the last displayStart + swap parked the
   // displayed frame here, and X3's post-waveform DTM1 sync reads it in displayFinish(). Freeing
   // underneath that leaves the finish pointing at freed memory or, once it falls back to
@@ -611,9 +611,9 @@ bool FreeInkDisplay::releaseSecondaryBuffer() {
 }
 
 bool FreeInkDisplay::reallocSecondaryBuffer() {
-  forgetDisplayedFrame();
   if (frameBufferActive) return true;
   if (_secondaryLent) return false;  // lent, not freed: returnSecondaryBuffer() is the only way back
+  forgetDisplayedFrame();
   uint8_t** slot = (frameBuffer0 == nullptr) ? &frameBuffer0 : &frameBuffer1;
   *slot = allocFrameBufferStorage();
   if (!*slot) return false;
@@ -658,8 +658,8 @@ const uint8_t* FreeInkDisplay::consumePrevFrameFor(RefreshMode effectiveMode) {
 bool FreeInkDisplay::hasSecondaryBuffer() const { return frameBufferActive != nullptr; }
 
 uint8_t* FreeInkDisplay::borrowSecondaryBuffer(size_t* size) {
-  forgetDisplayedFrame();
   if (!frameBufferActive || _secondaryLent) return nullptr;
+  forgetDisplayedFrame();
   // A deferred refresh is still reading these bytes (the last displayStart +
   // swap parked the displayed frame here; X3's post-waveform DTM1 sync reads
   // it in displayFinish). Drain before the host scribbles — same reason
@@ -673,8 +673,8 @@ uint8_t* FreeInkDisplay::borrowSecondaryBuffer(size_t* size) {
 
 uint8_t* FreeInkDisplay::borrowSecondaryBufferDuringRefresh(size_t* size) {
   if (!_refreshPending) return borrowSecondaryBuffer(size);
-  forgetDisplayedFrame();
   if (!frameBufferActive || !frameBuffer || _secondaryLent) return nullptr;
+  forgetDisplayedFrame();
   // The display that started the refresh swapped the frame being painted into
   // frameBufferActive, and the pending finish reads that frame alone, if anything:
   // the X3's controllers and the X4's UltraChip ones re-sync it into DTM1, the
@@ -691,8 +691,8 @@ uint8_t* FreeInkDisplay::borrowSecondaryBufferDuringRefresh(size_t* size) {
 }
 
 bool FreeInkDisplay::returnSecondaryBuffer() {
-  forgetDisplayedFrame();
   if (!_secondaryLent) return false;
+  forgetDisplayedFrame();
   frameBufferActive = _secondaryLent;
   _secondaryLent = nullptr;
   // Identical post-restore handling to reallocSecondaryBuffer(): the scratch
@@ -1230,7 +1230,6 @@ uint8_t* FreeInkDisplay::borrowGray8Canvas(uint16_t* stride) {
 }
 
 bool FreeInkDisplay::displayGray8Canvas(RefreshMode mode, bool turnOffScreen) {
-  forgetDisplayedFrame();
   if (_inverted || _inversionDirty || !_driver) return false;
   DisplayPmLock pmLock;
   syncPendingAsync();
@@ -1240,6 +1239,7 @@ bool FreeInkDisplay::displayGray8Canvas(RefreshMode mode, bool turnOffScreen) {
   _oldPlaneCurrent = false;
   // Refused: the glass still shows the frame frameBufferActive holds, so that copy stays.
   if (!_driver->displayGray8Canvas(_bus, toInternal(mode), turnOffScreen)) return false;
+  forgetDisplayedFrame();
   // No swapBuffers(), for the same reason displayGrayscaleFrame() omits it: the
   // driver diffs against its own panel buffer and never reads `prev`, so a swap
   // would only leave frameBuffer pointing at an older page.
