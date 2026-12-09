@@ -1580,6 +1580,7 @@ static void testOnePassFrame() {
 // update reads RED as the frame on the glass, so RED has to be that frame when the update starts.
 struct Ssd1677Replay {
   Bytes glass, red;
+  Bytes sent;              // BW at the last B/W update: the frame the panel was last told to show
   unsigned untrusted = 0;  // FASTs that started with RED not the frame on the glass
   bool lastDifferential = false;
 };
@@ -1589,6 +1590,7 @@ static Ssd1677Replay replaySsd1677(const EpdBus& bus, bool pingPong) {
   Bytes bw(48000, 0xFF);
   r.red.assign(48000, 0xFF);
   r.glass.assign(48000, 0xFF);
+  r.sent.assign(48000, 0xFF);
   int ctrl1 = -1, ctrl2 = -1;
   for (const auto& w : bus.writes) {
     if ((w.command == 0x24 || w.command == 0x26) && w.bytes.size() == r.glass.size()) {
@@ -1606,6 +1608,7 @@ static Ssd1677Replay replaySsd1677(const EpdBus& bus, bool pingPong) {
           r.glass[i] = uint8_t((r.glass[i] & ~driven) | (bw[i] & driven));
         }
         r.lastDifferential = readsRed;
+        r.sent = bw;
       }
       if (pingPong && ctrl2 >= 0 && (ctrl2 & 0x08)) r.red = bw;
       ctrl1 = -1;
@@ -1623,14 +1626,18 @@ static Bytes glassAfter(const EpdBus& bus, bool* differential = nullptr) {
 }
 
 // The X4 (C3) as Witch Reader drives it: the SSD1677 profile, both buffers or one, and the host's frames.
+// `pingPong` is the panel's RAM ping-pong, which the replay models and the driver is told as its read-back would have
+// told it (enableRamPingPong() is not built for the host).
 struct X4Rig {
   BoardConfig::Board savedBoard = BoardConfig::ACTIVE.board;
   Ssd1677Driver driver;
   FreeInkDisplay display{12, 11, 13, 18, 14, 6};
-  X4Rig() {
+  bool pingPong;
+  explicit X4Rig(bool pp = false) : pingPong(pp) {
     BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4;
     display._driver = &driver;
     display.begin();
+    driver._ramPingPong = pp;
     assert(display.fastRefreshNeedsHostFrame());
   }
   ~X4Rig() {
@@ -1661,7 +1668,18 @@ struct X4Rig {
     display.cleanupGrayscaleWithPreviousBuffer();
   }
 #endif
-  Ssd1677Replay replay(bool pingPong) const { return replaySsd1677(display._bus, pingPong); }
+  Ssd1677Replay replay() const { return replaySsd1677(display._bus, pingPong); }
+  // The facade's claim, checked against the model: where it says the plane holds the frame on the glass, RED is the
+  // frame the panel was last sent (which is the glass, until a FAST breaks the baseline).
+  bool oldPlaneCurrent() const {
+    const bool current = display.oldPlaneCurrent();
+    assert(display.isRedRamSynced() == current);
+    if (current) {
+      const auto r = replay();
+      assert(r.red == r.sent);
+    }
+    return current;
+  }
 };
 
 // `broken`: one FAST started on a RED that was not the glass, and `page` is not what the glass shows. Otherwise the
@@ -1792,25 +1810,35 @@ static uint8_t* lendScratch(FreeInkDisplay& display, uint8_t scribble) {
 // host's workaround: RED seeded and the write buffer made the frame on glass before the lend.
 static void testKeptPageGrayLend() {
   const auto before = frame(101), shown = frame(102), popup = frame(103), kept = frame(104), next = frame(105);
-  for (bool workaround : {false, true}) {
-    X4Rig x4;
-    x4.push(before, FreeInkDisplay::HALF_REFRESH);
-    x4.push(shown, FreeInkDisplay::FAST_REFRESH);
-    x4.grayPass(shown);
-    x4.display.syncWriteBufferFromActive();  // the popup is drawn over the frame on glass
-    x4.pushAsync(popup);
-    x4.push(kept, FreeInkDisplay::FAST_REFRESH);
-    if (workaround) {
-      assert(x4.display.displayedFrame() != nullptr);
-      x4.display.syncRedRamFromFrameBuffer();
-      x4.display.syncWriteBufferFromActive();
+  for (bool pingPong : {false, true}) {
+    for (bool workaround : {false, true}) {
+      X4Rig x4(pingPong);
+      x4.push(before, FreeInkDisplay::HALF_REFRESH);
+      assert(x4.oldPlaneCurrent());
+      x4.push(shown, FreeInkDisplay::FAST_REFRESH);
+      assert(x4.oldPlaneCurrent() == pingPong);  // RED was loaded from `prev`
+      x4.grayPass(shown);
+      assert(x4.oldPlaneCurrent());  // the cleanup restored RED from the displayed secondary
+      x4.display.syncWriteBufferFromActive();  // the popup is drawn over the frame on glass
+      x4.pushAsync(popup);
+      x4.push(kept, FreeInkDisplay::FAST_REFRESH);
+      if (workaround) {
+        assert(x4.display.displayedFrame() != nullptr);
+        x4.display.syncRedRamFromFrameBuffer();
+        assert(x4.oldPlaneCurrent());
+        x4.display.syncWriteBufferFromActive();
+      }
+      lendScratch(x4.display, 0x5A);
+      assert(x4.display.returnSecondaryBuffer());
+      x4.grayPass(kept);
+      // RED came from the returned secondary, which the facade cannot vouch for: the popup frame as shipped, the kept
+      // page with the workaround.
+      assert(!x4.oldPlaneCurrent());
+      x4.clear();
+      x4.pushAsync(next);
+      assert(x4.oldPlaneCurrent());
+      expectBaseline(x4.replay(), next, !workaround);
     }
-    lendScratch(x4.display, 0x5A);
-    assert(x4.display.returnSecondaryBuffer());
-    x4.grayPass(kept);
-    x4.clear();
-    x4.pushAsync(next);
-    for (bool pingPong : {false, true}) expectBaseline(x4.replay(pingPong), next, !workaround);
   }
 }
 
@@ -1820,28 +1848,34 @@ static void testKeptPageGrayLend() {
 // new list against the old frame (L3). The host's workaround is L1's, before the parse's lend.
 static void testSearchParseLend() {
   const auto before = frame(111), list = frame(112), redrawn = frame(113);
-  for (bool workaround : {false, true}) {
-    X4Rig x4;
-    x4.push(before, FreeInkDisplay::HALF_REFRESH);
-    x4.push(list, FreeInkDisplay::FAST_REFRESH);
-    if (workaround) {
-      x4.display.syncRedRamFromFrameBuffer();
-      x4.display.syncWriteBufferFromActive();
+  for (bool pingPong : {false, true}) {
+    for (bool workaround : {false, true}) {
+      X4Rig x4(pingPong);
+      x4.push(before, FreeInkDisplay::HALF_REFRESH);
+      x4.push(list, FreeInkDisplay::FAST_REFRESH);
+      if (workaround) {
+        x4.display.syncRedRamFromFrameBuffer();
+        assert(x4.oldPlaneCurrent());
+        x4.display.syncWriteBufferFromActive();
+      }
+      lendScratch(x4.display, 0x11);
+      assert(x4.display.returnSecondaryBuffer());
+      assert(x4.oldPlaneCurrent() == (pingPong || workaround));  // a lend leaves controller RAM alone
+      x4.display.syncWriteBufferFromActive();  // an overlay's base
+      const bool baseIsGlass = std::equal(list.begin(), list.end(), x4.display.getFrameBuffer());
+      x4.clear();
+      x4.display.syncRedRamFromFrameBuffer();  // the glyph lend, mid-render
+      assert(!x4.oldPlaneCurrent());  // seeded from a returned secondary
+      lendScratch(x4.display, 0x22);
+      x4.display.setSingleBufferFastDiff(true);
+      x4.draw(redrawn);
+      assert(x4.display.returnSecondaryBuffer());
+      x4.display.setSingleBufferFastDiff(false);
+      x4.display.displayBuffer(FreeInkDisplay::FAST_REFRESH, false);
+      assert(x4.oldPlaneCurrent());
+      assert(baseIsGlass == workaround);
+      expectBaseline(x4.replay(), redrawn, !workaround);
     }
-    lendScratch(x4.display, 0x11);
-    assert(x4.display.returnSecondaryBuffer());
-    x4.display.syncWriteBufferFromActive();  // an overlay's base
-    const bool baseIsGlass = std::equal(list.begin(), list.end(), x4.display.getFrameBuffer());
-    x4.clear();
-    x4.display.syncRedRamFromFrameBuffer();  // the glyph lend, mid-render
-    lendScratch(x4.display, 0x22);
-    x4.display.setSingleBufferFastDiff(true);
-    x4.draw(redrawn);
-    assert(x4.display.returnSecondaryBuffer());
-    x4.display.setSingleBufferFastDiff(false);
-    x4.display.displayBuffer(FreeInkDisplay::FAST_REFRESH, false);
-    assert(baseIsGlass == workaround);
-    for (bool pingPong : {false, true}) expectBaseline(x4.replay(pingPong), redrawn, !workaround);
   }
 }
 
@@ -1850,14 +1884,51 @@ static void testSearchParseLend() {
 // keeps it current.
 static void testLendAfterDualFast() {
   const auto before = frame(121), shown = frame(122), next = frame(123);
+  for (bool pingPong : {false, true}) {
+    X4Rig x4(pingPong);
+    x4.push(before, FreeInkDisplay::HALF_REFRESH);
+    x4.push(shown, FreeInkDisplay::FAST_REFRESH);
+    x4.clear();
+    lendScratch(x4.display, 0x33);
+    assert(x4.display.returnSecondaryBuffer());
+    assert(x4.oldPlaneCurrent() == pingPong);  // the FAST below reads RED: the facade knows when it is stale
+    x4.pushAsync(next);
+    assert(x4.oldPlaneCurrent());
+    expectBaseline(x4.replay(), next, !pingPong);
+  }
+}
+
+// The facade's tracking of the previous-frame plane through the operations the cases above do not reach.
+static void testOldPlaneTracking() {
+  const auto first = frame(141), second = frame(142);
   X4Rig x4;
-  x4.push(before, FreeInkDisplay::HALF_REFRESH);
-  x4.push(shown, FreeInkDisplay::FAST_REFRESH);
-  x4.clear();
-  lendScratch(x4.display, 0x33);
-  assert(x4.display.returnSecondaryBuffer());
-  x4.pushAsync(next);
-  for (bool pingPong : {false, true}) expectBaseline(x4.replay(pingPong), next, !pingPong);
+  assert(!x4.oldPlaneCurrent());  // nothing of ours on the panel yet
+  x4.push(first, FreeInkDisplay::HALF_REFRESH);
+  x4.push(second, FreeInkDisplay::FAST_REFRESH);
+  assert(!x4.oldPlaneCurrent());
+  x4.display.syncRedRamFromFrameBuffer();  // seeded from the displayed secondary
+  assert(x4.oldPlaneCurrent());
+  // Released, a seed from the write buffer is the caller's word; a realloc leaves controller RAM alone.
+  x4.push(first, FreeInkDisplay::FAST_REFRESH);
+  x4.display.syncWriteBufferFromActive();
+  assert(x4.display.releaseSecondaryBuffer());
+  x4.display.syncRedRamFromFrameBuffer();
+  assert(x4.oldPlaneCurrent());
+  assert(x4.display.reallocSecondaryBuffer());
+  assert(x4.oldPlaneCurrent());
+  x4.push(second, FreeInkDisplay::FAST_REFRESH);  // the realloc's one-shot: no host frame, the driver syncs RED
+  assert(x4.oldPlaneCurrent());
+  x4.display.displayWindow(0, 0, 64, 8, false);  // not followed through a window
+  assert(!x4.oldPlaneCurrent());
+  x4.push(first, FreeInkDisplay::HALF_REFRESH);
+  x4.display.setInverted(true);  // the next refresh crosses the polarity
+  assert(!x4.oldPlaneCurrent());
+  x4.push(second, FreeInkDisplay::FAST_REFRESH);  // taken as a HALF
+  assert(x4.oldPlaneCurrent());
+  x4.display.setInverted(false);
+  x4.push(first, FreeInkDisplay::HALF_REFRESH);
+  x4.display.deepSleep();
+  assert(!x4.oldPlaneCurrent());
 }
 #endif
 
@@ -1866,12 +1937,17 @@ static void testLendAfterDualFast() {
 // frame; a blocking FAST after two async ones then diffs against a RED one frame behind. Ping-pong keeps it current.
 static void testSingleBufferAsyncBaseline() {
   const auto before = frame(131), first = frame(132), second = frame(133), third = frame(134);
-  X4Rig x4;
-  x4.push(before, FreeInkDisplay::HALF_REFRESH);
-  x4.pushAsync(first);
-  x4.pushAsync(second);
-  x4.push(third, FreeInkDisplay::FAST_REFRESH);
-  for (bool pingPong : {false, true}) expectBaseline(x4.replay(pingPong), third, !pingPong);
+  for (bool pingPong : {false, true}) {
+    X4Rig x4(pingPong);
+    x4.push(before, FreeInkDisplay::HALF_REFRESH);
+    x4.pushAsync(first);
+    assert(x4.oldPlaneCurrent());  // no shadow yet: no host frame, the driver synced RED
+    x4.pushAsync(second);
+    assert(x4.oldPlaneCurrent() == pingPong);  // handed the shadow, RED keeps `first`
+    x4.push(third, FreeInkDisplay::FAST_REFRESH);
+    assert(x4.oldPlaneCurrent());
+    expectBaseline(x4.replay(), third, !pingPong);
+  }
 }
 #endif
 // Upstream's bounds test for the facade's windowed gray update, on a driver that offers one: this fork's
@@ -2659,6 +2735,7 @@ int main(int argc, char** argv) {
   testKeptPageGrayLend();
   testSearchParseLend();
   testLendAfterDualFast();
+  testOldPlaneTracking();
 #else
   testSingleBufferAsyncBaseline();
 #endif

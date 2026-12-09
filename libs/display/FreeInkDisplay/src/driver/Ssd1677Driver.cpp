@@ -1503,6 +1503,7 @@ void Ssd1677Driver::loadLut(EpdBus& bus, const unsigned char* data, const int si
 // never written.
 void Ssd1677Driver::enableRamPingPong(EpdBus& bus) {
 #if FREEINK_DEVICE_X4
+  _ramPingPong = false;  // until this begin()'s read says otherwise
   if (BoardConfig::ACTIVE.board != BoardConfig::Board::XteinkX4 || _cfg.piccoWaveforms) return;
   uint8_t first[DISPLAY_OPTION_LEN] = {};
   uint8_t second[DISPLAY_OPTION_LEN] = {};
@@ -1527,6 +1528,7 @@ void Ssd1677Driver::enableRamPingPong(EpdBus& bus) {
     readRegister(bus, CMD_READ_DISPLAY_OPTION, second, DISPLAY_OPTION_LEN);
     set = (second[OPTION_F] & OPTION_F_RAM_PING_PONG) != 0;
   }
+  _ramPingPong = (first[OPTION_F] & OPTION_F_RAM_PING_PONG) != 0 || set;
   const char* state = (first[OPTION_F] & OPTION_F_RAM_PING_PONG) ? "on in OTP"
                       : set                                       ? "off in OTP, set"
                                                                   : "off in OTP, setting it failed";

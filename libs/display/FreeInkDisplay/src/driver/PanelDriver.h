@@ -122,6 +122,12 @@ class PanelDriver {
     (void)buf;
   }
 
+  // Whether the controller copies each new frame into its previous-frame plane after a differential refresh (the
+  // SSD1677's RAM ping-pong), so that plane holds the frame on the glass even when the refresh loaded it from
+  // `prev`. False unless the driver read the controller's setting back: the facade then takes the plane to hold
+  // `prev`, which is the safe answer.
+  virtual bool oldPlaneFollowsRefresh() const { return false; }
+
   // Replace this rectangle and keep all existing grayscale outside it.
   // A software or controller window is insufficient if the waveform can
   // still change ink outside the rectangle.
