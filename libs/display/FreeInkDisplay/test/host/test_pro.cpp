@@ -1567,6 +1567,112 @@ static void testOnePassFrame() {
   fakeHeapCapsFail = false;
 }
 
+// The recorded writes replayed into a model of the SSD1677: its two RAM planes and the glass.
+//  - A display update (a CTRL1 write, then the activation) drives a pixel to its BW bit where it bypasses RED (HALF,
+//    FULL) or where the two planes differ (FAST); where they agree, the glass keeps what it shows. Activations with
+//    no CTRL1 write before them (the power sequences) leave the glass alone.
+//  - A custom-LUT gray update (CTRL2 0xCC, 0xCF with power-off) adds tones and leaves the B/W glass as it was. Tones
+//    are not modelled, so this replay cannot judge a composed one-pass frame, whose 0xCC also paints the page.
+//  - RAM ping-pong (0x37 byte F bit 6, P 32/47 of the SSD1677 sheet), when the panel has it on, copies BW into RED
+//    after every display-mode-2 update (CTRL2 bit 3: the X4's FAST 0xFC and the gray 0xCC; HALF 0xD7 and FULL 0xF7
+//    are mode 1). The host cannot see the bit in these tests, so the replay takes it as a parameter.
+// `untrusted` counts the invariant every caller of the facade relies on, and Witch Reader #1067 broke: a differential
+// update reads RED as the frame on the glass, so RED has to be that frame when the update starts.
+struct Ssd1677Replay {
+  Bytes glass, red;
+  unsigned untrusted = 0;  // FASTs that started with RED not the frame on the glass
+  bool lastDifferential = false;
+};
+
+static Ssd1677Replay replaySsd1677(const EpdBus& bus, bool pingPong) {
+  Ssd1677Replay r;
+  Bytes bw(48000, 0xFF);
+  r.red.assign(48000, 0xFF);
+  r.glass.assign(48000, 0xFF);
+  int ctrl1 = -1, ctrl2 = -1;
+  for (const auto& w : bus.writes) {
+    if ((w.command == 0x24 || w.command == 0x26) && w.bytes.size() == r.glass.size()) {
+      (w.command == 0x24 ? bw : r.red) = w.bytes;
+    } else if (w.command == 0x21 && !w.bytes.empty()) {
+      ctrl1 = w.bytes[0];
+    } else if (w.command == 0x22 && !w.bytes.empty()) {
+      ctrl2 = w.bytes[0];
+    } else if (w.command == 0x20 && ctrl1 >= 0) {
+      if (ctrl2 != 0xCC && ctrl2 != 0xCF) {
+        const bool readsRed = (ctrl1 & 0x40) == 0;
+        if (readsRed && r.red != r.glass) ++r.untrusted;
+        for (size_t i = 0; i < r.glass.size(); ++i) {
+          const uint8_t driven = readsRed ? uint8_t(bw[i] ^ r.red[i]) : uint8_t(0xFF);
+          r.glass[i] = uint8_t((r.glass[i] & ~driven) | (bw[i] & driven));
+        }
+        r.lastDifferential = readsRed;
+      }
+      if (pingPong && ctrl2 >= 0 && (ctrl2 & 0x08)) r.red = bw;
+      ctrl1 = -1;
+    }
+  }
+  return r;
+}
+
+// The glass after the recorded writes, on a panel without ping-pong. `differential` says whether the last B/W update
+// read RED.
+static Bytes glassAfter(const EpdBus& bus, bool* differential = nullptr) {
+  const Ssd1677Replay r = replaySsd1677(bus, false);
+  if (differential) *differential = r.lastDifferential;
+  return r.glass;
+}
+
+// The X4 (C3) as Witch Reader drives it: the SSD1677 profile, both buffers or one, and the host's frames.
+struct X4Rig {
+  BoardConfig::Board savedBoard = BoardConfig::ACTIVE.board;
+  Ssd1677Driver driver;
+  FreeInkDisplay display{12, 11, 13, 18, 14, 6};
+  X4Rig() {
+    BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4;
+    display._driver = &driver;
+    display.begin();
+    assert(display.fastRefreshNeedsHostFrame());
+  }
+  ~X4Rig() {
+    display.releaseBuffers();
+    BoardConfig::ACTIVE.board = savedBoard;
+  }
+  void draw(const Bytes& page) { std::memcpy(display.getFrameBuffer(), page.data(), page.size()); }
+  void clear() { std::memset(display.getFrameBuffer(), 0xFF, 48000); }
+  void push(const Bytes& page, FreeInkDisplay::RefreshMode mode) {
+    draw(page);
+    display.displayBuffer(mode, false);
+  }
+  void pushAsync(const Bytes& page) {
+    draw(page);
+    display.triggerDisplayAsync(FreeInkDisplay::FAST_REFRESH, false);
+    display.completeDisplay();
+  }
+#ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
+  // A text-AA pass over `page` that completes, as GfxRenderer runs it: the planes drawn in the write buffer, then the
+  // cleanup.
+  void grayPass(const Bytes& page) {
+    uint8_t* fb = display.getFrameBuffer();
+    for (size_t i = 0; i < page.size(); ++i) fb[i] = uint8_t(~page[i] & 0x55);
+    display.copyGrayscaleLsbBuffers(fb);
+    for (size_t i = 0; i < page.size(); ++i) fb[i] = uint8_t(~page[i] & 0xAA);
+    display.copyGrayscaleMsbBuffers(fb);
+    display.displayGrayBuffer(false);
+    display.cleanupGrayscaleWithPreviousBuffer();
+  }
+#endif
+  Ssd1677Replay replay(bool pingPong) const { return replaySsd1677(display._bus, pingPong); }
+};
+
+// `broken`: one FAST started on a RED that was not the glass, and `page` is not what the glass shows. Otherwise the
+// baseline held throughout and the glass shows `page`.
+static void expectBaseline(const Ssd1677Replay& r, const Bytes& page, bool broken) {
+  if (broken)
+    assert(r.untrusted == 1 && r.glass != page);
+  else
+    assert(r.untrusted == 0 && r.glass == page);
+}
+
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
 // A deferred refresh whose finish re-reads the frame it painted (the X3's DTM1 sync, the X4's UltraChip panels): a host
 // can take the other buffer while the panel paints, and the finish still gets the painted frame.
@@ -1632,31 +1738,6 @@ static void testLendDuringRefresh() {
   display.releaseBuffers();
 }
 
-// The recorded writes replayed into a model of the SSD1677: its two RAM planes and the glass. A display update (a
-// CTRL1 write, then the activation) drives a pixel to its BW bit where it bypasses RED (HALF, FULL) or where the two
-// planes differ (FAST); where they agree, the glass keeps what it shows. Activations with no CTRL1 write before them
-// (the power sequences) leave the glass alone. `differential` says whether the last update read RED.
-static Bytes glassAfter(const EpdBus& bus, bool* differential = nullptr) {
-  Bytes bw(48000, 0xFF), red(48000, 0xFF), glass(48000, 0xFF);
-  int ctrl1 = -1;
-  for (const auto& w : bus.writes) {
-    if ((w.command == 0x24 || w.command == 0x26) && w.bytes.size() == glass.size()) {
-      (w.command == 0x24 ? bw : red) = w.bytes;
-    } else if (w.command == 0x21 && !w.bytes.empty()) {
-      ctrl1 = w.bytes[0];
-    } else if (w.command == 0x20 && ctrl1 >= 0) {
-      const bool readsRed = (ctrl1 & 0x40) == 0;
-      for (size_t i = 0; i < glass.size(); ++i) {
-        const uint8_t driven = readsRed ? uint8_t(bw[i] ^ red[i]) : uint8_t(0xFF);
-        glass[i] = uint8_t((glass[i] & ~driven) | (bw[i] & driven));
-      }
-      if (differential) *differential = readsRed;
-      ctrl1 = -1;
-    }
-  }
-  return glass;
-}
-
 // The X4's build-through (Witch Reader): near a chapter's end the host lends the secondary to a background build,
 // after seeding RED with the frame on screen, and the pages that follow go out as deferred FASTs against the
 // controller's RED (single-buffer fast differential). Each has to diff against the page before it, so each has to
@@ -1688,8 +1769,109 @@ static void testLentFastKeepsBaseline() {
   display.setSingleBufferFastDiff(false);
   show(pages[4], FreeInkDisplay::FAST_REFRESH);
   show(pages[5], FreeInkDisplay::FAST_REFRESH);
+  for (bool pingPong : {false, true}) assert(replaySsd1677(display._bus, pingPong).untrusted == 0);
   display.releaseBuffers();
   BoardConfig::ACTIVE.board = board;
+}
+
+// What the facade's lends do to the X4's baseline today, replayed as Witch Reader called them (its #1067 review,
+// cases L1 to L4). Each breaks the baseline as shipped; where the host has a workaround, the workaround keeps it.
+// These record today's result, not the contract: an SDK change that keeps the baseline by itself turns the "as
+// shipped" expectations clean, and updates them here.
+static uint8_t* lendScratch(FreeInkDisplay& display, uint8_t scribble) {
+  size_t size = 0;
+  uint8_t* lent = display.borrowSecondaryBuffer(&size);
+  assert(lent != nullptr && size == 48000);
+  std::memset(lent, scribble, size);  // the borrower's data
+  return lent;
+}
+
+// L1 (#1067): a chapter build kept its last page on the glass (it went out dual-buffered after a popup). A glyph lend
+// for the page's text AA returns the buffer seeded from the write buffer, which holds the popup frame; the pass's
+// cleanup writes that into RED. The next FAST leaves the kept page's ink under the new one, ping-pong or not. The
+// host's workaround: RED seeded and the write buffer made the frame on glass before the lend.
+static void testKeptPageGrayLend() {
+  const auto before = frame(101), shown = frame(102), popup = frame(103), kept = frame(104), next = frame(105);
+  for (bool workaround : {false, true}) {
+    X4Rig x4;
+    x4.push(before, FreeInkDisplay::HALF_REFRESH);
+    x4.push(shown, FreeInkDisplay::FAST_REFRESH);
+    x4.grayPass(shown);
+    x4.display.syncWriteBufferFromActive();  // the popup is drawn over the frame on glass
+    x4.pushAsync(popup);
+    x4.push(kept, FreeInkDisplay::FAST_REFRESH);
+    if (workaround) {
+      assert(x4.display.displayedFrame() != nullptr);
+      x4.display.syncRedRamFromFrameBuffer();
+      x4.display.syncWriteBufferFromActive();
+    }
+    lendScratch(x4.display, 0x5A);
+    assert(x4.display.returnSecondaryBuffer());
+    x4.grayPass(kept);
+    x4.clear();
+    x4.pushAsync(next);
+    for (bool pingPong : {false, true}) expectBaseline(x4.replay(pingPong), next, !workaround);
+  }
+}
+
+// L2 and L3 (Book Search): the list is on the glass and a chapter parse borrows the secondary with nothing synced. The
+// return seeds it from the write buffer, a frame older than the glass, so a draw over what is shown starts from that
+// frame (L2). The list's redraw then lends for a glyph miss, seeding RED from that buffer first; the FAST diffs the
+// new list against the old frame (L3). The host's workaround is L1's, before the parse's lend.
+static void testSearchParseLend() {
+  const auto before = frame(111), list = frame(112), redrawn = frame(113);
+  for (bool workaround : {false, true}) {
+    X4Rig x4;
+    x4.push(before, FreeInkDisplay::HALF_REFRESH);
+    x4.push(list, FreeInkDisplay::FAST_REFRESH);
+    if (workaround) {
+      x4.display.syncRedRamFromFrameBuffer();
+      x4.display.syncWriteBufferFromActive();
+    }
+    lendScratch(x4.display, 0x11);
+    assert(x4.display.returnSecondaryBuffer());
+    x4.display.syncWriteBufferFromActive();  // an overlay's base
+    const bool baseIsGlass = std::equal(list.begin(), list.end(), x4.display.getFrameBuffer());
+    x4.clear();
+    x4.display.syncRedRamFromFrameBuffer();  // the glyph lend, mid-render
+    lendScratch(x4.display, 0x22);
+    x4.display.setSingleBufferFastDiff(true);
+    x4.draw(redrawn);
+    assert(x4.display.returnSecondaryBuffer());
+    x4.display.setSingleBufferFastDiff(false);
+    x4.display.displayBuffer(FreeInkDisplay::FAST_REFRESH, false);
+    assert(baseIsGlass == workaround);
+    for (bool pingPong : {false, true}) expectBaseline(x4.replay(pingPong), redrawn, !workaround);
+  }
+}
+
+// L4: a page went out dual-buffered (a pre-rendered page), then the next page's render lends the secondary before it
+// draws (a glyph prewarm). The return arms RED as the baseline, which a FAST left one frame behind: only ping-pong
+// keeps it current.
+static void testLendAfterDualFast() {
+  const auto before = frame(121), shown = frame(122), next = frame(123);
+  X4Rig x4;
+  x4.push(before, FreeInkDisplay::HALF_REFRESH);
+  x4.push(shown, FreeInkDisplay::FAST_REFRESH);
+  x4.clear();
+  lendScratch(x4.display, 0x33);
+  assert(x4.display.returnSecondaryBuffer());
+  x4.pushAsync(next);
+  for (bool pingPong : {false, true}) expectBaseline(x4.replay(pingPong), next, !pingPong);
+}
+#endif
+
+#ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
+// One buffer: an async FAST hands the driver its shadow as the previous frame, and the SSD1677 leaves RED holding that
+// frame; a blocking FAST after two async ones then diffs against a RED one frame behind. Ping-pong keeps it current.
+static void testSingleBufferAsyncBaseline() {
+  const auto before = frame(131), first = frame(132), second = frame(133), third = frame(134);
+  X4Rig x4;
+  x4.push(before, FreeInkDisplay::HALF_REFRESH);
+  x4.pushAsync(first);
+  x4.pushAsync(second);
+  x4.push(third, FreeInkDisplay::FAST_REFRESH);
+  for (bool pingPong : {false, true}) expectBaseline(x4.replay(pingPong), third, !pingPong);
 }
 #endif
 // Upstream's bounds test for the facade's windowed gray update, on a driver that offers one: this fork's
@@ -2474,6 +2656,11 @@ int main(int argc, char** argv) {
   testSsdLabFrame();
   testLendDuringRefresh();
   testLentFastKeepsBaseline();
+  testKeptPageGrayLend();
+  testSearchParseLend();
+  testLendAfterDualFast();
+#else
+  testSingleBufferAsyncBaseline();
 #endif
   std::puts("Pro plane bytes, transaction counts, clean refreshes, power state and async frame ownership passed");
 }
