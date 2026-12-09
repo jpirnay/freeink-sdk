@@ -1796,7 +1796,7 @@ static void testLentFastKeepsBaseline() {
 // cases L1 to L4). Each breaks the baseline as shipped; where the host has a workaround, the workaround keeps it.
 // These record today's result, not the contract: an SDK change that keeps the baseline by itself turns the "as
 // shipped" expectations clean, and updates them here.
-static uint8_t* lendScratch(FreeInkDisplay& display, uint8_t scribble) {
+static uint8_t* borrowScratch(FreeInkDisplay& display, uint8_t scribble) {
   size_t size = 0;
   uint8_t* lent = display.borrowSecondaryBuffer(&size);
   assert(lent != nullptr && size == 48000);
@@ -1828,7 +1828,7 @@ static void testKeptPageGrayLend() {
         assert(x4.oldPlaneCurrent());
         x4.display.syncWriteBufferFromActive();
       }
-      lendScratch(x4.display, 0x5A);
+      borrowScratch(x4.display, 0x5A);
       assert(x4.display.returnSecondaryBuffer());
       x4.grayPass(kept);
       // RED came from the returned secondary, which the facade cannot vouch for: the popup frame as shipped, the kept
@@ -1858,7 +1858,7 @@ static void testSearchParseLend() {
         assert(x4.oldPlaneCurrent());
         x4.display.syncWriteBufferFromActive();
       }
-      lendScratch(x4.display, 0x11);
+      borrowScratch(x4.display, 0x11);
       assert(x4.display.returnSecondaryBuffer());
       assert(x4.oldPlaneCurrent() == (pingPong || workaround));  // a lend leaves controller RAM alone
       x4.display.syncWriteBufferFromActive();  // an overlay's base
@@ -1866,7 +1866,7 @@ static void testSearchParseLend() {
       x4.clear();
       x4.display.syncRedRamFromFrameBuffer();  // the glyph lend, mid-render
       assert(!x4.oldPlaneCurrent());  // seeded from a returned secondary
-      lendScratch(x4.display, 0x22);
+      borrowScratch(x4.display, 0x22);
       x4.display.setSingleBufferFastDiff(true);
       x4.draw(redrawn);
       assert(x4.display.returnSecondaryBuffer());
@@ -1889,7 +1889,7 @@ static void testLendAfterDualFast() {
     x4.push(before, FreeInkDisplay::HALF_REFRESH);
     x4.push(shown, FreeInkDisplay::FAST_REFRESH);
     x4.clear();
-    lendScratch(x4.display, 0x33);
+    borrowScratch(x4.display, 0x33);
     assert(x4.display.returnSecondaryBuffer());
     assert(x4.oldPlaneCurrent() == pingPong);  // the FAST below reads RED: the facade knows when it is stale
     x4.pushAsync(next);
@@ -1929,6 +1929,206 @@ static void testOldPlaneTracking() {
   x4.push(first, FreeInkDisplay::HALF_REFRESH);
   x4.display.deepSleep();
   assert(!x4.oldPlaneCurrent());
+}
+
+// The lend that says what it keeps (lendScratch, endScratchLend), on L1, L3 and L4's call sequences above: the baseline
+// holds with ping-pong on and off, and the host does nothing but state its intent. The plane takes the frame on the
+// glass at the lend only where the facade does not know it to hold that frame.
+using Keeps = FreeInkDisplay::LendKeeps;
+using Holds = FreeInkDisplay::WriteBufferHolds;
+
+static unsigned planeWrites(const EpdBus& bus) { return writesOf(bus, 0x24) + writesOf(bus, 0x26); }
+
+static void testScratchLendKeptPage() {
+  const auto before = frame(151), shown = frame(152), popup = frame(153), kept = frame(154), next = frame(155);
+  for (bool pingPong : {false, true}) {
+    X4Rig x4(pingPong);
+    x4.push(before, FreeInkDisplay::HALF_REFRESH);
+    x4.push(shown, FreeInkDisplay::FAST_REFRESH);
+    x4.grayPass(shown);
+    x4.display.syncWriteBufferFromActive();
+    x4.pushAsync(popup);
+    x4.push(kept, FreeInkDisplay::FAST_REFRESH);
+    assert(x4.oldPlaneCurrent() == pingPong);
+    uint8_t* const writeBuffer = x4.display.getFrameBuffer();
+    uint8_t* const secondary = x4.display.frameBufferActive;
+    const unsigned red = writesOf(x4.display._bus, 0x26), bw = writesOf(x4.display._bus, 0x24);
+    size_t size = 0;
+    uint8_t* const lent = x4.display.lendScratch(Keeps::DisplayedFrame, &size);
+    // The write buffer's block is lent and the page on the glass is the framebuffer; RED took the page only where it
+    // did not hold it.
+    assert(lent == writeBuffer && size == 48000 && x4.display.getFrameBuffer() == secondary);
+    assert(std::equal(kept.begin(), kept.end(), x4.display.getFrameBuffer()));
+    assert(writesOf(x4.display._bus, 0x26) == red + (pingPong ? 0 : 1) && writesOf(x4.display._bus, 0x24) == bw);
+    assert(x4.oldPlaneCurrent());
+    assert(x4.display.lendScratch(Keeps::DisplayedFrame, nullptr) == nullptr);  // one lend at a time
+    std::memset(lent, 0x5A, size);
+    assert(x4.display.endScratchLend(Holds::DisplayedFrame));
+    assert(!x4.display.endScratchLend(Holds::DisplayedFrame));  // nothing lent
+    const uint8_t* const displayed = x4.display.displayedFrame();
+    assert(displayed != nullptr && std::equal(kept.begin(), kept.end(), displayed));
+    x4.grayPass(kept);
+    assert(x4.oldPlaneCurrent());  // the cleanup restored RED from the tracked secondary
+    x4.clear();
+    const unsigned planes = planeWrites(x4.display._bus);
+    x4.pushAsync(next);
+    assert(planeWrites(x4.display._bus) == planes + 2);  // RED from the secondary, then the frame
+    expectBaseline(x4.replay(), next, false);
+  }
+}
+
+static void testScratchLendSearch() {
+  const auto before = frame(161), list = frame(162), redrawn = frame(163);
+  for (bool pingPong : {false, true}) {
+    X4Rig x4(pingPong);
+    x4.push(before, FreeInkDisplay::HALF_REFRESH);
+    x4.push(list, FreeInkDisplay::FAST_REFRESH);
+    // The chapter parse: the list stays on the glass.
+    std::memset(x4.display.lendScratch(Keeps::DisplayedFrame, nullptr), 0x11, 48000);
+    assert(x4.display.endScratchLend(Holds::DisplayedFrame));
+    // A draw over what is shown starts from the list (L2).
+    const uint8_t* const displayed = x4.display.displayedFrame();
+    assert(displayed != nullptr && std::equal(list.begin(), list.end(), displayed));
+    // The redraw lends for a glyph miss mid-render: the write buffer holds the frame being drawn, and keeps it.
+    x4.clear();
+    uint8_t* const drawing = x4.display.getFrameBuffer();
+    std::memset(x4.display.lendScratch(Keeps::WriteBuffer, nullptr), 0x22, 48000);
+    assert(x4.display.getFrameBuffer() == drawing);
+    x4.draw(redrawn);
+    assert(x4.display.endScratchLend(Holds::Unknown));
+    assert(x4.display.displayedFrame() == nullptr);
+    x4.display.displayBuffer(FreeInkDisplay::FAST_REFRESH, false);
+    expectBaseline(x4.replay(), redrawn, false);
+  }
+}
+
+// L4: the prewarm lend before the next page's draw. Ended with the frame on the glass, the next FAST diffs against the
+// secondary; drawn into while lent, it diffs against RED, which the lend kept current.
+static void testScratchLendPrewarm() {
+  const auto before = frame(171), shown = frame(172), next = frame(173);
+  for (bool pingPong : {false, true}) {
+    for (bool drawnInLend : {false, true}) {
+      X4Rig x4(pingPong);
+      x4.push(before, FreeInkDisplay::HALF_REFRESH);
+      x4.push(shown, FreeInkDisplay::FAST_REFRESH);
+      std::memset(x4.display.lendScratch(Keeps::DisplayedFrame, nullptr), 0x33, 48000);
+      if (drawnInLend) x4.clear();
+      assert(x4.display.endScratchLend(drawnInLend ? Holds::Unknown : Holds::DisplayedFrame));
+      assert((x4.display.displayedFrame() != nullptr) == !drawnInLend);
+      x4.clear();
+      const unsigned planes = planeWrites(x4.display._bus);
+      x4.pushAsync(next);
+      // Without a host frame the driver writes BW, then BW and RED again after the waveform.
+      assert(planeWrites(x4.display._bus) == planes + (drawnInLend ? 3 : 2));
+      expectBaseline(x4.replay(), next, false);
+    }
+  }
+}
+
+// When the facade takes the caller's word at the end of a lend, and what each lend lends.
+static void testScratchLendStatements() {
+  const auto first = frame(181), second = frame(182), popup = frame(183);
+  const auto keepLend = [](X4Rig& x4) { assert(x4.display.lendScratch(Keeps::DisplayedFrame, nullptr) != nullptr); };
+  const auto shownAfterEnd = [](X4Rig& x4, const Bytes& page) {
+    assert(x4.display.endScratchLend(Holds::DisplayedFrame));
+    const uint8_t* const displayed = x4.display.displayedFrame();
+    return displayed != nullptr && std::equal(page.begin(), page.end(), displayed);
+  };
+  {  // A full-frame push while lent leaves the framebuffer as the frame on the glass.
+    X4Rig x4;
+    x4.push(first, FreeInkDisplay::HALF_REFRESH);
+    x4.push(second, FreeInkDisplay::FAST_REFRESH);
+    keepLend(x4);
+    x4.push(popup, FreeInkDisplay::HALF_REFRESH);
+    assert(shownAfterEnd(x4, popup));
+  }
+  {  // A window refresh while lent changes the glass beside the framebuffer: the word is refused, the bytes unchanged.
+    X4Rig x4;
+    x4.push(first, FreeInkDisplay::HALF_REFRESH);
+    keepLend(x4);
+    x4.display.displayWindow(0, 0, 64, 8, false);
+    assert(!shownAfterEnd(x4, first) && x4.display.displayedFrame() == nullptr);
+  }
+  {  // So does an inversion.
+    X4Rig x4;
+    x4.push(first, FreeInkDisplay::HALF_REFRESH);
+    keepLend(x4);
+    x4.display.setInverted(true);
+    assert(!shownAfterEnd(x4, first));
+  }
+#if FREEINK_CHECK_LEND_STATEMENTS
+  for (bool pushed : {false, true}) {  // Drawn into since the lend or the last push: the digest refuses the word.
+    X4Rig x4;
+    x4.push(first, FreeInkDisplay::HALF_REFRESH);
+    x4.push(second, FreeInkDisplay::FAST_REFRESH);
+    keepLend(x4);
+    if (pushed) x4.push(first, FreeInkDisplay::HALF_REFRESH);
+    x4.draw(popup);
+    assert(!shownAfterEnd(x4, popup) && x4.display._redBaselineAuthoritative);
+    x4.display.displayBuffer(FreeInkDisplay::FAST_REFRESH, false);  // against RED, which the lend kept current
+    expectBaseline(x4.replay(), popup, false);
+  }
+#endif
+  {  // With no known frame on the glass (after a legacy return), DisplayedFrame lends the secondary.
+    X4Rig x4;
+    x4.push(first, FreeInkDisplay::HALF_REFRESH);
+    borrowScratch(x4.display, 0x44);
+    assert(x4.display.returnSecondaryBuffer());
+    uint8_t* const writeBuffer = x4.display.getFrameBuffer();
+    uint8_t* const secondary = x4.display.frameBufferActive;
+    assert(x4.display.lendScratch(Keeps::DisplayedFrame, nullptr) == secondary);
+    assert(x4.display.getFrameBuffer() == writeBuffer);
+    assert(!shownAfterEnd(x4, first));
+  }
+  {  // WriteBuffer lends the secondary and leaves the frame being drawn where it is; Unknown is the legacy return.
+    X4Rig x4;
+    x4.push(first, FreeInkDisplay::HALF_REFRESH);
+    x4.push(second, FreeInkDisplay::FAST_REFRESH);
+    x4.draw(popup);
+    uint8_t* const writeBuffer = x4.display.getFrameBuffer();
+    uint8_t* const secondary = x4.display.frameBufferActive;
+    assert(x4.display.lendScratch(Keeps::WriteBuffer, nullptr) == secondary);
+    assert(x4.display.getFrameBuffer() == writeBuffer && std::equal(popup.begin(), popup.end(), writeBuffer));
+    assert(x4.display.endScratchLend(Holds::Unknown));
+    assert(x4.display.displayedFrame() == nullptr && x4.display._redBaselineAuthoritative);
+  }
+  {  // A legacy borrow takes the word only after a push; returnSecondaryBuffer() ends a keep-lend as it always did.
+    X4Rig x4;
+    x4.push(first, FreeInkDisplay::HALF_REFRESH);
+    x4.push(second, FreeInkDisplay::FAST_REFRESH);
+    borrowScratch(x4.display, 0x55);
+    assert(!shownAfterEnd(x4, second));
+    borrowScratch(x4.display, 0x66);
+    x4.push(popup, FreeInkDisplay::HALF_REFRESH);
+    assert(shownAfterEnd(x4, popup));
+    keepLend(x4);
+    assert(x4.display.returnSecondaryBuffer());
+    assert(x4.display.displayedFrame() == nullptr && x4.display._redBaselineAuthoritative);
+  }
+  for (bool pingPong : {false, true}) {  // A refresh in flight goes on, unless RED has to take the frame first.
+    X4Rig x4(pingPong);
+    x4.push(first, FreeInkDisplay::HALF_REFRESH);
+    x4.draw(second);
+    x4.display.triggerDisplayAsync(FreeInkDisplay::FAST_REFRESH, false);
+    assert(x4.display.isRefreshPending());
+    keepLend(x4);
+    assert(x4.display.isRefreshPending() == pingPong);
+    x4.display.completeDisplay();
+    assert(shownAfterEnd(x4, second));
+    x4.clear();
+    x4.pushAsync(first);
+    expectBaseline(x4.replay(), first, false);
+  }
+  {  // Inverted output: RED takes the frame in the panel's polarity.
+    X4Rig x4;
+    x4.display.setInverted(true);
+    x4.push(first, FreeInkDisplay::HALF_REFRESH);
+    x4.push(second, FreeInkDisplay::FAST_REFRESH);
+    assert(!x4.oldPlaneCurrent());
+    keepLend(x4);
+    assert(x4.oldPlaneCurrent());  // RED is the inverted page the panel was sent
+    assert(shownAfterEnd(x4, second));
+  }
 }
 #endif
 
@@ -2736,6 +2936,10 @@ int main(int argc, char** argv) {
   testSearchParseLend();
   testLendAfterDualFast();
   testOldPlaneTracking();
+  testScratchLendKeptPage();
+  testScratchLendSearch();
+  testScratchLendPrewarm();
+  testScratchLendStatements();
 #else
   testSingleBufferAsyncBaseline();
 #endif

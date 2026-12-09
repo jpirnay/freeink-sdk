@@ -193,8 +193,11 @@ glass, and checks the facade's `oldPlaneCurrent()` against the model at each
 step: where the facade says RED holds the frame, the model's RED must be the
 frame last sent. Some cases record sequences that break this baseline today
 (buffer lends, gray passes, single-buffer async refreshes); a facade change that
-fixes one of them has to update that case's expectation. The model leaves out
-gray tones, so it cannot judge a composed one-pass frame.
+fixes one of them has to update that case's expectation. The same sequences run
+through `lendScratch()`/`endScratchLend()` keep the baseline with ping-pong off
+and on. The suite builds with `FREEINK_CHECK_LEND_STATEMENTS=1`, so
+`endScratchLend()` checks the caller's word against a digest of the framebuffer.
+The model leaves out gray tones, so it cannot judge a composed one-pass frame.
 
 For the board-profile and display-probe regression test, follow the
 [XteinkDetect host instructions](../libs/hardware/XteinkDetect/test/host/README.md).
