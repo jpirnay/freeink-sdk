@@ -187,12 +187,14 @@ sequences, grayscale uploads, refresh lifecycle, and power-state behavior for
 the drivers included in each harness.
 
 The Pro suite also replays the X4's SSD1677 writes into a model of its two RAM
-planes and the glass (`replaySsd1677` in `test_pro.cpp`), with RAM ping-pong
-off and on. It counts every FAST that starts while RED is not the frame on the
-glass. Some cases record sequences that break this baseline today (buffer lends,
-gray passes, single-buffer async refreshes); a facade change that fixes one of
-them has to update that case's expectation. The model leaves out gray tones, so
-it cannot judge a composed one-pass frame.
+planes and the glass (`replaySsd1677` in `test_pro.cpp`), with RAM ping-pong off
+and on. It counts every FAST that starts while RED is not the frame on the
+glass, and checks the facade's `oldPlaneCurrent()` against the model at each
+step: where the facade says RED holds the frame, the model's RED must be the
+frame last sent. Some cases record sequences that break this baseline today
+(buffer lends, gray passes, single-buffer async refreshes); a facade change that
+fixes one of them has to update that case's expectation. The model leaves out
+gray tones, so it cannot judge a composed one-pass frame.
 
 For the board-profile and display-probe regression test, follow the
 [XteinkDetect host instructions](../libs/hardware/XteinkDetect/test/host/README.md).

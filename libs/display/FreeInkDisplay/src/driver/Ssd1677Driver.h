@@ -140,6 +140,7 @@ class Ssd1677Driver : public PanelDriver {
   void beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback, bool turnOff) override;
 
   void seedPreviousFrame(EpdBus& bus, const uint8_t* buf) override;
+  bool oldPlaneFollowsRefresh() const override { return _ramPingPong; }
 
   GrayscaleCapabilities grayscaleCapabilities(GrayscaleMode mode = GrayscaleMode::Overlay) const override {
     if (mode == GrayscaleMode::Overlay && _readerRefresh && _textAa.ready())
@@ -193,6 +194,7 @@ class Ssd1677Driver : public PanelDriver {
   void initController(EpdBus& bus);
   // X4 only: reads the display options (0x2D) and turns RAM ping-pong on when the panel's OTP leaves it off.
   void enableRamPingPong(EpdBus& bus);
+  bool _ramPingPong = false;  // read back on: set in OTP, or set by enableRamPingPong()
   // Half-duplex 4-wire register read; X4 only, false elsewhere. The caller holds the bus lock.
   bool readRegister(EpdBus& bus, uint8_t cmd, uint8_t* out, uint8_t len);
   void setRamArea(EpdBus& bus, uint16_t x, uint16_t y, uint16_t w, uint16_t h);

@@ -307,14 +307,18 @@ class FreeInkDisplay {
   // points until the finish/wait is consumed).
   bool isRefreshPending() const { return _refreshPending; }
 
-  // Returns true (X4 only) when the controller's RED RAM holds the last-displayed
-  // BW frame, i.e. a fast differential can diff against it. Always false on X3.
-  // Diagnostic/advisory: FreeInk's SSD1677 driver keeps RED re-seeded after every
-  // refresh, so the baseline is maintained without an explicit sync.
-  bool isRedRamSynced() const { return _panelSel != PanelSel::X3 && _redRamSynced; }
-  // Re-establish the X4 RED-RAM differential baseline from the displayed frame.
-  // On FreeInk the SSD1677 driver already re-seeds RED after each single-buffer
-  // refresh, so this only refreshes the advisory flag; kept for API parity.
+  // Whether the controller's previous-frame plane (the SSD1677's RED) holds the frame the panel last showed, so a
+  // FAST with no host frame diffs against the glass. Tracked, never assumed: set by a HALF or FULL, by a FAST with
+  // no host frame (the driver then syncs the plane), by a FAST given `prev` only where the controller copies the new
+  // frame itself (PanelDriver::oldPlaneFollowsRefresh()), by a seed or a gray cleanup from the displayed frame;
+  // cleared by everything else that writes controller RAM. Meaningful where fastRefreshNeedsHostFrame(); nothing in
+  // the facade decides on it yet. A refresh in flight counts as finished.
+  bool oldPlaneCurrent() const { return _oldPlaneCurrent; }
+  // CrossPoint's name for the same: always false on the X3, whose baseline lives in DTM1.
+  bool isRedRamSynced() const { return _panelSel != PanelSel::X3 && _oldPlaneCurrent; }
+  // Re-establish the X4 RED-RAM differential baseline from the displayed frame: the secondary, or the write buffer
+  // while the secondary is away (the caller's statement that it is the frame on the glass). Single-buffer builds
+  // keep no copy to seed from and do nothing; kept for API parity.
   void syncRedRamFromFrameBuffer();
   // True while the secondary buffer holds the frame on the glass: a display left it there, and
   // nothing has changed either since (a lend, its return, a canvas push, a mask, an inversion).
@@ -605,6 +609,10 @@ class FreeInkDisplay {
   // without it, an inversion included (setInverted is the only writer of _inverted). It holds in either
   // polarity; secondaryHoldsFrameOnScreen() adds !_inverted for the callers that need the glass's bytes.
   bool _activeHoldsDisplayed = false;
+  // The controller's previous-frame plane holds the frame on the glass: see oldPlaneCurrent().
+  bool _oldPlaneCurrent = false;
+  // What a full-frame push leaves in that plane, given the mode the driver was asked for and the `prev` it was handed.
+  void noteFullFramePush(RefreshMode mode, const uint8_t* prev);
   bool _onePassMask = false;  // between beginOnePassMask() and displayOnePassFrame()
 #ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
   // Frame submitted to the pending update: the shadow for redraw-safe async,
@@ -640,9 +648,7 @@ class FreeInkDisplay {
   PanelSel _panelSel = PanelSel::X4;
 
   // CrossPoint compatibility state (see the compatibility surface above).
-  // _redRamSynced mirrors whether the X4 RED-RAM baseline is current (advisory);
-  // the other two are caller preferences echoed back to CrossPoint's HAL.
-  bool _redRamSynced = false;
+  // Caller preferences echoed back to CrossPoint's HAL.
   bool _singleBufferFastDiff = false;
   bool _fastGrayscaleLut = false;
   bool _inverted = false;
