@@ -141,6 +141,9 @@ class Ssd1677Driver : public PanelDriver {
 
   void seedPreviousFrame(EpdBus& bus, const uint8_t* buf) override;
   bool oldPlaneFollowsRefresh() const override { return _ramPingPong; }
+#if FREEINK_PLANE_DIAGNOSTICS
+  PlaneDiagnostics* planeDiagnostics() override { return &_diagnostics; }
+#endif
 
   GrayscaleCapabilities grayscaleCapabilities(GrayscaleMode mode = GrayscaleMode::Overlay) const override {
     if (mode == GrayscaleMode::Overlay && _readerRefresh && _textAa.ready())
@@ -204,6 +207,25 @@ class Ssd1677Driver : public PanelDriver {
   using ReadSink = void (*)(void* ctx, const uint8_t* bytes, uint16_t len);
   bool readStream(EpdBus& bus, uint8_t cmd, uint8_t dummy, uint32_t len, uint8_t halfPeriodUs, ReadSink sink,
                   void* ctx);
+#if FREEINK_PLANE_DIAGNOSTICS
+  class Diagnostics final : public PlaneDiagnostics {
+   public:
+    explicit Diagnostics(Ssd1677Driver& driver) : _driver(driver) {}
+    bool readPlane(EpdBus& bus, bool previousFrame, Sink sink, void* ctx) override;
+    bool setRamPingPong(EpdBus& bus, bool on) override;
+    void setTrustRamPingPong(bool on) override { _driver._trustRamPingPong = on; }
+    bool trustsRamPingPong() const override { return _driver.trustingPingPong(); }
+
+   private:
+    Ssd1677Driver& _driver;
+  };
+  Diagnostics _diagnostics{*this};
+  bool _trustRamPingPong = false;
+  // The plane diagnostics' experiment (PlaneDiagnostics::setTrustRamPingPong): only while ping-pong reads on.
+  bool trustingPingPong() const { return _trustRamPingPong && _ramPingPong; }
+#else
+  static constexpr bool trustingPingPong() { return false; }
+#endif
   void setRamArea(EpdBus& bus, uint16_t x, uint16_t y, uint16_t w, uint16_t h);
   void writeRam(EpdBus& bus, uint8_t ramCmd, const uint8_t* data, uint32_t size);
   // async: fire MASTER_ACTIVATION and return without waiting on BUSY.

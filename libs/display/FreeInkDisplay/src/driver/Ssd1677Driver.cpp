@@ -59,6 +59,10 @@ constexpr uint8_t CMD_WRITE_DISPLAY_OPTION = 0x37;  // 10 bytes: A..J (P 32/47)
 constexpr uint8_t DISPLAY_OPTION_LEN = 11;
 constexpr uint8_t OPTION_F = 6;                     // 0x37 byte F in the 0x2D reply
 constexpr uint8_t OPTION_F_RAM_PING_PONG = 0x40;    // F[6]: RAM ping-pong for display mode 2
+#if FREEINK_PLANE_DIAGNOSTICS
+constexpr uint8_t CMD_READ_RAM = 0x27;         // the first byte read is a dummy
+constexpr uint8_t CMD_READ_RAM_OPTION = 0x41;  // A[0]: 0 reads the BW RAM (0x24), 1 the RED RAM (0x26)
+#endif
 #if FREEINK_DEVICE_X4
 // 0x37's record from a 0x2D read: A, then B..J (the read's second byte is the VCOM register, 0x2C, which 0x37 does
 // not carry), with ping-pong as asked and every other bit as read.
@@ -1067,9 +1071,10 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
 #if defined(SSD1677_PROBE_DEBUG) && SSD1677_PROBE_DEBUG
         EPD_LOG("[SSD1677] dark FAST: 8+rest+9 frames, Sticky voltages, RED=complement(target)\n");
 #endif
-      } else if (prev != nullptr) {
+      } else if (prev != nullptr && !trustingPingPong()) {
         // Dual-buffer: RED holds the previous frame for the differential compare.
         // Single-buffer (prev == nullptr): RED already holds it from last refresh.
+        // Trusting ping-pong: the controller copied the last mode-2 frame there itself.
         if (_cfg.piccoWaveforms) setRamArea(bus, 0, 0, _w, _h);
         writeRam(bus, CMD_WRITE_RAM_RED, prev, _bufferSize);
       }
@@ -1082,8 +1087,10 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
   // Stock X4 syncs both controller RAM planes after activation. Do the same in
   // single-buffer mode so the next differential update starts from a matched
   // BW/RED baseline instead of assuming BW survived the refresh unchanged.
+  // Trusting ping-pong, a FAST (display mode 2) leaves that to the controller.
+  const bool controllerSyncs = mode == RefreshMode::Fast && trustingPingPong();
   if ((prev == nullptr || _cfg.blackPulseClean || grayRecovery) && !async &&
-      (!_cfg.piccoWaveforms || grayRecovery)) {
+      (!_cfg.piccoWaveforms || grayRecovery) && !controllerSyncs) {
     setRamArea(bus, 0, 0, _w, _h);
     writeRam(bus, CMD_WRITE_RAM_BW, fb, _bufferSize);
     writeRam(bus, CMD_WRITE_RAM_RED, fb, _bufferSize);
@@ -1095,7 +1102,7 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
   // the pages of a build-through stacked on its last page). The same sync, once the
   // waveform is over: displayFinish() is handed this frame, which the facade keeps
   // intact until then.
-  if (prev == nullptr && async && !_cfg.piccoWaveforms) _pendingFrameSync = true;
+  if (prev == nullptr && async && !_cfg.piccoWaveforms && !controllerSyncs) _pendingFrameSync = true;
   if (!async && _piccoOld) memcpy(_piccoOld, fb, _bufferSize);
   if (!async && _pendingPowerOff) {
     _pendingPowerOff = false;
@@ -1633,6 +1640,56 @@ bool Ssd1677Driver::readStream(EpdBus& bus, uint8_t cmd, uint8_t dummy, uint32_t
 #endif
 }
 
+#if FREEINK_PLANE_DIAGNOSTICS
+// 0x41 picks the plane and 0x27 reads it from the address counters, which setRamArea() sets as for a write, so the
+// bytes come back in the order the driver writes them. SCL at 500 kHz: a plane takes about a second.
+bool Ssd1677Driver::Diagnostics::readPlane(EpdBus& bus, bool previousFrame, Sink sink, void* ctx) {
+#if FREEINK_DEVICE_X4
+  Ssd1677Driver& d = _driver;
+  if (BoardConfig::ACTIVE.board != BoardConfig::Board::XteinkX4 || d._cfg.piccoWaveforms || !sink) return false;
+  bus.waitBusy(" plane read");
+  d.setRamArea(bus, 0, 0, d._w, d._h);
+  bus.cmd(CMD_READ_RAM_OPTION);
+  bus.data(previousFrame ? 0x01 : 0x00);
+  const bool read = d.readStream(bus, CMD_READ_RAM, 1, d._bufferSize, 1, sink, ctx);
+  bus.cmd(CMD_READ_RAM_OPTION);
+  bus.data(0x00);
+  return read;
+#else
+  (void)bus;
+  (void)previousFrame;
+  (void)sink;
+  (void)ctx;
+  return false;
+#endif
+}
+
+// Every other bit of 0x37 is written back as read, as in enableRamPingPong(). Until the read-back says otherwise the
+// driver takes ping-pong as off, which costs a RED write and nothing else. A reset (begin(), a wake) runs
+// enableRamPingPong() again.
+bool Ssd1677Driver::Diagnostics::setRamPingPong(EpdBus& bus, bool on) {
+#if FREEINK_DEVICE_X4
+  Ssd1677Driver& d = _driver;
+  if (BoardConfig::ACTIVE.board != BoardConfig::Board::XteinkX4 || d._cfg.piccoWaveforms) return false;
+  uint8_t options[DISPLAY_OPTION_LEN] = {};
+  if (!d.readDisplayOptions(bus, options)) return false;
+  uint8_t record[DISPLAY_OPTION_LEN - 1];
+  displayOptionRecord(options, on, record);
+  d._ramPingPong = false;
+  bus.cmd(CMD_WRITE_DISPLAY_OPTION);
+  bus.data(record, sizeof(record));
+  const bool readBack = d.readDisplayOptions(bus, options);
+  d._ramPingPong = readBack && (options[OPTION_F] & OPTION_F_RAM_PING_PONG) != 0;
+  EPD_LOG("[%u] [EPD] SSD1677 RAM ping-pong %s asked: reads %s\n", static_cast<unsigned>(millis()), on ? "on" : "off",
+          !readBack ? "nothing" : d._ramPingPong ? "on" : "off");
+  return readBack && d._ramPingPong == on;
+#else
+  (void)bus;
+  (void)on;
+  return false;
+#endif
+}
+#endif
 
 void Ssd1677Driver::deepSleep(EpdBus& bus) {
   _textAa.invalidate();

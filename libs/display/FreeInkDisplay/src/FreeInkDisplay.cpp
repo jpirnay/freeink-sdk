@@ -1704,6 +1704,48 @@ void FreeInkDisplay::grayscaleRevert() {
   _driver->grayscaleRevert(_bus, frameBuffer);
 }
 
+bool FreeInkDisplay::ramPingPongOn() const { return _driver && _driver->oldPlaneFollowsRefresh(); }
+
+#if FREEINK_PLANE_DIAGNOSTICS
+bool FreeInkDisplay::fastRefreshNeedsHostFrame() const { return _panelSel == PanelSel::X4 && !trustsRamPingPong(); }
+
+bool FreeInkDisplay::readControllerPlane(bool previousFrame, PlaneSink sink, void* ctx) {
+  PlaneDiagnostics* diagnostics = _driver ? _driver->planeDiagnostics() : nullptr;
+  if (!diagnostics || !sink) return false;
+  DisplayPmLock pmLock;
+  syncPendingAsync();
+  return diagnostics->readPlane(_bus, previousFrame, sink, ctx);
+}
+
+// The plane keeps what it holds, so the facade's tracking stands: a FAST given `prev` noted it current only while
+// ping-pong read on, and the next one loads it from `prev` again once it reads off.
+bool FreeInkDisplay::setRamPingPong(bool on) {
+  PlaneDiagnostics* diagnostics = _driver ? _driver->planeDiagnostics() : nullptr;
+  if (!diagnostics) return false;
+  DisplayPmLock pmLock;
+  syncPendingAsync();
+  return diagnostics->setRamPingPong(_bus, on);
+}
+
+bool FreeInkDisplay::setTrustRamPingPong(bool on) {
+  PlaneDiagnostics* diagnostics = _driver ? _driver->planeDiagnostics() : nullptr;
+  if (!diagnostics) return false;
+  syncPendingAsync();  // a deferred sync owed by the refresh in flight is still paid
+  diagnostics->setTrustRamPingPong(on);
+  return diagnostics->trustsRamPingPong();
+}
+
+bool FreeInkDisplay::trustsRamPingPong() const {
+  const PlaneDiagnostics* diagnostics = _driver ? _driver->planeDiagnostics() : nullptr;
+  return diagnostics && diagnostics->trustsRamPingPong();
+}
+#else
+bool FreeInkDisplay::readControllerPlane(bool, PlaneSink, void*) { return false; }
+bool FreeInkDisplay::setRamPingPong(bool) { return false; }
+bool FreeInkDisplay::setTrustRamPingPong(bool) { return false; }
+bool FreeInkDisplay::trustsRamPingPong() const { return false; }
+#endif
+
 void FreeInkDisplay::setCustomLUT(bool enabled, const unsigned char* lutData) {
   if (!_driver) return;
   DisplayPmLock pmLock;

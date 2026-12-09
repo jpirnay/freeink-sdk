@@ -240,7 +240,12 @@ class FreeInkDisplay {
   // needs no seed. Keyed on the panel selection, not on the driver -- the X4-family
   // UltraChip drivers re-sync their own DTM1 too, but the facade still feeds them
   // the host frame; see the PanelSel/baseline-model split in the firmware notes.
+  // Also false while the driver trusts the X4's RAM ping-pong (setTrustRamPingPong()).
+#if FREEINK_PLANE_DIAGNOSTICS
+  bool fastRefreshNeedsHostFrame() const;
+#else
   bool fastRefreshNeedsHostFrame() const { return _panelSel == PanelSel::X4; }
+#endif
   // An asynchronous refresh keeps the LIVE frame buffer in use until it completes:
   // the driver re-reads it after the waveform and the facade keeps no shadow copy,
   // so the refresh stays pending (isRefreshPending()) for the whole waveform and
@@ -438,6 +443,25 @@ class FreeInkDisplay {
 
   // debug function
   void grayscaleRevert();
+
+  // Development diagnostics of the controller's RAM planes, for Witch Reader #1067's question: does the X4's RAM
+  // ping-pong keep the previous-frame plane current by itself? Built with FREEINK_PLANE_DIAGNOSTICS, for the X4's
+  // SSD1677 only; anywhere else each of these returns false. The caller holds the bus, and nothing draws or refreshes
+  // meanwhile. A refresh in flight is finished first.
+  using PlaneSink = void (*)(void* ctx, const uint8_t* bytes, uint16_t len);
+  // Streams the B/W plane, or the previous-frame plane (RED), in chunks and in frame-buffer order. About a second.
+  bool readControllerPlane(bool previousFrame, PlaneSink sink, void* ctx);
+  // Writes the RAM ping-pong bit and reads it back: true when it now reads as asked. A reset (begin(), a wake) sets
+  // it again as the panel's OTP and the driver have it.
+  bool setRamPingPong(bool on);
+  // Whether ping-pong reads on (PanelDriver::oldPlaneFollowsRefresh()). Not a diagnostic: in every build.
+  bool ramPingPongOn() const;
+  // The experiment: while ping-pong reads on, the driver stops writing RED before a FAST and stops syncing it after
+  // one, and fastRefreshNeedsHostFrame() turns false, so a host treats the X4 as it treats the X3. Returns
+  // trustsRamPingPong(). Safe to switch at any time: a host may go on acting on the old answer of
+  // fastRefreshNeedsHostFrame() until it asks again, and either answer keeps the facade's tracking right.
+  bool setTrustRamPingPong(bool on);
+  bool trustsRamPingPong() const;
 
   // LUT control
   void setCustomLUT(bool enabled, const unsigned char* lutData = nullptr);
