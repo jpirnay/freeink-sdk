@@ -552,6 +552,34 @@ class FreeInkDisplay {
   // identical to reallocSecondaryBuffer() (the build clobbered the contents).
   // Returns false only if nothing was lent.
   bool returnSecondaryBuffer();
+
+  // A lend of the secondary's block that says what the host keeps, so the facade keeps track of the frame on the
+  // glass through it (Witch Reader #1067). The calls above are unchanged.
+  //  - LendKeeps::DisplayedFrame: the frame on the glass stays there and the host wants memory, not a frame. Where the
+  //    secondary is known to hold that frame (displayedFrame()), the block lent is the write buffer's, which holds an
+  //    older frame, and the frame on the glass becomes the single framebuffer, as in
+  //    borrowSecondaryBufferDuringRefresh(): no copy, and a refresh in flight goes on. getFrameBuffer() then returns
+  //    another pointer. Where it is not known, the secondary is lent, as for WriteBuffer.
+  //  - LendKeeps::WriteBuffer: the write buffer holds a frame being drawn or staged and stays as it is. The secondary
+  //    is lent, and with it the host's copy of the frame on the glass.
+  // Before the host's copy goes, the controller's previous-frame plane takes that frame, where a FAST reads the plane
+  // and it does not hold the frame already (oldPlaneCurrent(); never with RAM ping-pong on): one plane write. Pushes
+  // while lent are single-buffered, as after borrowSecondaryBuffer(). Returns nullptr when there is no secondary or it
+  // is lent already; *size receives the block size.
+  enum class LendKeeps : uint8_t { WriteBuffer, DisplayedFrame };
+  uint8_t* lendScratch(LendKeeps keeps, size_t* size);
+
+  // Ends a lend from lendScratch() or borrowSecondaryBuffer(): the block comes back as the secondary, seeded from the
+  // framebuffer. WriteBufferHolds::DisplayedFrame is the caller's word that nothing was drawn into the framebuffer since
+  // the lend began, or since the last push while lent. The facade takes it where it knows the framebuffer was the frame
+  // on the glass at that point and nothing has changed the glass since: the secondary is then the tracked frame on the
+  // glass again (displayedFrame()), and the next FAST diffs against it. Otherwise, and for Unknown, this is
+  // returnSecondaryBuffer(). Built with FREEINK_CHECK_LEND_STATEMENTS, the facade also checks the word against a digest
+  // of the framebuffer taken at that point, and refuses it where they differ: a pass over the framebuffer at the lend,
+  // at each push while lent and here, for host tests and development builds. A refused word leaves displayedFrame()
+  // null. Returns false only if nothing was lent.
+  enum class WriteBufferHolds : uint8_t { Unknown, DisplayedFrame };
+  bool endScratchLend(WriteBufferHolds holds);
 #endif  // !EINK_DISPLAY_SINGLE_BUFFER_MODE
 
   // Save the current framebuffer to a PBM file (desktop/test builds only)
@@ -609,6 +637,17 @@ class FreeInkDisplay {
   // without it, an inversion included (setInverted is the only writer of _inverted). It holds in either
   // polarity; secondaryHoldsFrameOnScreen() adds !_inverted for the callers that need the glass's bytes.
   bool _activeHoldsDisplayed = false;
+  // While the secondary is lent: the framebuffer was the frame on the glass when the lend began (lendScratch() kept
+  // it) or at the last full-frame push since, and nothing has changed the glass since. What endScratchLend() can take
+  // the caller's word on.
+  bool _lentFrameShown = false;
+  uint32_t _lentFrameDigest = 0;  // the framebuffer's at that point, built with FREEINK_CHECK_LEND_STATEMENTS
+  // No host buffer is known to hold the frame on the glass: neither the secondary nor, while lent, the framebuffer.
+  // Everything that changes the glass or the host buffers without a known result says so here.
+  void forgetDisplayedFrame() {
+    _activeHoldsDisplayed = false;
+    _lentFrameShown = false;
+  }
   // The controller's previous-frame plane holds the frame on the glass: see oldPlaneCurrent().
   bool _oldPlaneCurrent = false;
   // What a full-frame push leaves in that plane, given the mode the driver was asked for and the `prev` it was handed.
@@ -642,6 +681,11 @@ class FreeInkDisplay {
   // Consume the one-shot for a full-frame update: returns the prev pointer the
   // driver should diff against for `effectiveMode`.
   const uint8_t* consumePrevFrameFor(RefreshMode effectiveMode);
+  // A full-frame push while lent left the framebuffer as the frame on the glass (see _lentFrameShown).
+  void noteLentFrameShown();
+  // Before the host gives up its copy of the frame on the glass, the previous-frame plane takes it where needed (see
+  // lendScratch()).
+  void keepShownFrameInOldPlane();
 #endif
 
   enum class PanelSel : uint8_t { X4, X3, M5 };
