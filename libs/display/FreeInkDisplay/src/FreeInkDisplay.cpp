@@ -1034,9 +1034,11 @@ void FreeInkDisplay::syncRedRamFromFrameBuffer() {
   // secondary buffer and switch to single-buffer fast-diff, where the first
   // prev==nullptr refresh reuses whatever RED currently holds. Push the on-screen frame
   // into RED now so that first diff has the correct baseline — this is the anti-ghost
-  // seed the reader does before an indexing/build release. Only the release sites call
-  // this; the normal per-page path relies on the driver's own `prev` write, so this adds
-  // no per-refresh SPI cost.
+  // seed the reader does before an indexing/build release. Hosts call it around releases
+  // and lends, never per page: the normal per-page path relies on the driver's own `prev`
+  // write, so this adds no per-refresh SPI cost. The secondary is written whether or not
+  // it is known to hold the frame on the glass: the caller's word, until the refresh
+  // paths decide on oldPlaneCurrent().
   syncPendingAsync();  // never touch RED while a waveform is still reading it
   const uint8_t* onScreen = frameBufferActive ? frameBufferActive : frameBuffer;
   if (onScreen) {
