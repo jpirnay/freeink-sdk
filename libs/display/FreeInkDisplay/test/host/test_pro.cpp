@@ -1792,10 +1792,11 @@ static void testLentFastKeepsBaseline() {
   BoardConfig::ACTIVE.board = board;
 }
 
-// What the facade's lends do to the X4's baseline today, replayed as Witch Reader called them (its #1067 review,
-// cases L1 to L4). Each breaks the baseline as shipped; where the host has a workaround, the workaround keeps it.
-// These record today's result, not the contract: an SDK change that keeps the baseline by itself turns the "as
-// shipped" expectations clean, and updates them here.
+// What the facade's legacy lends do to the X4's baseline, replayed as Witch Reader called them (its #1067 review,
+// cases L1 to L4), with and without the host's workaround. The gray cleanup no longer writes a returned secondary
+// into RED, so L1 holds by itself; L2's draw base, L3's seed and L4's stale RED without ping-pong still break without
+// the workaround. These record today's result, not the contract: an SDK change that keeps those by itself turns their
+// expectations clean, and updates them here.
 static uint8_t* borrowScratch(FreeInkDisplay& display, uint8_t scribble) {
   size_t size = 0;
   uint8_t* lent = display.borrowSecondaryBuffer(&size);
@@ -1805,9 +1806,11 @@ static uint8_t* borrowScratch(FreeInkDisplay& display, uint8_t scribble) {
 }
 
 // L1 (#1067): a chapter build kept its last page on the glass (it went out dual-buffered after a popup). A glyph lend
-// for the page's text AA returns the buffer seeded from the write buffer, which holds the popup frame; the pass's
-// cleanup writes that into RED. The next FAST leaves the kept page's ink under the new one, ping-pong or not. The
-// host's workaround: RED seeded and the write buffer made the frame on glass before the lend.
+// for the page's text AA returns the buffer seeded from the write buffer, which holds the popup frame. The pass's
+// cleanup used to write that into RED, and the next FAST left the kept page's ink under the new one, ping-pong or not.
+// It now takes no baseline from a secondary the facade cannot vouch for: the driver drops its claim and the next push
+// is a clean one. The host's workaround (RED seeded and the write buffer made the frame on glass before the lend) no
+// longer changes the result.
 static void testKeptPageGrayLend() {
   const auto before = frame(101), shown = frame(102), popup = frame(103), kept = frame(104), next = frame(105);
   for (bool pingPong : {false, true}) {
@@ -1831,13 +1834,12 @@ static void testKeptPageGrayLend() {
       borrowScratch(x4.display, 0x5A);
       assert(x4.display.returnSecondaryBuffer());
       x4.grayPass(kept);
-      // RED came from the returned secondary, which the facade cannot vouch for: the popup frame as shipped, the kept
-      // page with the workaround.
+      // No baseline from the returned secondary, workaround or not.
       assert(!x4.oldPlaneCurrent());
       x4.clear();
       x4.pushAsync(next);
       assert(x4.oldPlaneCurrent());
-      expectBaseline(x4.replay(), next, !workaround);
+      expectBaseline(x4.replay(), next, false);
     }
   }
 }
@@ -1929,6 +1931,49 @@ static void testOldPlaneTracking() {
   x4.push(first, FreeInkDisplay::HALF_REFRESH);
   x4.display.deepSleep();
   assert(!x4.oldPlaneCurrent());
+}
+
+// A secondary back from a legacy lend holds whatever the write buffer held. The gray pass's cleanup never hands it to
+// the driver as the frame on the glass: the driver gets no baseline and resyncs on the next push, and the write buffer
+// still takes the secondary's frame, not the plane the pass left there. Nor does a later lend seed RED from it.
+static void testReturnedSecondaryNotFrame() {
+  const auto before = frame(191), shown = frame(192), next = frame(193);
+  const auto lendAndReturn = [&](X4Rig& x4) {
+    x4.push(before, FreeInkDisplay::HALF_REFRESH);
+    x4.push(shown, FreeInkDisplay::FAST_REFRESH);
+    borrowScratch(x4.display, 0x77);
+    assert(x4.display.returnSecondaryBuffer());
+    assert(x4.display.displayedFrame() == nullptr);
+    assert(std::equal(before.begin(), before.end(), x4.display.frameBufferActive));  // the write buffer's frame
+  };
+  for (bool pingPong : {false, true}) {
+    X4Rig x4(pingPong);
+    lendAndReturn(x4);
+    uint8_t* const fb = x4.display.getFrameBuffer();
+    std::memset(fb, 0x55, 48000);
+    x4.display.copyGrayscaleLsbBuffers(fb);
+    std::memset(fb, 0xAA, 48000);
+    x4.display.copyGrayscaleMsbBuffers(fb);
+    x4.display.displayGrayBuffer(false);
+    const unsigned red = writesOf(x4.display._bus, 0x26);
+    x4.display.cleanupGrayscaleWithPreviousBuffer();
+    assert(writesOf(x4.display._bus, 0x26) == red);
+    assert(!x4.oldPlaneCurrent());
+    assert(std::equal(before.begin(), before.end(), fb));
+    x4.clear();
+    x4.pushAsync(next);
+    assert(x4.oldPlaneCurrent());
+    expectBaseline(x4.replay(), next, false);
+  }
+  using Keeps = FreeInkDisplay::LendKeeps;
+  for (Keeps keeps : {Keeps::DisplayedFrame, Keeps::WriteBuffer}) {  // A lend's seed, though RED is a frame behind.
+    X4Rig x4;
+    lendAndReturn(x4);
+    const unsigned red = writesOf(x4.display._bus, 0x26);
+    assert(x4.display.lendScratch(keeps, nullptr) != nullptr);
+    assert(writesOf(x4.display._bus, 0x26) == red && !x4.oldPlaneCurrent());
+    assert(x4.display.endScratchLend(FreeInkDisplay::WriteBufferHolds::Unknown));
+  }
 }
 
 // A call that changes nothing (a return with nothing lent, a realloc of a present secondary, a refused borrow or release)
@@ -2971,6 +3016,7 @@ int main(int argc, char** argv) {
   testSearchParseLend();
   testLendAfterDualFast();
   testOldPlaneTracking();
+  testReturnedSecondaryNotFrame();
   testNoOpCallsKeepFrame();
   testScratchLendKeptPage();
   testScratchLendSearch();

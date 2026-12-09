@@ -183,12 +183,15 @@ class FreeInkDisplay {
   bool getGray16Levels(uint8_t (*paths)[3]) const;
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
   // Restore controller RAM and frameBuffer to the BW baseline after grayscale.
-  // frameBufferActive is the only valid source: the caller is always inside a
-  // grayscale plane pass, which has left frameBuffer holding a PLANE, so there is
-  // no fallback. With the secondary away (lent or released) the driver is told
-  // there is no baseline and takes a clean sync on its next push. Call once per
-  // page-turn after displayGrayBuffer() to ensure the next BW draw targets a
-  // valid BW frame.
+  // frameBufferActive is the only valid source, and the driver's baseline only
+  // while it is known to hold the frame on the glass (displayedFrame()): the
+  // caller is always inside a grayscale plane pass, which has left frameBuffer
+  // holding a PLANE, so there is no fallback. Otherwise (the secondary lent,
+  // released, or back from a lend that did not say it holds that frame) the
+  // driver is told there is no baseline and takes a clean sync on its next push.
+  // frameBuffer takes the secondary's frame wherever there is a secondary. Call
+  // once per page-turn after displayGrayBuffer() to ensure the next BW draw
+  // targets a valid BW frame.
   void cleanupGrayscaleWithPreviousBuffer();
 #endif
 

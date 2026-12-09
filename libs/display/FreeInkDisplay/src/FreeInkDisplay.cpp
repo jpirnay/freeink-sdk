@@ -1586,8 +1586,8 @@ void FreeInkDisplay::cleanupGrayscaleWithPreviousBuffer() {
   // the next push against). Handing over a frame that was never displayed makes the next refresh
   // drive the wrong pixels -- ghosting, arriving one page later than the cause.
   //
-  // frameBufferActive is that frame, and it is the ONLY candidate. frameBuffer is never a
-  // substitute, in either of the two ways the secondary can be away:
+  // frameBufferActive is the ONLY candidate, and only while it is known to be that frame (below).
+  // frameBuffer is never a substitute, in either of the two ways the secondary can be away:
   //
   //   LENT      -- borrowSecondaryBuffer() hands the block out without seeding anything, so
   //                frameBuffer is the write buffer: the previously displayed frame, or a
@@ -1600,31 +1600,37 @@ void FreeInkDisplay::cleanupGrayscaleWithPreviousBuffer() {
   //                LSB/MSB PLANE, and handing it over rebases the controller's previous-frame RAM
   //                from the page's own glyph plane.
   //
-  // With no baseline, say so instead of inventing one: every driver implements bw == nullptr as
-  // "drop the synced claim and take a clean/full sync on the next push" (Uc8253X3: _redRamSynced
-  // = false; Uc8179/Uc8279X4: _needFullClear; Uc8279: _forceFullSyncNext; the rest reload
-  // wholesale anyway). Returning early would leave a driver believing its RAM still mirrors the
-  // panel while it physically holds the two planes this pass just wrote.
+  // With no baseline, say so instead of inventing one. Each driver then takes a clean refresh or a full sync on its
+  // next push: the SSD1677 through the gray state its displayGray() left (_inGrayscaleMode; _needsGrayClear after a
+  // factory pass and on the Picco), Uc8253X3 _redRamSynced = false, Uc8179/Uc8279X4 _needFullClear, Uc8279
+  // _forceFullSyncNext; the rest diff against a panel buffer of their own or reload wholesale. Returning early would
+  // leave a driver believing its RAM still mirrors the panel while it physically holds the two planes this pass wrote.
   //
-  // Host test: test_pro.cpp testGrayCleanupBaseline -- released and lent stream nothing into
-  // controller RAM and leave the driver needing a clean sync; it fails on the fallback above.
+  // Host tests: test_pro.cpp testGrayCleanupBaseline (released and lent: nothing streamed into controller RAM, the
+  // driver left needing a clean sync; it fails if frameBuffer stands in), testReturnedSecondaryNotFrame and
+  // test_picco.cpp expectNightGrayCleanupBaseline (a secondary back from a lend, in either polarity).
   syncPendingAsync();  // RAM writes must not race a deferred refresh, as in cleanupGrayscaleBuffers()
-  const uint8_t* baseline = frameBufferActive;
-  // The plane is restored from the secondary, which is the frame on the glass only if it is known to be (a lend's
-  // return seeds it from the write buffer, which may not be).
+  // Nor is the secondary a baseline unless it is known to be the frame on the glass. A lend's return seeds it from
+  // the write buffer, which after a refresh holds the frame before: restored into RED, that frame was what the next
+  // FAST diffed against, and the Indexing popup came up under the next page (Witch Reader #1067). Such a pass gets
+  // none.
+  const uint8_t* baseline = displayedFrame();
   if (!_inverted) {
     DisplayPmLock pmLock;
     _driver->cleanupGrayscaleBuffers(_bus, baseline);
-    _oldPlaneCurrent = baseline != nullptr && _activeHoldsDisplayed;
+    _oldPlaneCurrent = baseline != nullptr;
   } else if (grayAllowed()) {
     DisplayPmLock pmLock;
     invertBytes(const_cast<uint8_t*>(baseline), bufferSize);
     _driver->cleanupGrayscaleBuffers(_bus, baseline);
     invertBytes(const_cast<uint8_t*>(baseline), bufferSize);
-    _oldPlaneCurrent = baseline != nullptr && _activeHoldsDisplayed;
+    _oldPlaneCurrent = baseline != nullptr;
   }
-  if (!baseline) return;
-  if (frameBuffer && frameBuffer != baseline) memcpy(frameBuffer, baseline, bufferSize);
+  // The write buffer holds a plane. The secondary, known or not, holds a B/W frame the host drew, the nearest it has
+  // to the glass, and hosts draw over the write buffer as it is (a sleep screen over the page): it takes that frame
+  // whether or not the driver could.
+  if (frameBuffer && frameBufferActive && frameBuffer != frameBufferActive)
+    memcpy(frameBuffer, frameBufferActive, bufferSize);
 }
 #endif
 
