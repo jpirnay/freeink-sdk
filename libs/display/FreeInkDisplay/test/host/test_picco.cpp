@@ -397,6 +397,51 @@ static void expectNightGray(Ssd1677Driver& d) {
   d.setReaderRefresh(false);
 }
 
+// Dark Mode's gray cleanup through the facade: the secondary is the baseline, in the panel's polarity, only while it
+// holds the frame on the glass. Back from a legacy lend it holds the write buffer's frame: the driver gets none and
+// takes a clean refresh next. The write buffer takes the secondary's frame either way, as drawn.
+static void expectNightGrayCleanupBaseline(Ssd1677Driver& d) {
+  if (!d.grayscaleWhileInverted()) return;
+  for (bool returned : {false, true}) {
+    FreeInkDisplay display(1, 2, 3, 4, 5, 6);
+    display._driver = &d;
+    display.begin();
+    d.setReaderRefresh(true);
+    display.setInverted(true);
+    std::memset(display.getFrameBuffer(), 0xFF, 48000);
+    display.displayBuffer(FreeInkDisplay::HALF_REFRESH, false);
+    std::memset(display.getFrameBuffer(), 0xF0, 48000);
+    display.displayBuffer(FreeInkDisplay::FAST_REFRESH, false);  // the secondary holds it as drawn
+    if (returned) {
+      size_t size = 0;
+      std::memset(display.borrowSecondaryBuffer(&size), 0x5A, size);
+      assert(display.returnSecondaryBuffer());  // seeded from the write buffer: the frame before
+    }
+    const Bytes lsb(48000, 0x00), msb(48000, 0x03);
+    display.writeGrayscalePlaneStrip(FreeInkDisplay::GRAY_PLANE_LSB, lsb.data(), 0, 480);
+    display.writeGrayscalePlaneStrip(FreeInkDisplay::GRAY_PLANE_MSB, msb.data(), 0, 480);
+    display.displayGrayBuffer(false);
+    uint8_t* const fb = display.getFrameBuffer();
+    std::memset(fb, 0x33, 48000);  // a plane left in the write buffer
+    display._bus.clear();
+    display.cleanupGrayscaleWithPreviousBuffer();
+    const Bytes* red = nullptr;
+    for (const auto& w : display._bus.writes)
+      if (w.command == 0x26) red = &w.bytes;
+    if (returned) {
+      assert(!red && d._needsGrayClear && !display.oldPlaneCurrent());
+      assert(fb[0] == 0xFF && display.frameBufferActive[0] == 0xFF);
+    } else {
+      assert(red && !red->empty() && (*red)[0] == 0x0F && d._piccoOld[0] == 0x0F);
+      assert(display.oldPlaneCurrent() && fb[0] == 0xF0 && display.frameBufferActive[0] == 0xF0);
+    }
+    display.setInverted(false);
+    std::memset(display.getFrameBuffer(), 0xFF, 48000);
+    display.displayBuffer(FreeInkDisplay::FULL_REFRESH, false);
+    d.setReaderRefresh(false);
+  }
+}
+
 // BOOX 2959 overlays reader AA on inverted SE0400 pages (MSB high, LSB low);
 // the next page starts masked pixels opposite their target.
 static void expectNightGray2677(Ssd2677Driver& s) {
@@ -1830,6 +1875,7 @@ int main(int argc, char** argv) {
   }
   if (variant == PiccoDepg0397) { expectCustomDepg(d); expectStickyAaPower(d); }
   expectNightGray(d);
+  expectNightGrayCleanupBaseline(d);
   expectIdlePower(d);
   std::printf("Picco %s: probe, config and refresh sequences passed\n", which);
   return 0;

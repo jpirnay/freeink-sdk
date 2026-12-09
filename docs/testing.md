@@ -190,13 +190,15 @@ The Pro suite also replays the X4's SSD1677 writes into a model of its two RAM
 planes and the glass (`replaySsd1677` in `test_pro.cpp`), with RAM ping-pong off
 and on. It counts every FAST that starts while RED is not the frame on the
 glass, and checks the facade's `oldPlaneCurrent()` against the model at each
-step: where the facade says RED holds the frame, the model's RED must be the
-frame last sent. Some cases record sequences that break this baseline today
-(buffer lends, gray passes, single-buffer async refreshes); a facade change that
-fixes one of them has to update that case's expectation. The same sequences run
-through `lendScratch()`/`endScratchLend()` keep the baseline with ping-pong off
-and on. The suite builds with `FREEINK_CHECK_LEND_STATEMENTS=1`, so
-`endScratchLend()` checks the caller's word against a digest of the framebuffer.
+step a test asks for it (`X4Rig::oldPlaneCurrent()`): where the facade says RED
+holds the frame, the model's RED must be the frame last sent. Some cases record
+sequences that break this baseline today (legacy buffer lends, the RED seed
+after one, a FAST right after a return with ping-pong off); a facade change
+that fixes one of them has to update that case's expectation. The same
+sequences run through `lendScratch()`/`endScratchLend()` keep the baseline with
+ping-pong off and on. The suite builds with
+`FREEINK_CHECK_LEND_STATEMENTS=1`, so `endScratchLend()` checks that word
+against a digest of the framebuffer; no runner builds it with the check off.
 The model leaves out gray tones, so it cannot judge a composed one-pass frame.
 
 For the board-profile and display-probe regression test, follow the

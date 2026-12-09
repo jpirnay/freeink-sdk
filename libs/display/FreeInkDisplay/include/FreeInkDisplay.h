@@ -183,12 +183,15 @@ class FreeInkDisplay {
   bool getGray16Levels(uint8_t (*paths)[3]) const;
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
   // Restore controller RAM and frameBuffer to the BW baseline after grayscale.
-  // frameBufferActive is the only valid source: the caller is always inside a
-  // grayscale plane pass, which has left frameBuffer holding a PLANE, so there is
-  // no fallback. With the secondary away (lent or released) the driver is told
-  // there is no baseline and takes a clean sync on its next push. Call once per
-  // page-turn after displayGrayBuffer() to ensure the next BW draw targets a
-  // valid BW frame.
+  // frameBufferActive is the only valid source, and the driver's baseline only
+  // while it is known to hold the frame on the glass (displayedFrame()): the
+  // caller is always inside a grayscale plane pass, which has left frameBuffer
+  // holding a PLANE, so there is no fallback. Otherwise (the secondary lent,
+  // released, or back from a lend that did not say it holds that frame) the
+  // driver is told there is no baseline and takes a clean sync on its next push.
+  // frameBuffer takes the secondary's frame wherever there is a secondary. Call
+  // once per page-turn after displayGrayBuffer() to ensure the next BW draw
+  // targets a valid BW frame.
   void cleanupGrayscaleWithPreviousBuffer();
 #endif
 
@@ -311,8 +314,9 @@ class FreeInkDisplay {
   // FAST with no host frame diffs against the glass. Tracked, never assumed: set by a HALF or FULL, by a FAST with
   // no host frame (the driver then syncs the plane), by a FAST given `prev` only where the controller copies the new
   // frame itself (PanelDriver::oldPlaneFollowsRefresh()), by a seed or a gray cleanup from the displayed frame;
-  // cleared by everything else that writes controller RAM. Meaningful where fastRefreshNeedsHostFrame(); nothing in
-  // the facade decides on it yet. A refresh in flight counts as finished.
+  // cleared by everything else that writes controller RAM. Meaningful where fastRefreshNeedsHostFrame(). Only
+  // lendScratch() decides on it so far (it seeds the plane where this is false); the refresh paths do not yet. A
+  // refresh in flight counts as finished.
   bool oldPlaneCurrent() const { return _oldPlaneCurrent; }
   // CrossPoint's name for the same: always false on the X3, whose baseline lives in DTM1.
   bool isRedRamSynced() const { return _panelSel != PanelSel::X3 && _oldPlaneCurrent; }
@@ -327,7 +331,8 @@ class FreeInkDisplay {
   // after a lend has come back the buffer holds whatever the write buffer held. Always false
   // without a secondary buffer, and while the output is inverted.
   bool secondaryHoldsFrameOnScreen() const;
-  // The frame the panel shows, as the host drew it, or nullptr when no buffer holds it. Unlike
+  // The frame the panel shows, as the host drew it: the secondary while it is known to hold it, else nullptr
+  // (while lent too, even where the framebuffer holds it: endScratchLend() takes the caller's word on that). Unlike
   // secondaryHoldsFrameOnScreen() it stays valid while the output is inverted: the host buffers keep
   // the logical frame and only the bytes sent to the controller are inverted, so a host can compare
   // its next frame with this one in either polarity. Read-only; always nullptr in single-buffer mode.
@@ -512,11 +517,13 @@ class FreeInkDisplay {
   bool releaseSecondaryBuffer();
 
   // Reallocate the secondary buffer after releaseSecondaryBuffer(). Seeds it
-  // from the live framebuffer — the on-screen frame in released mode — so the
-  // previously-displayed-frame contract holds and the next FAST refresh diffs
-  // against a correct RED baseline (seeding white ghosts the first post-realloc
-  // page; see the .cpp). Call BEFORE drawing the next frame into the
-  // framebuffer. Returns true on success; false if malloc fails.
+  // from the live framebuffer — the on-screen frame in released mode, if the
+  // host has not drawn since — but cannot vouch for that: the secondary is not
+  // the displayed frame (displayedFrame() is nullptr) until the next push, and
+  // the next FAST diffs against the controller's plane instead (the one-shot
+  // below). Call BEFORE drawing the next frame into the framebuffer. Returns
+  // true on success, and when the secondary is already there (changing
+  // nothing); false if malloc fails or the secondary is lent.
   bool reallocSecondaryBuffer();
 
   // Returns true if the secondary buffer is currently allocated.
@@ -665,9 +672,13 @@ class FreeInkDisplay {
   // this points at is still owned by frameBuffer0/1; frameBufferActive is null
   // while lent so all released-mode display semantics apply unchanged.
   uint8_t* _secondaryLent = nullptr;
-  // One-shot, armed by reallocSecondaryBuffer(): the controller's RED RAM still
-  // holds the on-screen frame (host allocation never touches controller RAM),
-  // while the fresh secondary may not — the host may have scribbled or cleared
+  // One-shot, armed by reallocSecondaryBuffer() and a lend's return (unless
+  // endScratchLend() took the caller's word): host allocation never touches
+  // controller RAM, so RED holds what the last refresh or seed left there. That
+  // is the on-screen frame except after a FAST given `prev` on a controller
+  // that does not copy the new frame in (oldPlaneCurrent() says so; the
+  // facade does not decide on it yet). The fresh secondary may not hold it
+  // either — the host may have scribbled or cleared
   // the framebuffer between release and realloc (blocking section builds do:
   // image warm + clearScreen before the realloc), so the seed copied there is
   // unproven. The next full-frame FAST must diff against the retained RED
