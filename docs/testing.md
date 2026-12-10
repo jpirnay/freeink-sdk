@@ -201,6 +201,15 @@ where it seeds the plane, for each answer to `PanelDriver::fastBaseline()`. The 
 against a digest of the framebuffer; no runner builds it with the check off.
 The model leaves out gray tones, so it cannot judge a composed one-pass frame.
 
+Each buffer model is built a second time with `FREEINK_PLANE_DIAGNOSTICS=1`, the
+development diagnostics behind `readControllerPlane()`, `setRamPingPong()` and
+`setTrustRamPingPong()`. These cases run the trust experiment through the model:
+with trust on, a FAST writes only the new frame, and the baseline holds where the
+panel copies BW into RED after each mode-2 update and breaks where it does not.
+Which of the two the X4 does, only a device can show. The X4's bit-banged reads
+(`Ssd1677Driver::readStream()`) compile only for that board, so no host suite
+builds them.
+
 For the board-profile and display-probe regression test, follow the
 [XteinkDetect host instructions](../libs/hardware/XteinkDetect/test/host/README.md).
 

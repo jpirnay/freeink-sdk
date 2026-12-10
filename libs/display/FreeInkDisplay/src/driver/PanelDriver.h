@@ -29,6 +29,28 @@ struct PanelGeometry {
   uint32_t bufferSize;
 };
 
+// Development diagnostics of a controller's RAM planes, for one question (Witch Reader #1067): does the X4's RAM
+// ping-pong keep the previous-frame plane current by itself, so the host could stop writing it? A driver provides
+// one only when built with FREEINK_PLANE_DIAGNOSTICS (PanelDriver::planeDiagnostics()); release builds never do.
+class PlaneDiagnostics {
+ public:
+  using Sink = void (*)(void* ctx, const uint8_t* bytes, uint16_t len);
+  // Streams a RAM plane back, in chunks, in the order the driver writes it: B/W, or the previous-frame plane. False
+  // where the controller cannot be read; the sink may then have seen part of the plane.
+  virtual bool readPlane(EpdBus& bus, bool previousFrame, Sink sink, void* ctx) = 0;
+  // Writes the controller's RAM ping-pong setting and reads it back; PanelDriver::oldPlaneFollowsRefresh() then
+  // reports what was read. False where the setting cannot be read back.
+  virtual bool setRamPingPong(EpdBus& bus, bool on) = 0;
+  // The experiment: while ping-pong reads on, the driver leaves the previous-frame plane to the controller -- no
+  // write from `prev` before a FAST, no resync after one -- and the facade stops asking for a host frame.
+  virtual void setTrustRamPingPong(bool on) = 0;
+  // Asked for, and ping-pong reads on.
+  virtual bool trustsRamPingPong() const = 0;
+
+ protected:
+  ~PlaneDiagnostics() = default;
+};
+
 class PanelDriver {
  public:
   virtual ~PanelDriver() = default;
@@ -137,6 +159,10 @@ class PanelDriver {
   //    against that plane as it stands (and the driver then syncs it to the new frame).
   enum class FastBaseline : uint8_t { Unstated, HostFrame, OldPlane };
   virtual FastBaseline fastBaseline() const { return FastBaseline::Unstated; }
+
+  // This controller's plane diagnostics (see PlaneDiagnostics), or nullptr: always nullptr without
+  // FREEINK_PLANE_DIAGNOSTICS.
+  virtual PlaneDiagnostics* planeDiagnostics() { return nullptr; }
 
   // Replace this rectangle and keep all existing grayscale outside it.
   // A software or controller window is insufficient if the waveform can
