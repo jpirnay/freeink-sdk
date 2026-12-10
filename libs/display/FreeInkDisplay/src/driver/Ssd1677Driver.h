@@ -141,6 +141,11 @@ class Ssd1677Driver : public PanelDriver {
 
   void seedPreviousFrame(EpdBus& bus, const uint8_t* buf) override;
   bool oldPlaneFollowsRefresh() const override { return _ramPingPong; }
+  // RED is the previous-frame plane. Not Picco's waveforms: they diff against their own copy (_piccoOld) and leave
+  // RED unsynced after a FAST without `prev`.
+  FastBaseline fastBaseline() const override {
+    return _cfg.piccoWaveforms ? FastBaseline::Unstated : FastBaseline::OldPlane;
+  }
 
   GrayscaleCapabilities grayscaleCapabilities(GrayscaleMode mode = GrayscaleMode::Overlay) const override {
     if (mode == GrayscaleMode::Overlay && _readerRefresh && _textAa.ready())

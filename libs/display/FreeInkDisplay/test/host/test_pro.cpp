@@ -643,6 +643,23 @@ static void testCapabilities() {
   assert(display._bus.writes.empty() && !display.isRefreshPending());
 }
 
+// What a driver's FAST diffs against (PanelDriver::fastBaseline()), which decides the facade's baseline for it.
+static void testFastBaselineModel() {
+  using Model = PanelDriver::FastBaseline;
+  Ssd1677Driver plain;
+  assert(plain.fastBaseline() == Model::OldPlane);
+  // Picco's waveforms keep their own copy of the old frame and leave RED unsynced after a FAST without one.
+  Ssd1677Config piccoConfig = ssd1677DefaultConfig();
+  piccoConfig.piccoWaveforms = true;
+  Ssd1677Driver picco(piccoConfig);
+  assert(picco.fastBaseline() == Model::Unstated);
+  Uc8179Driver uc8179;
+  Uc8279X4Driver uc8279;
+  BwOnlyDriver bw;
+  assert(uc8179.fastBaseline() == Model::Unstated && uc8279.fastBaseline() == Model::Unstated);
+  assert(bw.fastBaseline() == Model::Unstated);
+}
+
 static void testAbsolutePipeline() {
   Ssd1677Driver driver;
   FreeInkDisplay display(1, 2, 3, 4, 5, 6);
@@ -2995,6 +3012,7 @@ int main(int argc, char** argv) {
   }
   testAbsolutePipeline();
   testCapabilities();
+  testFastBaselineModel();
   testStream<Uc8179Driver>(true, 0);
   testStream<Uc8279X4Driver>(false, 120);
   testSsd();
