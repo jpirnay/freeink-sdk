@@ -191,12 +191,12 @@ planes and the glass (`replaySsd1677` in `test_pro.cpp`), with RAM ping-pong off
 and on. It counts every FAST that starts while RED is not the frame on the
 glass, and checks the facade's `oldPlaneCurrent()` against the model at each
 step a test asks for it (`X4Rig::oldPlaneCurrent()`): where the facade says RED
-holds the frame, the model's RED must be the frame last sent. Some cases record
-sequences that break this baseline today (legacy buffer lends, the RED seed
-after one, a FAST right after a return with ping-pong off); a facade change
-that fixes one of them has to update that case's expectation. The same
-sequences run through `lendScratch()`/`endScratchLend()` keep the baseline with
-ping-pong off and on. The suite builds with
+holds the frame, the model's RED must be the frame last sent. Every case keeps
+the baseline with ping-pong off and on, the legacy buffer lends included, and
+states whether its last refresh read RED (a FAST) or ran as a HALF: a facade
+change that trades one for the other has to update that case's expectation.
+A recording driver (`ModelDriver`) checks what the facade hands a driver, and
+where it seeds the plane, for each answer to `PanelDriver::fastBaseline()`. The suite builds with
 `FREEINK_CHECK_LEND_STATEMENTS=1`, so `endScratchLend()` checks that word
 against a digest of the framebuffer; no runner builds it with the check off.
 The model leaves out gray tones, so it cannot judge a composed one-pass frame.

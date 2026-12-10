@@ -1811,9 +1811,11 @@ static void testLentFastKeepsBaseline() {
 
 // What the facade's legacy lends do to the X4's baseline, replayed as Witch Reader called them (its #1067 review,
 // cases L1 to L4), with and without the host's workaround. The gray cleanup no longer writes a returned secondary
-// into RED, so L1 holds by itself; the baseline resolver takes no FAST off a RED it does not know to be the glass, so
-// L3 and L4 hold by themselves too, at the cost of a HALF where nothing else keeps RED current. L2's draw base still
-// differs from the glass without the workaround: that case records today's result, not the contract.
+// into RED, so L1 holds by itself. The baseline resolver takes no FAST off a RED it does not know to be the glass, a
+// borrow or a release first seeds RED from a secondary that holds the glass, and the host's seed no longer writes one
+// that does not: L3 and L4 hold by themselves, as FASTs. A HALF remains where nothing could make RED current (a lend
+// during a refresh, ping-pong off). L2's draw base still differs from the glass without the workaround: that case
+// records today's result, not the contract.
 static uint8_t* borrowScratch(FreeInkDisplay& display, uint8_t scribble) {
   size_t size = 0;
   uint8_t* lent = display.borrowSecondaryBuffer(&size);
@@ -1864,7 +1866,8 @@ static void testKeptPageGrayLend() {
 // L2 and L3 (Book Search): the list is on the glass and a chapter parse borrows the secondary with nothing synced. The
 // return seeds it from the write buffer, a frame older than the glass, so a draw over what is shown starts from that
 // frame (L2). The list's redraw then lends for a glyph miss, seeding RED from that buffer first; the FAST diffs the
-// new list against the old frame (L3). The host's workaround is L1's, before the parse's lend.
+// new list against the old frame (L3). The host's workaround is L1's, before the parse's lend. Now the parse's borrow
+// seeds RED from the list, the glyph lend's seed leaves that plane alone, and the redraw is a FAST against the list.
 static void testSearchParseLend() {
   const auto before = frame(111), list = frame(112), redrawn = frame(113);
   for (bool pingPong : {false, true}) {
