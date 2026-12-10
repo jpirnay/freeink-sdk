@@ -23,7 +23,19 @@ def build(board, device_macro, test_cpp, directory, extra=()):
     shutil.copy2(LIB / "include/GrayscaleCapabilities.h", root / "include/GrayscaleCapabilities.h")
     for name in ("Ssd1677Luts.h", "Ssd2677Luts.h", "Ssd2677Gray16Luts.h", "X4ProTextAaLuts.h"):
         shutil.copy2(LIB / f"src/lut/{name}", root / f"src/lut/{name}")
-    shutil.copy2(HERE / "pro_stubs/EpdBus.h", root / "src/bus/EpdBus.h")
+    bus_h = (HERE / "pro_stubs/EpdBus.h").read_text()
+    for old, new in (
+        ("#pragma once\n", '#pragma once\n#include "Arduino.h"\n'),
+        ("EpdPins pins() const { return {}; }",
+         "EpdPins pins() const { const auto& d = BoardConfig::ACTIVE.display; "
+         "return {d.sclk, d.mosi, d.cs, d.dc, d.rst, d.busy, d.powerEnable}; }"),
+        ("    writes.back().bytes.insert(writes.back().bytes.end(),p,p+n);\n  }\n  Transaction beginTxn()",
+         "    writes.back().bytes.insert(writes.back().bytes.end(),p,p+n);\n"
+         "    fakeControllerData(writes.back().command, p, n);\n  }\n  Transaction beginTxn()"),
+    ):
+        assert bus_h.count(old) == 1, old
+        bus_h = bus_h.replace(old, new)
+    (root / "src/bus/EpdBus.h").write_text(bus_h)
     for name in ("esp_heap_caps.h", "sdkconfig.h"):
         shutil.copy2(HERE / "pro_stubs" / name, root / name)
     # SPI stub with the shared-bus pin re-attach the Sticky panel probe uses.
@@ -37,8 +49,15 @@ struct FakeSpi {
   bool begin(int8_t sck, int8_t miso, int8_t mosi, int8_t ss) { fakeSpiRestarts += sck == 12 && miso == 40 && mosi == 11 && ss == -1; return true; }
 };
 inline FakeSpi SPI;
+inline int fakeSpiDetaches, fakeSpiAttaches;
+inline void spiDetachSCK(spi_t*) { ++fakeSpiDetaches; }
+inline void spiDetachMOSI(spi_t*) { ++fakeSpiDetaches; }
+inline bool spiAttachSCK(spi_t*, int8_t) { ++fakeSpiAttaches; return true; }
+inline bool spiAttachMOSI(spi_t*, int8_t) { ++fakeSpiAttaches; return true; }
 """)
     board_h = (HERE / "pro_stubs/BoardConfig.h").read_text().replace("MetalioEInk4 };", "MetalioEInk4, Picco };")
+    if board == "Picco":  # as the Picco's profile has it
+        board_h = board_h.replace("bool sdaReadable=false;", "bool sdaReadable=true;")
     (root / "BoardConfig.h").write_text(board_h.replace("Board board=Board::XteinkX4Pro;", "struct { int8_t miso=40; } sd;\n  " + f"Board board=Board::{board};").replace(
         "inline bool isX4Classic() { return ACTIVE.board == Board::XteinkX4Classic; }",
         "inline bool isX4Classic() { return ACTIVE.board == Board::XteinkX4Classic; }\ninline bool isPicco() { return ACTIVE.board == Board::Picco; }"))
@@ -54,6 +73,20 @@ inline uint8_t fakePanelRev[3];
 inline int fakePanelCommand = -1;
 inline int fakeLevels[64], fakeModes[64], fakeBit, fakeShift;
 inline void delayMicroseconds(unsigned) {}
+// What 0x2D answers: A, the VCOM register, then 0x37's B..J. A 0x37 write over the bus sets them.
+inline uint8_t fakeOptions[11];
+inline unsigned fakeOptionWrites;
+// The BW and RED RAM 0x27 reads after its dummy byte, the plane 0x41 last picked.
+inline const uint8_t* fakeRam[2];
+inline uint8_t fakeRamSelect;
+inline void fakeControllerData(uint8_t command, const uint8_t* p, uint16_t n) {
+  if (command == 0x41 && n > 0) fakeRamSelect = p[0] & 1;
+  if (command == 0x37 && n == 10) {
+    fakeOptions[0] = p[0];
+    memcpy(fakeOptions + 2, p + 1, 9);
+    ++fakeOptionWrites;
+  }
+}
 typedef int gpio_num_t;
 inline bool fakeHoldReleased[64];
 inline void gpio_hold_dis(gpio_num_t p) { fakeHoldReleased[p] = true; }
@@ -75,6 +108,12 @@ inline int digitalRead(int p) {
   const auto& d = BoardConfig::ACTIVE.display;
   if (p != d.mosi || fakeModes[p] == OUTPUT) return 0;
   if (fakePanelCommand == 0x70) return (fakePanelRev[(fakeBit / 8) % 3] >> (7 - fakeBit % 8)) & 1;
+  if (fakePanelCommand == 0x2D) return (fakeOptions[(fakeBit / 8) % 11] >> (7 - fakeBit % 8)) & 1;
+  if (fakePanelCommand == 0x27) {
+    const int byte = fakeBit / 8;
+    const uint8_t value = byte == 0 ? 0xA5 : fakeRam[fakeRamSelect] ? fakeRam[fakeRamSelect][byte - 1] : 0xFF;
+    return (value >> (7 - fakeBit % 8)) & 1;
+  }
   if (fakePanelCommand != 0x2E) return 0;
   return (fakePanelId[(fakeBit / 8) % 10] >> (7 - fakeBit % 8)) & 1;
 }
@@ -103,6 +142,12 @@ with tempfile.TemporaryDirectory(prefix="freeink-picco-psram-test-") as director
     for panel in ("depg", "yrd"):
         subprocess.run([str(exe), panel, "textaa"], check=True)
     subprocess.run([str(exe), "se0400", "textaa"], check=True)
+with tempfile.TemporaryDirectory(prefix="freeink-picco-planes-test-") as directory:
+    # Development diagnostics (FREEINK_PLANE_DIAGNOSTICS): the plane reads, built only here.
+    exe = build("Picco", "FREEINK_DEVICE_PICCO", "test_picco.cpp", directory, ("-DFREEINK_PLANE_DIAGNOSTICS=1",))
+    for panel in ("yrd", "depg", "opm", "unknown", "se0400"):
+        subprocess.run([str(exe), panel], check=True)
+        subprocess.run([str(exe), panel, "planes"], check=True)
 with tempfile.TemporaryDirectory(prefix="freeink-sticky-test-") as directory:
     exe = build("Sticky", "FREEINK_DEVICE_STICKY", "test_sticky_ssd2677.cpp", directory)
     subprocess.run([str(exe)], check=True)

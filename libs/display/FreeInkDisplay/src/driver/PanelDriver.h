@@ -29,7 +29,7 @@ struct PanelGeometry {
   uint32_t bufferSize;
 };
 
-// Development diagnostics of a controller's RAM planes, for one question (Witch Reader #1067): does the X4's RAM
+// Development diagnostics of a controller's RAM planes, for one question (Witch Reader #1067): does the SSD1677's RAM
 // ping-pong keep the previous-frame plane current by itself, so the host could stop writing it? A driver provides
 // one only when built with FREEINK_PLANE_DIAGNOSTICS (PanelDriver::planeDiagnostics()); release builds never do.
 class PlaneDiagnostics {

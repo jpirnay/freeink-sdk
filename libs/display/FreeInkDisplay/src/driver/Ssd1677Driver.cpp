@@ -11,8 +11,15 @@
 #if __has_include(<driver/gpio.h>)
 #include <driver/gpio.h>  // gpio_hold_dis (Picco/Sticky panel probe)
 #endif
-#if FREEINK_DEVICE_STICKY || FREEINK_DEVICE_X4
-#include <SPI.h>  // hand the shared bus pins back after the Sticky panel probe or the X4's option read
+// Builds that read the SSD1677 back over its 4-wire read (readStream()): the X4's, for the ping-pong bit at begin(),
+// and a Picco's built with FREEINK_PLANE_DIAGNOSTICS, for #1067's plane check. A release Picco reads nothing back.
+#if FREEINK_DEVICE_X4 || (FREEINK_DEVICE_PICCO && FREEINK_PLANE_DIAGNOSTICS)
+#define SSD1677_READS_BACK 1
+#else
+#define SSD1677_READS_BACK 0
+#endif
+#if FREEINK_DEVICE_STICKY || SSD1677_READS_BACK
+#include <SPI.h>  // hand the bus pins back after the Sticky panel probe or a read
 #endif
 
 #if FREEINK_DEVICE_PICCO
@@ -63,7 +70,7 @@ constexpr uint8_t OPTION_F_RAM_PING_PONG = 0x40;    // F[6]: RAM ping-pong for d
 constexpr uint8_t CMD_READ_RAM = 0x27;         // the first byte read is a dummy
 constexpr uint8_t CMD_READ_RAM_OPTION = 0x41;  // A[0]: 0 reads the BW RAM (0x24), 1 the RED RAM (0x26)
 #endif
-#if FREEINK_DEVICE_X4
+#if SSD1677_READS_BACK
 // 0x37's record from a 0x2D read: A, then B..J (the read's second byte is the VCOM register, 0x2C, which 0x37 does
 // not carry), with ping-pong as asked and every other bit as read.
 void displayOptionRecord(const uint8_t* options, bool pingPong, uint8_t* record) {
@@ -1519,19 +1526,23 @@ void Ssd1677Driver::loadLut(EpdBus& bus, const unsigned char* data, const int si
 // deferred FASTs while the frame buffer was lent left the page before on the glass under the new one, which is
 // #1067's photo, and set again the run was clean. 0x37 also carries the display-mode bits of each waveform set
 // (B..F), so the other bytes are written back as read, and only when the bit is off: a panel whose OTP sets it is
-// never written.
+// never written. Only a driver whose FAST diffs against RED as the controller keeps it (FastBaseline::OldPlane) turns
+// the bit on. The Picco's panels load RED from the driver's own copy of the frame (_piccoOld) before each FAST: a
+// Picco built with the plane diagnostics reads the bit and leaves it as its OTP has it, so a plane check starts from
+// the panel's own setting.
 void Ssd1677Driver::enableRamPingPong(EpdBus& bus) {
-#if FREEINK_DEVICE_X4
+#if SSD1677_READS_BACK
   _ramPingPong = false;  // until this begin()'s read says otherwise
-  if (BoardConfig::ACTIVE.board != BoardConfig::Board::XteinkX4 || _cfg.piccoWaveforms) return;
+  if (!BoardConfig::ACTIVE.display.sdaReadable) return;
   uint8_t first[DISPLAY_OPTION_LEN] = {};
   if (!readDisplayOptions(bus, first)) {
     EPD_LOG("[%u] [EPD] SSD1677 display options unreadable, RAM ping-pong left as is\n",
             static_cast<unsigned>(millis()));
     return;
   }
+  const bool sets = fastBaseline() == FastBaseline::OldPlane;
   bool set = false;
-  if ((first[OPTION_F] & OPTION_F_RAM_PING_PONG) == 0) {
+  if ((first[OPTION_F] & OPTION_F_RAM_PING_PONG) == 0 && sets) {
     uint8_t record[DISPLAY_OPTION_LEN - 1];
     displayOptionRecord(first, true, record);
     bus.cmd(CMD_WRITE_DISPLAY_OPTION);
@@ -1542,6 +1553,7 @@ void Ssd1677Driver::enableRamPingPong(EpdBus& bus) {
   }
   _ramPingPong = (first[OPTION_F] & OPTION_F_RAM_PING_PONG) != 0 || set;
   const char* state = (first[OPTION_F] & OPTION_F_RAM_PING_PONG) ? "on in OTP"
+                      : !sets                                     ? "off in OTP"
                       : set                                       ? "off in OTP, set"
                                                                   : "off in OTP, setting it failed";
   EPD_LOG("[%u] [EPD] SSD1677 display options %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X: "
@@ -1578,12 +1590,12 @@ bool Ssd1677Driver::readRegister(EpdBus& bus, uint8_t cmd, uint8_t* out, uint8_t
 
 // The sheet's 4-wire read (P 12/47): the command with D/C# low, then the controller shifts each byte out MSB first
 // on SDA, D/C# high. Register reads have no dummy byte (only RAM reads, 0x27, do). Registers are read with SCL at
-// ~100 kHz; the sheet allows 2.5 MHz. SCLK and MOSI belong to the SPI bus, which the X4 shares with the SD card, so
+// ~100 kHz; the sheet allows 2.5 MHz. SCLK and MOSI belong to the SPI bus (the X4 shares it with the SD card), so
 // they are taken from it as GPIOs and handed back; the caller holds the bus lock. The same bit-bang as
 // epdReadId3Wire().
 bool Ssd1677Driver::readStream(EpdBus& bus, uint8_t cmd, uint8_t dummy, uint32_t len, uint8_t halfPeriodUs,
                                ReadSink sink, void* ctx) {
-#if FREEINK_DEVICE_X4
+#if SSD1677_READS_BACK
   const EpdPins& p = bus.pins();
   spi_t* spi = SPI.bus();
   if (!sink || len == 0 || p.sclk < 0 || p.mosi < 0 || p.cs < 0 || p.dc < 0 || spi == nullptr) return false;
@@ -1644,9 +1656,9 @@ bool Ssd1677Driver::readStream(EpdBus& bus, uint8_t cmd, uint8_t dummy, uint32_t
 // 0x41 picks the plane and 0x27 reads it from the address counters, which setRamArea() sets as for a write, so the
 // bytes come back in the order the driver writes them. SCL at 500 kHz: a plane takes about a second.
 bool Ssd1677Driver::Diagnostics::readPlane(EpdBus& bus, bool previousFrame, Sink sink, void* ctx) {
-#if FREEINK_DEVICE_X4
+#if SSD1677_READS_BACK
   Ssd1677Driver& d = _driver;
-  if (BoardConfig::ACTIVE.board != BoardConfig::Board::XteinkX4 || d._cfg.piccoWaveforms || !sink) return false;
+  if (!BoardConfig::ACTIVE.display.sdaReadable || !sink) return false;
   bus.waitBusy(" plane read");
   d.setRamArea(bus, 0, 0, d._w, d._h);
   bus.cmd(CMD_READ_RAM_OPTION);
@@ -1668,9 +1680,9 @@ bool Ssd1677Driver::Diagnostics::readPlane(EpdBus& bus, bool previousFrame, Sink
 // driver takes ping-pong as off, which costs a RED write and nothing else. A reset (begin(), a wake) runs
 // enableRamPingPong() again.
 bool Ssd1677Driver::Diagnostics::setRamPingPong(EpdBus& bus, bool on) {
-#if FREEINK_DEVICE_X4
+#if SSD1677_READS_BACK
   Ssd1677Driver& d = _driver;
-  if (BoardConfig::ACTIVE.board != BoardConfig::Board::XteinkX4 || d._cfg.piccoWaveforms) return false;
+  if (!BoardConfig::ACTIVE.display.sdaReadable) return false;
   uint8_t options[DISPLAY_OPTION_LEN] = {};
   if (!d.readDisplayOptions(bus, options)) return false;
   uint8_t record[DISPLAY_OPTION_LEN - 1];

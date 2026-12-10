@@ -206,9 +206,16 @@ development diagnostics behind `readControllerPlane()`, `setRamPingPong()` and
 `setTrustRamPingPong()`. These cases run the trust experiment through the model:
 with trust on, a FAST writes only the new frame, and the baseline holds where the
 panel copies BW into RED after each mode-2 update and breaks where it does not.
-Which of the two the X4 does, only a device can show. The X4's bit-banged reads
-(`Ssd1677Driver::readStream()`) compile only for that board, so no host suite
-builds them.
+Which of the two the X4 does, only a device can show.
+
+The SSD1677's bit-banged reads (`Ssd1677Driver::readStream()`) compile for the
+X4, and for the Picco with `FREEINK_PLANE_DIAGNOSTICS=1`; they run only where
+the board profile says the panel's SDA reads back (`DisplayPins::sdaReadable`).
+The Picco suite builds them in that variant against a fake controller that
+answers the display-option read (0x2D) and the RAM read (0x27, the plane 0x41
+picks), and takes 0x37 writes over the recording bus. It checks what the boot
+reads and writes, what `setRamPingPong()` writes, the plane each read streams,
+and that a board whose SDA does not read back reads nothing.
 
 For the board-profile and display-probe regression test, follow the
 [XteinkDetect host instructions](../libs/hardware/XteinkDetect/test/host/README.md).

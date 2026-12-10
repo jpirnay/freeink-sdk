@@ -246,7 +246,7 @@ class FreeInkDisplay {
   // needs no seed. Keyed on the panel selection, not on the driver -- the X4-family
   // UltraChip drivers re-sync their own DTM1 too, but the facade still feeds them
   // the host frame; see the PanelSel/baseline-model split in the firmware notes.
-  // Also false while the driver trusts the X4's RAM ping-pong (setTrustRamPingPong()).
+  // Also false while the driver trusts the SSD1677's RAM ping-pong (setTrustRamPingPong()).
 #if FREEINK_PLANE_DIAGNOSTICS
   bool fastRefreshNeedsHostFrame() const;
 #else
@@ -459,9 +459,10 @@ class FreeInkDisplay {
   // debug function
   void grayscaleRevert();
 
-  // Development diagnostics of the controller's RAM planes, for Witch Reader #1067's question: does the X4's RAM
-  // ping-pong keep the previous-frame plane current by itself? Built with FREEINK_PLANE_DIAGNOSTICS, for the X4's
-  // SSD1677 only; anywhere else each of these returns false. The caller holds the bus, and nothing draws or refreshes
+  // Development diagnostics of the controller's RAM planes, for Witch Reader #1067's question: does the SSD1677's RAM
+  // ping-pong keep the previous-frame plane current by itself? Built with FREEINK_PLANE_DIAGNOSTICS, for an SSD1677
+  // whose board's SDA reads back (BoardConfig DisplayPins::sdaReadable: the X4, the Picco); anywhere else each of
+  // these returns false. The caller holds the bus, and nothing draws or refreshes
   // meanwhile. A refresh in flight is finished first.
   using PlaneSink = void (*)(void* ctx, const uint8_t* bytes, uint16_t len);
   // Streams the B/W plane, or the previous-frame plane (RED), in chunks and in frame-buffer order. About a second.

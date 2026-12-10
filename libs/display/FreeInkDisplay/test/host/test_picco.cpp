@@ -1498,6 +1498,92 @@ static void expectPackedPairs(Ssd2677Driver& driver) {
   }
 }
 
+#if FREEINK_PLANE_DIAGNOSTICS
+static const Bytes* lastWriteOf(const EpdBus& bus, uint8_t command) {
+  const Bytes* found = nullptr;
+  for (const auto& w : bus.writes)
+    if (w.command == command) found = &w.bytes;
+  return found;
+}
+
+// #1067's question asked of the Picco's SSD1677: does RAM ping-pong keep RED, the previous-frame plane, current by
+// itself? The Picco's SDA reads back (DisplayPins::sdaReadable). The boot reads 0x37's bit, and writes it only where
+// the FAST diffs against RED (the Sticky config an unknown panel gets); setRamPingPong() writes it with every other
+// bit as read; readPlane() streams the plane 0x41 picks, after 0x27's dummy byte, and hands the bus its pins back.
+static void expectPlaneDiagnostics(Ssd1677Driver& d) {
+  PlaneDiagnostics* diagnostics = d.planeDiagnostics();
+  assert(diagnostics && BoardConfig::ACTIVE.display.sdaReadable);
+  // A, the VCOM register, B..J; F (index 6) has its ping-pong bit (0x40) clear.
+  static const uint8_t options[11] = {0x00, 0x2A, 0x11, 0x22, 0x33, 0x44, 0x05, 0x66, 0x77, 0x88, 0x99};
+  const bool sets = d.fastBaseline() == PanelDriver::FastBaseline::OldPlane;
+  assert(sets == !d._cfg.piccoWaveforms);
+  for (const bool otp : {false, true}) {
+    memcpy(fakeOptions, options, sizeof(options));
+    if (otp) fakeOptions[6] |= 0x40;
+    fakeOptionWrites = 0;
+    EpdBus bus;
+    d.begin(bus);
+    assert(d.oldPlaneFollowsRefresh() == (otp || sets));
+    const bool written = sets && !otp;  // otherwise the panel's OTP setting stands
+    assert(fakeOptionWrites == (written ? 1u : 0u) && (lastWriteOf(bus, 0x37) != nullptr) == written);
+  }
+
+  EpdBus bus;
+  memcpy(fakeOptions, options, sizeof(options));
+  d.begin(bus);
+  for (const bool on : {true, false}) {
+    bus.clear();
+    assert(diagnostics->setRamPingPong(bus, on));
+    assert(d.oldPlaneFollowsRefresh() == on);
+    const Bytes record{0x00, 0x11, 0x22, 0x33, 0x44, static_cast<uint8_t>(on ? 0x45 : 0x05), 0x66, 0x77, 0x88, 0x99};
+    assert(lastWriteOf(bus, 0x37) && *lastWriteOf(bus, 0x37) == record);
+  }
+  memset(fakeOptions, 0xFF, sizeof(fakeOptions));  // nothing drives SDA
+  bus.clear();
+  assert(!diagnostics->setRamPingPong(bus, true) && !lastWriteOf(bus, 0x37) && !d.oldPlaneFollowsRefresh());
+
+  Bytes bw(d._bufferSize), red(d._bufferSize);
+  for (size_t i = 0; i < bw.size(); ++i) {
+    bw[i] = static_cast<uint8_t>(i * 7);
+    red[i] = static_cast<uint8_t>(i * 13 + 1);
+  }
+  fakeRam[0] = bw.data();
+  fakeRam[1] = red.data();
+  const auto collect = [](void* ctx, const uint8_t* bytes, uint16_t len) {
+    static_cast<Bytes*>(ctx)->insert(static_cast<Bytes*>(ctx)->end(), bytes, bytes + len);
+  };
+  for (const bool previousFrame : {true, false}) {
+    bus.clear();
+    Bytes got;
+    const int detaches = fakeSpiDetaches, attaches = fakeSpiAttaches;
+    assert(diagnostics->readPlane(bus, previousFrame, collect, &got));
+    assert(got == (previousFrame ? red : bw));
+    // The plane picked before the read, BW picked again after it; SCLK and MOSI back on the bus.
+    std::vector<uint8_t> picks;
+    for (const auto& w : bus.writes)
+      if (w.command == 0x41) picks.push_back(w.bytes.at(0));
+    assert((picks == std::vector<uint8_t>{static_cast<uint8_t>(previousFrame ? 1 : 0), 0}));
+    assert(fakeSpiDetaches == detaches + 2 && fakeSpiAttaches == attaches + 2);
+  }
+  fakeRam[0] = fakeRam[1] = nullptr;
+
+  // A board whose SDA does not read back: nothing read or written, every call refused.
+  BoardConfig::ACTIVE.display.sdaReadable = false;
+  memcpy(fakeOptions, options, sizeof(options));
+  fakeOptions[6] |= 0x40;  // what a read would find
+  fakePanelCommand = -1;
+  {
+    EpdBus off;
+    d.begin(off);
+    assert(!d.oldPlaneFollowsRefresh());
+    const auto never = [](void*, const uint8_t*, uint16_t) { assert(false); };
+    assert(!diagnostics->readPlane(off, true, never, nullptr) && !diagnostics->setRamPingPong(off, true));
+    assert(fakePanelCommand == -1 && !lastWriteOf(off, 0x37) && !lastWriteOf(off, 0x41));
+  }
+  BoardConfig::ACTIVE.display.sdaReadable = true;
+}
+#endif
+
 int main(int argc, char** argv) {
   expectRestTextDrives();
   const char* which = argc > 1 ? argv[1] : "yrd";
@@ -1526,6 +1612,17 @@ int main(int argc, char** argv) {
     memcpy(fakePanelRev, rev, 3);
     checkController("SSD2677");
     assert(piccoProbePanel() == PiccoSe0400nqw47);
+#if FREEINK_PLANE_DIAGNOSTICS
+    if (argc > 2 && !strcmp(argv[2], "planes")) {
+      assert(ssd2677Driver().planeDiagnostics() == nullptr);
+      FreeInkDisplay display(1, 2, 3, 4, 5, 6);
+      display.selectDriver();
+      const auto never = [](void*, const uint8_t*, uint16_t) { assert(false); };
+      assert(!display.readControllerPlane(true, never, nullptr) && !display.setRamPingPong(true));
+      std::printf("Picco se0400: no plane reads on the SSD2677 passed\n");
+      return 0;
+    }
+#endif
     assert(!strcmp(FreeInkDisplay(1, 2, 3, 4, 5, 6).getPanelName(), "SE0400NQW47"));
     auto& s = static_cast<Ssd2677Driver&>(ssd2677Driver());
     assert(s.busyPolarity() == BusyPolarity::ActiveLow);
@@ -1801,6 +1898,16 @@ int main(int argc, char** argv) {
   assert(wantPanel ? panelName && !strcmp(panelName, wantPanel) : panelName == nullptr);
   EpdBus bus;
   d.begin(bus);
+#if FREEINK_PLANE_DIAGNOSTICS
+  assert(fakePanelCommand == 0x2D);  // the boot read the display options
+  if (argc > 2 && !strcmp(argv[2], "planes")) {
+    expectPlaneDiagnostics(d);
+    std::printf("Picco %s: plane reads and the ping-pong bit passed\n", which);
+    return 0;
+  }
+#else
+  assert(fakePanelCommand != 0x2D);  // a release build reads nothing back
+#endif
   const Bytes gateOutput = (variant == PiccoYrd0426 || variant == PiccoDepg0397)
                                ? Bytes{0x01, 0x8F, 0x02} : Bytes{0xDF, 0x01, 0x02};
   bool sawGateOutput = false;

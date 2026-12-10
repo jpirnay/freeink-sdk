@@ -648,6 +648,10 @@ struct DisplayPins {
   int8_t rst;
   int8_t busy;
   int8_t powerEnable;
+  // The panel's SDA is wired straight to `mosi`, so with MOSI released the controller can drive it: register and RAM
+  // reads over the SSD1677's 4-wire read. Set where such a read has run: the X4 (its display options at each begin)
+  // and the Picco (its panel ID at each boot).
+  bool sdaReadable = false;
 };
 
 struct SdPins {
@@ -1213,7 +1217,7 @@ constexpr BoardProfile XTEINK_X4 = {Board::XteinkX4,
                                     DisplayController::SSD1677,
                                     800,
                                     480,
-                                    {8, 10, 21, 4, 5, 6, PIN_UNASSIGNED},
+                                    {8, 10, 21, 4, 5, 6, PIN_UNASSIGNED, true},
                                     FREEINK_X4_DISPLAY_SPI_HZ,  // displaySpiHz — see FREEINK_X4_OVERCLOCK_SPI above
                                     {PIN_UNASSIGNED, 7, PIN_UNASSIGNED, 12, PIN_UNASSIGNED, false, 0},
                                     {0, 1, 2, 3, 4, 5, 3, false},
@@ -2105,7 +2109,7 @@ constexpr BoardProfile PICCO = {
     // From the stock panel constructor (build 2912: CS=0x12, DC=0x11, RST=0x10,
     // BUSY=0x0F, SCLK=0x30, SDA=0x2F). Retail firmware bit-bangs these; the SDK
     // drives HW-SPI on the same pins via the GPIO matrix.
-    {48, 47, 18, 17, 16, 15, PIN_UNASSIGNED},
+    {48, 47, 18, 17, 16, 15, PIN_UNASSIGNED, true},
     20000000,  // displaySpiHz: the stock firmware's SPI2 device clock (0x1312D00)
     // SD is 4-bit SDMMC (sdmmc field below); these SPI pins are unused. powerEnable =
     // GPIO0, an ACTIVE-LOW peripheral rail: stock's power-manager begin (FUN_420094f4)
