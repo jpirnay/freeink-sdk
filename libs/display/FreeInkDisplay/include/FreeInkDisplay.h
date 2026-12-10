@@ -319,14 +319,17 @@ class FreeInkDisplay {
   // frame itself (PanelDriver::oldPlaneFollowsRefresh()), by a seed or a gray cleanup from the displayed frame;
   // cleared by everything else that writes controller RAM. Meaningful where fastRefreshNeedsHostFrame(). A FAST with
   // no host copy of the frame on the glass diffs against the plane only while this is true, and runs as a HALF
-  // otherwise (a driver whose FAST reads the plane: PanelDriver::FastBaseline::OldPlane); lendScratch() seeds the
-  // plane where it is false. A refresh in flight counts as finished.
+  // otherwise (a driver whose FAST reads the plane: PanelDriver::FastBaseline::OldPlane). For such a driver a borrow,
+  // a release and lendScratch() seed the plane where it is false and the secondary holds the frame on the glass
+  // (lendScratch() also for a driver on the X4's boards that has not said). A refresh in flight counts as finished.
   bool oldPlaneCurrent() const { return _oldPlaneCurrent; }
   // CrossPoint's name for the same: always false on the X3, whose baseline lives in DTM1.
   bool isRedRamSynced() const { return _panelSel != PanelSel::X3 && _oldPlaneCurrent; }
   // Re-establish the X4 RED-RAM differential baseline from the displayed frame: the secondary, or the write buffer
-  // while the secondary is away (the caller's statement that it is the frame on the glass). Single-buffer builds
-  // keep no copy to seed from and do nothing; kept for API parity.
+  // while the secondary is away (the caller's statement that it is the frame on the glass). For a driver whose FAST
+  // reads the plane (PanelDriver::FastBaseline::OldPlane) it writes nothing where the plane is current already or the
+  // secondary is not known to hold the frame on the glass; for any other driver it writes the secondary either way.
+  // Single-buffer builds keep no copy to seed from and do nothing; kept for API parity.
   void syncRedRamFromFrameBuffer();
   // True while the secondary buffer holds the frame on the glass: a display left it there, and
   // nothing has changed either since (a lend, its return, a canvas push, a mask, an inversion).
@@ -516,7 +519,9 @@ class FreeInkDisplay {
   // CrossPoint's C3 lends the buffer out of internal DRAM. BW display keeps working.
   // Fast differential refresh continues where the controller's plane holds the
   // frame on the glass (oldPlaneCurrent(): a seed with syncRedRamFromFrameBuffer()
-  // just before the release, or RAM ping-pong); the SSD1677 driver then diffs
+  // just before the release, RAM ping-pong, or, for a driver whose FAST reads the
+  // plane, the release's own seed from a secondary that holds the frame on the
+  // glass); the SSD1677 driver then diffs
   // against — and re-seeds — the controller's retained RED plane. Otherwise a FAST
   // refresh runs as a HALF so it can't ghost off a stale baseline (for a driver that
   // has not said what it diffs against: unless the caller opted in with

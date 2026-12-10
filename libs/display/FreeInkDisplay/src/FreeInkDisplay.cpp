@@ -1097,9 +1097,14 @@ void FreeInkDisplay::syncRedRamFromFrameBuffer() {
   // into RED now so that first diff has the correct baseline — this is the anti-ghost
   // seed the reader does before an indexing/build release. Hosts call it around releases
   // and lends, never per page: the normal per-page path relies on the driver's own `prev`
-  // write, so this adds no per-refresh SPI cost. The secondary is written whether or not
-  // it is known to hold the frame on the glass: the caller's word, until the refresh
-  // paths decide on oldPlaneCurrent().
+  // write, so this adds no per-refresh SPI cost.
+  //
+  // Where the driver says its FAST reads the plane, the plane decides the next FAST
+  // (resolveBaseline()): write it only where that makes it the frame on the glass. A plane
+  // that already is stays as it is, and a secondary nobody vouches for (back from a lend)
+  // is not written over it; the next FAST is then a HALF unless the plane is current. For
+  // any other driver the secondary is written either way, by the caller's word.
+  if (fastDiffsOldPlane(_driver) && (_oldPlaneCurrent || (frameBufferActive && !_activeHoldsDisplayed))) return;
   syncPendingAsync();  // never touch RED while a waveform is still reading it
   const uint8_t* onScreen = frameBufferActive ? frameBufferActive : frameBuffer;
   if (onScreen) {

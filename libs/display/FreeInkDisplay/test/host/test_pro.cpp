@@ -1883,8 +1883,9 @@ static void testSearchParseLend() {
       x4.display.syncWriteBufferFromActive();  // an overlay's base
       const bool baseIsGlass = std::equal(list.begin(), list.end(), x4.display.getFrameBuffer());
       x4.clear();
+      const unsigned red = writesOf(x4.display._bus, 0x26);
       x4.display.syncRedRamFromFrameBuffer();  // the glyph lend, mid-render
-      assert(!x4.oldPlaneCurrent());  // seeded from a returned secondary
+      assert(writesOf(x4.display._bus, 0x26) == red && x4.oldPlaneCurrent());  // the plane already holds the glass
       borrowScratch(x4.display, 0x22);
       x4.display.setSingleBufferFastDiff(true);
       x4.draw(redrawn);
@@ -1893,9 +1894,8 @@ static void testSearchParseLend() {
       x4.display.displayBuffer(FreeInkDisplay::FAST_REFRESH, false);
       assert(x4.oldPlaneCurrent());
       assert(baseIsGlass == workaround);
-      // The glyph lend's seed wrote a secondary nobody vouches for, so the redraw takes a HALF.
       const auto r = x4.replay();
-      assert(!r.lastDifferential);
+      assert(r.lastDifferential);
       expectBaseline(r, redrawn, false);
     }
   }
@@ -1986,7 +1986,9 @@ static void testBaselineResolver() {
       X4Rig x4(pingPong);
       x4.push(before, FreeInkDisplay::HALF_REFRESH);
       x4.push(shown, FreeInkDisplay::FAST_REFRESH);
+      const unsigned red = writesOf(x4.display._bus, 0x26);
       x4.display.syncRedRamFromFrameBuffer();
+      assert(writesOf(x4.display._bus, 0x26) - red == (pingPong ? 0u : 1u));
       x4.display.syncWriteBufferFromActive();
       assert(x4.display.releaseSecondaryBuffer());
       x4.push(next, FreeInkDisplay::FAST_REFRESH);
@@ -2021,7 +2023,9 @@ static void testBaselineResolver() {
       std::memset(lent, 0x44, 48000);
       x4.display.completeDisplay();
       assert(x4.display.returnSecondaryBuffer());
+      x4.display.syncRedRamFromFrameBuffer();  // the caller's word for a secondary nobody vouches for: refused
       assert(writesOf(x4.display._bus, 0x26) == red);
+      assert(x4.oldPlaneCurrent() == pingPong);
       x4.display.syncWriteBufferFromActive();
       assert(x4.display.releaseSecondaryBuffer());
       x4.display.setSingleBufferFastDiff(true);
@@ -2086,17 +2090,18 @@ static void testBaselineResolver() {
 
 // Before the secondary goes, the frame on the glass goes into the previous-frame plane where it is behind and a FAST
 // would read it: at a borrow, a lend and a release for a driver that says OldPlane; at a lend only, as before S5, for
-// one on the X4's boards that says nothing; never for one whose FAST takes the host frame.
+// one on the X4's boards that says nothing; never for one whose FAST takes the host frame. The caller's seed
+// (syncRedRamFromFrameBuffer()) writes for a driver that says OldPlane only where it makes the plane current.
 static void testSeedFollowsModel() {
   const BoardConfig::Board board = BoardConfig::ACTIVE.board;
   BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4;
   using Model = PanelDriver::FastBaseline;
   struct Seeds {
     Model model;
-    unsigned borrow, lend, release;
+    unsigned borrow, callerAfterReturn, lend, release;
   };
-  for (const Seeds expected : {Seeds{Model::OldPlane, 1, 1, 1}, Seeds{Model::Unstated, 0, 1, 0},
-                               Seeds{Model::HostFrame, 0, 0, 0}}) {
+  for (const Seeds expected : {Seeds{Model::OldPlane, 1, 0, 1, 1}, Seeds{Model::Unstated, 0, 1, 1, 0},
+                               Seeds{Model::HostFrame, 0, 1, 0, 0}}) {
     ModelDriver driver(expected.model);
     FreeInkDisplay display(12, 11, 13, 18, 14, 6);
     display._driver = &driver;
@@ -2111,6 +2116,9 @@ static void testSeedFollowsModel() {
     borrowScratch(display, 0x12);
     assert(driver.seeds - seeds == expected.borrow);
     assert(display.returnSecondaryBuffer());
+    seeds = driver.seeds;
+    display.syncRedRamFromFrameBuffer();  // OldPlane: refused, the plane is current; else the caller's word, as before
+    assert(driver.seeds - seeds == expected.callerAfterReturn);
     seeds = planeBehind();
     assert(display.lendScratch(FreeInkDisplay::LendKeeps::DisplayedFrame, nullptr) != nullptr);
     assert(driver.seeds - seeds == expected.lend);
