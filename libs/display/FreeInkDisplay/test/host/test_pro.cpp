@@ -1811,9 +1811,9 @@ static void testLentFastKeepsBaseline() {
 
 // What the facade's legacy lends do to the X4's baseline, replayed as Witch Reader called them (its #1067 review,
 // cases L1 to L4), with and without the host's workaround. The gray cleanup no longer writes a returned secondary
-// into RED, so L1 holds by itself; L2's draw base, L3's seed and L4's stale RED without ping-pong still break without
-// the workaround. These record today's result, not the contract: an SDK change that keeps those by itself turns their
-// expectations clean, and updates them here.
+// into RED, so L1 holds by itself; the baseline resolver takes no FAST off a RED it does not know to be the glass, so
+// L3 and L4 hold by themselves too, at the cost of a HALF where nothing else keeps RED current. L2's draw base still
+// differs from the glass without the workaround: that case records today's result, not the contract.
 static uint8_t* borrowScratch(FreeInkDisplay& display, uint8_t scribble) {
   size_t size = 0;
   uint8_t* lent = display.borrowSecondaryBuffer(&size);
@@ -1893,14 +1893,17 @@ static void testSearchParseLend() {
       x4.display.displayBuffer(FreeInkDisplay::FAST_REFRESH, false);
       assert(x4.oldPlaneCurrent());
       assert(baseIsGlass == workaround);
-      expectBaseline(x4.replay(), redrawn, !workaround);
+      // The glyph lend's seed wrote a secondary nobody vouches for, so the redraw takes a HALF.
+      const auto r = x4.replay();
+      assert(!r.lastDifferential);
+      expectBaseline(r, redrawn, false);
     }
   }
 }
 
 // L4: a page went out dual-buffered (a pre-rendered page), then the next page's render lends the secondary before it
-// draws (a glyph prewarm). The return arms RED as the baseline, which a FAST left one frame behind: only ping-pong
-// keeps it current.
+// draws (a glyph prewarm). The return leaves no host copy of the glass, and a FAST left RED one frame behind: with
+// ping-pong the next FAST diffs against RED, without it the facade knows RED is stale and takes a HALF.
 static void testLendAfterDualFast() {
   const auto before = frame(121), shown = frame(122), next = frame(123);
   for (bool pingPong : {false, true}) {
@@ -1910,10 +1913,12 @@ static void testLendAfterDualFast() {
     x4.clear();
     borrowScratch(x4.display, 0x33);
     assert(x4.display.returnSecondaryBuffer());
-    assert(x4.oldPlaneCurrent() == pingPong);  // the FAST below reads RED: the facade knows when it is stale
+    assert(x4.oldPlaneCurrent() == pingPong);
     x4.pushAsync(next);
     assert(x4.oldPlaneCurrent());
-    expectBaseline(x4.replay(), next, !pingPong);
+    const auto r = x4.replay();
+    assert(r.lastDifferential == pingPong);
+    expectBaseline(r, next, false);
   }
 }
 
@@ -1948,6 +1953,108 @@ static void testOldPlaneTracking() {
   x4.push(first, FreeInkDisplay::HALF_REFRESH);
   x4.display.deepSleep();
   assert(!x4.oldPlaneCurrent());
+}
+
+// Records what the facade hands the driver for a full-frame refresh, for a driver that says `model`.
+class ModelDriver : public BwOnlyDriver {
+ public:
+  explicit ModelDriver(FastBaseline model) : _model(model) {}
+  FastBaseline fastBaseline() const override { return _model; }
+  void display(EpdBus&, const uint8_t*, const uint8_t* prevFrame, RefreshMode refreshMode, bool) override {
+    mode = refreshMode;
+    prev = prevFrame;
+  }
+  RefreshMode mode = RefreshMode::Full;
+  const uint8_t* prev = nullptr;
+
+ private:
+  FastBaseline _model;
+};
+
+// One baseline decision per FAST, for a driver that says what it diffs against: the secondary while it is the frame on
+// the glass, else (OldPlane) the controller's plane while that is, else a HALF. The fast-diff opt-in and the one-shot
+// after a return no longer decide; a driver that says nothing keeps them.
+static void testBaselineResolver() {
+  const auto before = frame(211), shown = frame(212), next = frame(213);
+  for (bool pingPong : {false, true}) {
+    {  // Released after a seed: a FAST without the opt-in.
+      X4Rig x4(pingPong);
+      x4.push(before, FreeInkDisplay::HALF_REFRESH);
+      x4.push(shown, FreeInkDisplay::FAST_REFRESH);
+      x4.display.syncRedRamFromFrameBuffer();
+      x4.display.syncWriteBufferFromActive();
+      assert(x4.display.releaseSecondaryBuffer());
+      x4.push(next, FreeInkDisplay::FAST_REFRESH);
+      const auto r = x4.replay();
+      assert(r.lastDifferential);
+      expectBaseline(r, next, false);
+    }
+    {  // Released with the opt-in, no host copy of the glass to seed from, RED a FAST behind unless ping-pong.
+      X4Rig x4(pingPong);
+      x4.push(before, FreeInkDisplay::HALF_REFRESH);
+      x4.push(shown, FreeInkDisplay::FAST_REFRESH);
+      borrowScratch(x4.display, 0x44);
+      assert(x4.display.returnSecondaryBuffer());
+      x4.display.syncWriteBufferFromActive();
+      assert(x4.display.releaseSecondaryBuffer());
+      x4.display.setSingleBufferFastDiff(true);
+      x4.push(next, FreeInkDisplay::FAST_REFRESH);
+      const auto r = x4.replay();
+      assert(r.lastDifferential == pingPong);
+      expectBaseline(r, next, false);
+    }
+  }
+  const BoardConfig::Board board = BoardConfig::ACTIVE.board;
+  BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4;
+  using Model = PanelDriver::FastBaseline;
+  {  // Unstated: the X4 rules as they were.
+    ModelDriver driver(Model::Unstated);
+    FreeInkDisplay display(12, 11, 13, 18, 14, 6);
+    display._driver = &driver;
+    display.begin();
+    display.displayBuffer(FreeInkDisplay::FAST_REFRESH, false);
+    assert(driver.mode == RefreshMode::Fast && driver.prev != nullptr);
+    borrowScratch(display, 0x55);
+    assert(display.returnSecondaryBuffer());
+    display.displayBuffer(FreeInkDisplay::FAST_REFRESH, false);
+    assert(driver.mode == RefreshMode::Fast && driver.prev == nullptr);  // the one-shot
+    assert(display.releaseSecondaryBuffer());
+    display.displayBuffer(FreeInkDisplay::FAST_REFRESH, false);
+    assert(driver.mode == RefreshMode::Half);
+    display.setSingleBufferFastDiff(true);
+    display.displayBuffer(FreeInkDisplay::FAST_REFRESH, false);
+    assert(driver.mode == RefreshMode::Fast && driver.prev == nullptr);
+    display.releaseBuffers();
+  }
+  {  // HostFrame: the secondary while it is the frame on the glass, never a plane.
+    ModelDriver driver(Model::HostFrame);
+    FreeInkDisplay display(12, 11, 13, 18, 14, 6);
+    display._driver = &driver;
+    display.begin();
+    display.displayBuffer(FreeInkDisplay::FAST_REFRESH, false);
+    assert(driver.mode == RefreshMode::Half);  // nothing of ours on the glass yet
+    display.displayBuffer(FreeInkDisplay::FAST_REFRESH, false);
+    // The frame before, which the swap then made the write buffer.
+    assert(driver.mode == RefreshMode::Fast && driver.prev != nullptr && driver.prev == display.frameBuffer);
+    borrowScratch(display, 0x66);
+    assert(display.returnSecondaryBuffer());
+    display.displayBuffer(FreeInkDisplay::FAST_REFRESH, false);
+    assert(driver.mode == RefreshMode::Half);
+    display.displayBuffer(FreeInkDisplay::FAST_REFRESH, false);
+    assert(driver.mode == RefreshMode::Fast && driver.prev != nullptr);  // the HALF made the secondary the frame
+    display.displayBuffer(FreeInkDisplay::HALF_REFRESH, false);
+    borrowScratch(display, 0x67);
+    assert(display.returnSecondaryBuffer());
+    assert(display.oldPlaneCurrent());  // after a HALF, for a controller that had such a plane
+    display.displayBuffer(FreeInkDisplay::FAST_REFRESH, false);
+    assert(driver.mode == RefreshMode::Half);  // this one has none
+    assert(display.releaseSecondaryBuffer());
+    display.setSingleBufferFastDiff(true);
+    display.displayBuffer(FreeInkDisplay::FAST_REFRESH, false);
+    assert(driver.mode == RefreshMode::Half);
+    display.releaseBuffers();
+  }
+  BoardConfig::ACTIVE.board = board;
 }
 
 // A secondary back from a legacy lend holds whatever the write buffer held. The gray pass's cleanup never hands it to
@@ -2231,7 +2338,8 @@ static void testScratchLendStatements() {
 
 #ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
 // One buffer: an async FAST hands the driver its shadow as the previous frame, and the SSD1677 leaves RED holding that
-// frame; a blocking FAST after two async ones then diffs against a RED one frame behind. Ping-pong keeps it current.
+// frame; a blocking FAST after two async ones has no host frame and RED one frame behind. Ping-pong keeps RED current
+// and the FAST diffs against it; without it the facade knows RED is stale and takes a HALF.
 static void testSingleBufferAsyncBaseline() {
   const auto before = frame(131), first = frame(132), second = frame(133), third = frame(134);
   for (bool pingPong : {false, true}) {
@@ -2243,7 +2351,9 @@ static void testSingleBufferAsyncBaseline() {
     assert(x4.oldPlaneCurrent() == pingPong);  // handed the shadow, RED keeps `first`
     x4.push(third, FreeInkDisplay::FAST_REFRESH);
     assert(x4.oldPlaneCurrent());
-    expectBaseline(x4.replay(), third, !pingPong);
+    const auto r = x4.replay();
+    assert(r.lastDifferential == pingPong);
+    expectBaseline(r, third, false);
   }
 }
 #endif
@@ -3034,6 +3144,7 @@ int main(int argc, char** argv) {
   testSearchParseLend();
   testLendAfterDualFast();
   testOldPlaneTracking();
+  testBaselineResolver();
   testReturnedSecondaryNotFrame();
   testNoOpCallsKeepFrame();
   testScratchLendKeptPage();
