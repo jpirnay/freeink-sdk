@@ -236,8 +236,11 @@ class FreeInkDisplay {
   //
   // A FAST refresh diffs against the previous frame the HOST keeps: the secondary
   // buffer, or the RED plane seeded from it (syncRedRamFromFrameBuffer()). So while
-  // the secondary is released or lent a FAST becomes a HALF unless the caller
-  // seeded RED and opted in (setSingleBufferFastDiff), and a dramatic frame change
+  // the secondary is released, lent or not known to hold the frame on the glass, a
+  // FAST diffs against the plane where the facade knows the plane holds that frame
+  // (oldPlaneCurrent()) and is a HALF otherwise (a driver that has not said what it
+  // diffs against keeps the older rule: a HALF unless the caller opted in with
+  // setSingleBufferFastDiff), and a dramatic frame change
   // can under-drive pixels. False on the X3 panel path, whose controller baseline
   // (DTM1) is re-synced by the driver: there a release costs no FAST refreshes and
   // needs no seed. Keyed on the panel selection, not on the driver -- the X4-family
@@ -319,15 +322,19 @@ class FreeInkDisplay {
   // FAST with no host frame diffs against the glass. Tracked, never assumed: set by a HALF or FULL, by a FAST with
   // no host frame (the driver then syncs the plane), by a FAST given `prev` only where the controller copies the new
   // frame itself (PanelDriver::oldPlaneFollowsRefresh()), by a seed or a gray cleanup from the displayed frame;
-  // cleared by everything else that writes controller RAM. Meaningful where fastRefreshNeedsHostFrame(). Only
-  // lendScratch() decides on it so far (it seeds the plane where this is false); the refresh paths do not yet. A
-  // refresh in flight counts as finished.
+  // cleared by everything else that writes controller RAM. Meaningful where fastRefreshNeedsHostFrame(). A FAST with
+  // no host copy of the frame on the glass diffs against the plane only while this is true, and runs as a HALF
+  // otherwise (a driver whose FAST reads the plane: PanelDriver::FastBaseline::OldPlane). For such a driver a borrow,
+  // a release and lendScratch() seed the plane where it is false and the secondary holds the frame on the glass
+  // (lendScratch() also for a driver on the X4's boards that has not said). A refresh in flight counts as finished.
   bool oldPlaneCurrent() const { return _oldPlaneCurrent; }
   // CrossPoint's name for the same: always false on the X3, whose baseline lives in DTM1.
   bool isRedRamSynced() const { return _panelSel != PanelSel::X3 && _oldPlaneCurrent; }
   // Re-establish the X4 RED-RAM differential baseline from the displayed frame: the secondary, or the write buffer
-  // while the secondary is away (the caller's statement that it is the frame on the glass). Single-buffer builds
-  // keep no copy to seed from and do nothing; kept for API parity.
+  // while the secondary is away (the caller's statement that it is the frame on the glass). For a driver whose FAST
+  // reads the plane (PanelDriver::FastBaseline::OldPlane) it writes nothing where the plane is current already or the
+  // secondary is not known to hold the frame on the glass; for any other driver it writes the secondary either way.
+  // Single-buffer builds keep no copy to seed from and do nothing; kept for API parity.
   void syncRedRamFromFrameBuffer();
   // True while the secondary buffer holds the frame on the glass: a display left it there, and
   // nothing has changed either since (a lend, its return, a canvas push, a mask, an inversion).
@@ -348,6 +355,9 @@ class FreeInkDisplay {
   // buffer keeps diffing against RED — the caller must have seeded it with
   // syncRedRamFromFrameBuffer() before releasing. When clear, such a FAST refresh
   // downgrades to HALF (see resolveReleasedMode) so it can't ghost off a stale baseline.
+  // Read only for a driver that has not said what its FAST diffs against
+  // (PanelDriver::fastBaseline()); for the others the facade decides from what it
+  // tracks, and the flag changes nothing. Kept for CrossPoint parity.
   void setSingleBufferFastDiff(bool enabled) { _singleBufferFastDiff = enabled; }
   bool singleBufferFastDiff() const { return _singleBufferFastDiff; }
 
@@ -531,11 +541,15 @@ class FreeInkDisplay {
   // temporarily — e.g. during chapter compilation when no rendering is
   // happening. Available on every dual-buffer build (not just PSRAM ones):
   // CrossPoint's C3 lends the buffer out of internal DRAM. BW display keeps working.
-  // Fast differential refresh continues only if the caller opts in with
-  // setSingleBufferFastDiff(true) after seeding RED (syncRedRamFromFrameBuffer) just
-  // before the release; the SSD1677 driver then diffs against — and re-seeds — the
-  // controller's retained RED plane. Without the opt-in a FAST refresh downgrades to
-  // HALF (resolveReleasedMode) so it can't ghost off a stale baseline. Grayscale AA is
+  // Fast differential refresh continues where the controller's plane holds the
+  // frame on the glass (oldPlaneCurrent(): a seed with syncRedRamFromFrameBuffer()
+  // just before the release, RAM ping-pong, or, for a driver whose FAST reads the
+  // plane, the release's own seed from a secondary that holds the frame on the
+  // glass); the SSD1677 driver then diffs
+  // against — and re-seeds — the controller's retained RED plane. Otherwise a FAST
+  // refresh runs as a HALF so it can't ghost off a stale baseline (for a driver that
+  // has not said what it diffs against: unless the caller opted in with
+  // setSingleBufferFastDiff(true), see resolveReleasedMode). Grayscale AA is
   // unavailable until restored with reallocSecondaryBuffer(). No-op if already released.
   // Returns true if freed.
   bool releaseSecondaryBuffer();
@@ -573,14 +587,18 @@ class FreeInkDisplay {
   // waveform. getFrameBuffer() then returns another pointer, and the caller owes
   // finishDisplayAsync() before it next writes the framebuffer. On a panel whose
   // FAST diffs against a host frame (fastRefreshNeedsHostFrame()), the start took
-  // the previous frame into RED; the caller seeds RED from the displayed frame
-  // after the finish (syncRedRamFromFrameBuffer) before a single-buffer FAST. With
+  // the previous frame into RED; a FAST while lent diffs against RED only where the
+  // facade knows RED holds the frame on the glass (RAM ping-pong, or a seed with
+  // syncRedRamFromFrameBuffer after the finish), and runs as a HALF otherwise. With
   // no refresh pending it is borrowSecondaryBuffer().
   uint8_t* borrowSecondaryBufferDuringRefresh(size_t* size);
 
   // Take the lent block back and restore dual-buffer mode. Seeds the buffer
-  // from the live framebuffer and arms the one-shot RED-baseline handling,
-  // identical to reallocSecondaryBuffer() (the build clobbered the contents).
+  // from the live framebuffer, which the facade does not take for the frame on the
+  // glass: the next FAST diffs against the controller's plane where that holds it,
+  // and runs as a HALF otherwise (for a driver that has not said what it diffs
+  // against, the one-shot RED-baseline handling), identical to
+  // reallocSecondaryBuffer() (the build clobbered the contents).
   // Returns false only if nothing was lent.
   bool returnSecondaryBuffer();
 
@@ -644,6 +662,9 @@ class FreeInkDisplay {
   // open-x4 EInkDisplay::triggerDisplay downgrade. X4 only; see the .cpp for rationale.
   RefreshMode resolveReleasedMode(RefreshMode mode) const;
 #endif
+  // The one baseline decision for a full-frame refresh (see the .cpp): the mode to run, and in `prev` the host frame
+  // the driver may diff against. Single-buffer builds pass the frame they have (the async shadow, or nullptr) in.
+  RefreshMode resolveBaseline(RefreshMode mode, const uint8_t** prev);
 
   EpdBus _bus;
   PanelDriver* _driver = nullptr;
@@ -711,7 +732,8 @@ class FreeInkDisplay {
   // pushing the unproven secondary into RED — pushing a wrong baseline leaves
   // undriven pixels: a baked-in ghost of whatever the panel showed (e.g. the
   // indexing popup) until the next absolute waveform. A non-fast update
-  // rewrites RED absolutely anyway and just clears the flag.
+  // rewrites RED absolutely anyway and just clears the flag. Read only for a
+  // driver that has not said what its FAST diffs against (resolveBaseline()).
   bool _redBaselineAuthoritative = false;
   // Consume the one-shot for a full-frame update: returns the prev pointer the
   // driver should diff against for `effectiveMode`.

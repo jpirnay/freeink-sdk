@@ -214,6 +214,8 @@ void testFastWithoutAPreviousFrameIsAFullRefresh() {
   bus.clear();
   driver.display(bus, page.data(), page.data(), RefreshMode::Fast, false);
   assert(!std::memcmp(last(bus, 0x22)->bytes.data(), MURPHY_LUT_22_FAST, sizeof(MURPHY_LUT_22_FAST)));
+  // So the facade gives it the frame on the glass, or no FAST at all.
+  assert(driver.fastBaseline() == PanelDriver::FastBaseline::HostFrame);
 }
 
 void testGrayPixelsClearWithoutAPreviousFrame() {

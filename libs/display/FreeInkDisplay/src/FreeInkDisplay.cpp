@@ -465,6 +465,37 @@ FreeInkDisplay::RefreshMode FreeInkDisplay::resolveReleasedMode(RefreshMode mode
 }
 #endif
 
+// A HALF or FULL writes the controller's planes from the frame and compares nothing. A FAST compares the new frame with
+// a previous one, and gets one only where that is known to be the frame on the glass: the secondary (dual-buffer) or
+// the async shadow (single-buffer, `prev` on entry), else, for a driver that diffs against its previous-frame plane,
+// that plane while oldPlaneCurrent(). With neither it runs as a HALF: slower, never a guess (Witch Reader #1067's
+// stacked pages were FASTs diffed against a frame that was not the glass). So a release, a lend and its return need
+// nothing from the host to keep FAST correct, and the fast-diff opt-in and the one-shot after a return decide nothing.
+// A driver that has not said what it diffs against (PanelDriver::fastBaseline()) keeps the rules from before: on the
+// X4 panel selection a FAST while released turns HALF unless the host opted in (setSingleBufferFastDiff), and after a
+// return the one-shot diffs against the plane unchecked.
+FreeInkDisplay::RefreshMode FreeInkDisplay::resolveBaseline(RefreshMode mode, const uint8_t** prev) {
+  const PanelDriver::FastBaseline model = _driver->fastBaseline();
+#ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
+  if (model == PanelDriver::FastBaseline::Unstated) {
+    mode = resolveReleasedMode(mode);
+    *prev = consumePrevFrameFor(mode);
+    return mode;
+  }
+  _redBaselineAuthoritative = false;  // what the one-shot assumed, the plane's tracking now knows
+  *prev = frameBufferActive;          // as for any HALF or FULL; a FAST below gets it only while it is the glass
+  if (mode != FAST_REFRESH || (frameBufferActive && _activeHoldsDisplayed)) return mode;
+  if (model == PanelDriver::FastBaseline::OldPlane && _oldPlaneCurrent) {
+    *prev = nullptr;
+    return mode;
+  }
+#else
+  if (model == PanelDriver::FastBaseline::Unstated || mode != FAST_REFRESH || *prev != nullptr) return mode;
+  if (model == PanelDriver::FastBaseline::OldPlane && _oldPlaneCurrent) return mode;
+#endif
+  return HALF_REFRESH;
+}
+
 // The frame just pushed is frameBuffer, and with no swap it stays the write buffer. Every other
 // display leaves the panel's frame in frameBufferActive, and syncWriteBufferFromActive() hands that
 // back to whatever paints over the screen (popups, a light drawer, a screenshot); a single-push
@@ -580,12 +611,20 @@ void FreeInkDisplay::returnBuildStorage() {
 }
 
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
+namespace {
+// The driver says its FAST without a previous frame diffs against the previous-frame plane.
+bool fastDiffsOldPlane(const PanelDriver* driver) {
+  return driver != nullptr && driver->fastBaseline() == PanelDriver::FastBaseline::OldPlane;
+}
+}  // namespace
+
 // Secondary-buffer release/realloc is available on every dual-buffer build, not
 // just PSRAM ones: CrossPoint's C3 (no PSRAM) lends the ~48-52 KB secondary
 // buffer out of internal DRAM during chapter compilation. allocFrameBufferStorage()
 // is PSRAM-first with a malloc fallback, so this is correct with or without PSRAM.
 bool FreeInkDisplay::releaseSecondaryBuffer() {
   if (!frameBufferActive) return false;
+  if (fastDiffsOldPlane(_driver)) keepShownFrameInOldPlane();  // the next FAST then diffs against it, not a HALF
   forgetDisplayedFrame();
   // A deferred refresh is still reading these bytes: the last displayStart + swap parked the
   // displayed frame here, and X3's post-waveform DTM1 sync reads it in displayFinish(). Freeing
@@ -659,6 +698,7 @@ bool FreeInkDisplay::hasSecondaryBuffer() const { return frameBufferActive != nu
 
 uint8_t* FreeInkDisplay::borrowSecondaryBuffer(size_t* size) {
   if (!frameBufferActive || _secondaryLent) return nullptr;
+  if (fastDiffsOldPlane(_driver)) keepShownFrameInOldPlane();  // as in releaseSecondaryBuffer()
   forgetDisplayedFrame();
   // A deferred refresh is still reading these bytes (the last displayStart +
   // swap parked the displayed frame here; X3's post-waveform DTM1 sync reads
@@ -728,11 +768,22 @@ void FreeInkDisplay::noteLentFrameShown() {
 #endif
 }
 
-// A FAST reads the plane here (fastRefreshNeedsHostFrame()), and once the secondary is lent the plane is the only
-// record of the frame on the glass the next FAST could diff against.
+// Once the secondary is lent or released, the previous-frame plane is the only record of the frame on the glass the
+// next FAST could diff against (resolveBaseline()), for a driver whose FAST reads that plane. Never with RAM ping-pong
+// on: the plane is current after every refresh. Not while the secondary is a frame nobody vouches for: the plane then
+// stays as tracked, and the next FAST runs on it where it is current or as a HALF. A borrow and a release seed only for
+// a driver that says OldPlane; a lend also for one on the X4's boards that says nothing, as it did before they said.
 void FreeInkDisplay::keepShownFrameInOldPlane() {
-  if (!_driver || !fastRefreshNeedsHostFrame() || _oldPlaneCurrent || !_activeHoldsDisplayed || !frameBufferActive)
-    return;
+  if (!_driver || _oldPlaneCurrent || !_activeHoldsDisplayed || !frameBufferActive) return;
+  switch (_driver->fastBaseline()) {
+    case PanelDriver::FastBaseline::OldPlane:
+      break;
+    case PanelDriver::FastBaseline::HostFrame:
+      return;  // its FAST writes the host frame into the plane every time
+    case PanelDriver::FastBaseline::Unstated:
+      if (!fastRefreshNeedsHostFrame()) return;
+      break;
+  }
   DisplayPmLock pmLock;
   syncPendingAsync();  // never write the plane while a waveform reads it
   if (_inverted) invertBytes(frameBufferActive, bufferSize);
@@ -844,7 +895,6 @@ bool FreeInkDisplay::refreshBusy() {
 }
 
 void FreeInkDisplay::displayBuffer(RefreshMode mode, bool turnOffScreen) {
-  forgetDisplayedFrame();
   cancelGrayscalePass();
   _grayPassFailed = false;
   DisplayPmLock pmLock;
@@ -857,6 +907,9 @@ void FreeInkDisplay::displayBuffer(RefreshMode mode, bool turnOffScreen) {
     mode = HALF_REFRESH;
   }
 #ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
+  const uint8_t* noFrame = nullptr;
+  mode = resolveBaseline(mode, &noFrame);
+  forgetDisplayedFrame();  // the push changes the glass; the swap after it says what holds it
   if (_inverted) invertBytes(frameBuffer, bufferSize);
   _driver->display(_bus, frameBuffer, nullptr, toInternal(mode), turnOffScreen);
   if (_inverted) invertBytes(frameBuffer, bufferSize);
@@ -865,9 +918,10 @@ void FreeInkDisplay::displayBuffer(RefreshMode mode, bool turnOffScreen) {
   // framebuffer; the async shadow no longer matches what is displayed.
   _shadowValid = false;
 #else
-  const RefreshMode effMode = resolveReleasedMode(mode);
+  const uint8_t* prev = nullptr;
+  const RefreshMode effMode = resolveBaseline(mode, &prev);
+  forgetDisplayedFrame();  // the push changes the glass; the swap after it says what holds it
   uint8_t* const next = frameBuffer;
-  const uint8_t* const prev = consumePrevFrameFor(effMode);
   if (_inverted) {
     invertBytes(next, bufferSize);
     invertBytes(const_cast<uint8_t*>(prev), bufferSize);
@@ -886,7 +940,6 @@ void FreeInkDisplay::displayBuffer(RefreshMode mode, bool turnOffScreen) {
 void FreeInkDisplay::displayBufferAsync(RefreshMode mode) { displayAsyncImpl(mode, /*turnOffScreen=*/false); }
 
 void FreeInkDisplay::displayAsyncImpl(RefreshMode mode, bool turnOffScreen, bool noShadow) {
-  forgetDisplayedFrame();
   cancelGrayscalePass();
   _grayPassFailed = false;
   // Keeping the host framebuffer logical is the core inversion contract.
@@ -911,6 +964,9 @@ void FreeInkDisplay::displayAsyncImpl(RefreshMode mode, bool turnOffScreen, bool
     // the refresh completes and rebuilds the differential baseline itself
     // (e.g. the tiled-grayscale cleanup), so controller RAM stays the
     // baseline (prev = nullptr) and no 48 KB shadow is allocated.
+    const uint8_t* noFrame = nullptr;
+    mode = resolveBaseline(mode, &noFrame);
+    forgetDisplayedFrame();  // the push changes the glass; the swap after it says what holds it
     _refreshPending = _driver->displayStart(_bus, frameBuffer, nullptr, toInternal(mode), turnOffScreen);
     noteFullFramePush(mode, nullptr);
     _pendingSingleBufferFrame = frameBuffer;
@@ -936,7 +992,9 @@ void FreeInkDisplay::displayAsyncImpl(RefreshMode mode, bool turnOffScreen, bool
   // First async update after boot or a blocking display: the controller's RED
   // plane still holds the displayed frame (single-buffer prev = nullptr path);
   // from then on the shadow supplies the baseline on every update.
-  const uint8_t* const shadowPrev = _shadowValid ? _asyncShadow : nullptr;
+  const uint8_t* shadowPrev = _shadowValid ? _asyncShadow : nullptr;
+  mode = resolveBaseline(mode, &shadowPrev);
+  forgetDisplayedFrame();  // the push changes the glass; the swap after it says what holds it
   _refreshPending = _driver->displayStart(_bus, frameBuffer, shadowPrev, toInternal(mode), turnOffScreen);
   noteFullFramePush(mode, shadowPrev);
   memcpy(_asyncShadow, frameBuffer, bufferSize);
@@ -944,11 +1002,11 @@ void FreeInkDisplay::displayAsyncImpl(RefreshMode mode, bool turnOffScreen, bool
   _shadowValid = true;
 #else
   (void)noShadow;  // dual-buffer: the secondary buffer is the baseline; no shadow exists
-  const RefreshMode effMode = resolveReleasedMode(mode);
-  // consumePrevFrameFor may return nullptr (post-realloc, or the secondary lent or
-  // released): the driver then diffs against retained RED and resyncs it from the
-  // frame at displayFinish(), which syncPendingAsync() hands it (the SSD1677).
-  const uint8_t* const prev = consumePrevFrameFor(effMode);
+  // `prev` may be nullptr (the secondary lent, released or not the glass): the driver then diffs against retained RED
+  // and resyncs it from the frame at displayFinish(), which syncPendingAsync() hands it (the SSD1677).
+  const uint8_t* prev = nullptr;
+  const RefreshMode effMode = resolveBaseline(mode, &prev);
+  forgetDisplayedFrame();  // the push changes the glass; the swap after it says what holds it
   _refreshPending = _driver->displayStart(_bus, frameBuffer, prev, toInternal(effMode), turnOffScreen);
   noteFullFramePush(effMode, prev);
   swapBuffers();
@@ -960,7 +1018,6 @@ void FreeInkDisplay::displayAsyncImpl(RefreshMode mode, bool turnOffScreen, bool
 // ============================================================================
 
 void FreeInkDisplay::triggerDisplay(RefreshMode mode, bool turnOffScreen) {
-  forgetDisplayedFrame();
   cancelGrayscalePass();
   _grayPassFailed = false;
   if (_inverted || _inversionDirty) {
@@ -970,6 +1027,9 @@ void FreeInkDisplay::triggerDisplay(RefreshMode mode, bool turnOffScreen) {
   DisplayPmLock pmLock;
   syncPendingAsync();  // finish any prior split/async refresh before starting another
 #ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
+  const uint8_t* noFrame = nullptr;
+  mode = resolveBaseline(mode, &noFrame);
+  forgetDisplayedFrame();  // the push changes the glass; the swap after it says what holds it
   const bool deferred = _driver->displayStart(_bus, frameBuffer, nullptr, toInternal(mode), turnOffScreen);
   noteFullFramePush(mode, nullptr);
   _pendingSingleBufferFrame = frameBuffer;
@@ -978,8 +1038,9 @@ void FreeInkDisplay::triggerDisplay(RefreshMode mode, bool turnOffScreen) {
   // Pass frameBufferActive as the previous frame, then swap so the caller draws
   // into the inactive buffer while the just-displayed frame is preserved for the
   // X3 post-waveform DTM1 sync the driver stashed a pointer to.
-  const RefreshMode effMode = resolveReleasedMode(mode);
-  const uint8_t* const prev = consumePrevFrameFor(effMode);
+  const uint8_t* prev = nullptr;
+  const RefreshMode effMode = resolveBaseline(mode, &prev);
+  forgetDisplayedFrame();  // the push changes the glass; the swap after it says what holds it
   const bool deferred = _driver->displayStart(_bus, frameBuffer, prev, toInternal(effMode), turnOffScreen);
   noteFullFramePush(effMode, prev);
   swapBuffers();
@@ -1036,9 +1097,14 @@ void FreeInkDisplay::syncRedRamFromFrameBuffer() {
   // into RED now so that first diff has the correct baseline — this is the anti-ghost
   // seed the reader does before an indexing/build release. Hosts call it around releases
   // and lends, never per page: the normal per-page path relies on the driver's own `prev`
-  // write, so this adds no per-refresh SPI cost. The secondary is written whether or not
-  // it is known to hold the frame on the glass: the caller's word, until the refresh
-  // paths decide on oldPlaneCurrent().
+  // write, so this adds no per-refresh SPI cost.
+  //
+  // Where the driver says its FAST reads the plane, the plane decides the next FAST
+  // (resolveBaseline()): write it only where that makes it the frame on the glass. A plane
+  // that already is stays as it is, and a secondary nobody vouches for (back from a lend)
+  // is not written over it; the next FAST is then a HALF unless the plane is current. For
+  // any other driver the secondary is written either way, by the caller's word.
+  if (fastDiffsOldPlane(_driver) && (_oldPlaneCurrent || (frameBufferActive && !_activeHoldsDisplayed))) return;
   syncPendingAsync();  // never touch RED while a waveform is still reading it
   const uint8_t* onScreen = frameBufferActive ? frameBufferActive : frameBuffer;
   if (onScreen) {

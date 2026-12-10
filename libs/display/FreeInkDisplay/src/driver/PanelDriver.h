@@ -150,6 +150,16 @@ class PanelDriver {
   // `prev`, which is the safe answer.
   virtual bool oldPlaneFollowsRefresh() const { return false; }
 
+  // What a FAST refresh diffs the new frame against, so what the facade must hand the driver for one (see
+  // FreeInkDisplay's baseline resolver).
+  //  - Unstated: the driver has not said. The facade keeps the rules it applied before it asked (the X4 panel
+  //    selection's FAST->HALF while released, and the one-shot after a return).
+  //  - HostFrame: `prev` and nothing else; with prev == nullptr the driver takes a clean refresh of its own.
+  //  - OldPlane: `prev` is loaded into the controller's previous-frame plane; with prev == nullptr the refresh diffs
+  //    against that plane as it stands (and the driver then syncs it to the new frame).
+  enum class FastBaseline : uint8_t { Unstated, HostFrame, OldPlane };
+  virtual FastBaseline fastBaseline() const { return FastBaseline::Unstated; }
+
   // This controller's plane diagnostics (see PlaneDiagnostics), or nullptr: always nullptr without
   // FREEINK_PLANE_DIAGNOSTICS.
   virtual PlaneDiagnostics* planeDiagnostics() { return nullptr; }

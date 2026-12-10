@@ -89,6 +89,8 @@ class Uc8253MurphyDriver : public PanelDriver {
   void powerOffBetweenFrames(EpdBus& bus) override;
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   bool supportsAsyncDisplay() const override { return true; }
+  // A FAST writes `prev` into the old plane every time and keeps no copy of its own (displayStart()).
+  FastBaseline fastBaseline() const override { return FastBaseline::HostFrame; }
   bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   void displayFinish(EpdBus& bus, const uint8_t* fb) override;
   GrayscaleCapabilities grayscaleCapabilities(GrayscaleMode mode = GrayscaleMode::Overlay) const override {
