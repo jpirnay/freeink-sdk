@@ -611,12 +611,20 @@ void FreeInkDisplay::returnBuildStorage() {
 }
 
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
+namespace {
+// The driver says its FAST without a previous frame diffs against the previous-frame plane.
+bool fastDiffsOldPlane(const PanelDriver* driver) {
+  return driver != nullptr && driver->fastBaseline() == PanelDriver::FastBaseline::OldPlane;
+}
+}  // namespace
+
 // Secondary-buffer release/realloc is available on every dual-buffer build, not
 // just PSRAM ones: CrossPoint's C3 (no PSRAM) lends the ~48-52 KB secondary
 // buffer out of internal DRAM during chapter compilation. allocFrameBufferStorage()
 // is PSRAM-first with a malloc fallback, so this is correct with or without PSRAM.
 bool FreeInkDisplay::releaseSecondaryBuffer() {
   if (!frameBufferActive) return false;
+  if (fastDiffsOldPlane(_driver)) keepShownFrameInOldPlane();  // the next FAST then diffs against it, not a HALF
   forgetDisplayedFrame();
   // A deferred refresh is still reading these bytes: the last displayStart + swap parked the
   // displayed frame here, and X3's post-waveform DTM1 sync reads it in displayFinish(). Freeing
@@ -690,6 +698,7 @@ bool FreeInkDisplay::hasSecondaryBuffer() const { return frameBufferActive != nu
 
 uint8_t* FreeInkDisplay::borrowSecondaryBuffer(size_t* size) {
   if (!frameBufferActive || _secondaryLent) return nullptr;
+  if (fastDiffsOldPlane(_driver)) keepShownFrameInOldPlane();  // as in releaseSecondaryBuffer()
   forgetDisplayedFrame();
   // A deferred refresh is still reading these bytes (the last displayStart +
   // swap parked the displayed frame here; X3's post-waveform DTM1 sync reads
@@ -759,11 +768,22 @@ void FreeInkDisplay::noteLentFrameShown() {
 #endif
 }
 
-// A FAST reads the plane here (fastRefreshNeedsHostFrame()), and once the secondary is lent the plane is the only
-// record of the frame on the glass the next FAST could diff against.
+// Once the secondary is lent or released, the previous-frame plane is the only record of the frame on the glass the
+// next FAST could diff against (resolveBaseline()), for a driver whose FAST reads that plane. Never with RAM ping-pong
+// on: the plane is current after every refresh. Not while the secondary is a frame nobody vouches for: the plane then
+// stays as tracked, and the next FAST runs on it where it is current or as a HALF. A borrow and a release seed only for
+// a driver that says OldPlane; a lend also for one on the X4's boards that says nothing, as it did before they said.
 void FreeInkDisplay::keepShownFrameInOldPlane() {
-  if (!_driver || !fastRefreshNeedsHostFrame() || _oldPlaneCurrent || !_activeHoldsDisplayed || !frameBufferActive)
-    return;
+  if (!_driver || _oldPlaneCurrent || !_activeHoldsDisplayed || !frameBufferActive) return;
+  switch (_driver->fastBaseline()) {
+    case PanelDriver::FastBaseline::OldPlane:
+      break;
+    case PanelDriver::FastBaseline::HostFrame:
+      return;  // its FAST writes the host frame into the plane every time
+    case PanelDriver::FastBaseline::Unstated:
+      if (!fastRefreshNeedsHostFrame()) return;
+      break;
+  }
   DisplayPmLock pmLock;
   syncPendingAsync();  // never write the plane while a waveform reads it
   if (_inverted) invertBytes(frameBufferActive, bufferSize);
