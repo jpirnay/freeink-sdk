@@ -1523,7 +1523,7 @@ void Ssd1677Driver::loadLut(EpdBus& bus, const unsigned char* data, const int si
 void Ssd1677Driver::enableRamPingPong(EpdBus& bus) {
 #if FREEINK_DEVICE_X4
   _ramPingPong = false;  // until this begin()'s read says otherwise
-  if (BoardConfig::ACTIVE.board != BoardConfig::Board::XteinkX4 || _cfg.piccoWaveforms) return;
+  if (!BoardConfig::ACTIVE.display.sdaReadable) return;
   uint8_t first[DISPLAY_OPTION_LEN] = {};
   if (!readDisplayOptions(bus, first)) {
     EPD_LOG("[%u] [EPD] SSD1677 display options unreadable, RAM ping-pong left as is\n",
@@ -1646,7 +1646,7 @@ bool Ssd1677Driver::readStream(EpdBus& bus, uint8_t cmd, uint8_t dummy, uint32_t
 bool Ssd1677Driver::Diagnostics::readPlane(EpdBus& bus, bool previousFrame, Sink sink, void* ctx) {
 #if FREEINK_DEVICE_X4
   Ssd1677Driver& d = _driver;
-  if (BoardConfig::ACTIVE.board != BoardConfig::Board::XteinkX4 || d._cfg.piccoWaveforms || !sink) return false;
+  if (!BoardConfig::ACTIVE.display.sdaReadable || !sink) return false;
   bus.waitBusy(" plane read");
   d.setRamArea(bus, 0, 0, d._w, d._h);
   bus.cmd(CMD_READ_RAM_OPTION);
@@ -1670,7 +1670,7 @@ bool Ssd1677Driver::Diagnostics::readPlane(EpdBus& bus, bool previousFrame, Sink
 bool Ssd1677Driver::Diagnostics::setRamPingPong(EpdBus& bus, bool on) {
 #if FREEINK_DEVICE_X4
   Ssd1677Driver& d = _driver;
-  if (BoardConfig::ACTIVE.board != BoardConfig::Board::XteinkX4 || d._cfg.piccoWaveforms) return false;
+  if (!BoardConfig::ACTIVE.display.sdaReadable) return false;
   uint8_t options[DISPLAY_OPTION_LEN] = {};
   if (!d.readDisplayOptions(bus, options)) return false;
   uint8_t record[DISPLAY_OPTION_LEN - 1];

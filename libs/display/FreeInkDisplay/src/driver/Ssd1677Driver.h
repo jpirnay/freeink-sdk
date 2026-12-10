@@ -201,10 +201,12 @@ class Ssd1677Driver : public PanelDriver {
   void writeGrayRam(EpdBus& bus, uint8_t command, const uint8_t* data, uint16_t len);
   void parkBorderForCustomLut(EpdBus& bus);
   void initController(EpdBus& bus);
-  // X4 only: reads the display options (0x2D) and turns RAM ping-pong on when the panel's OTP leaves it off.
+  // Reads the display options (0x2D) where the board's SDA reads back (DisplayPins::sdaReadable; X4 builds only) and
+  // turns RAM ping-pong on when the panel's OTP leaves it off.
   void enableRamPingPong(EpdBus& bus);
   bool _ramPingPong = false;  // read back on: set in OTP, or set by enableRamPingPong()
-  // Half-duplex 4-wire register read; X4 only, false elsewhere. The caller holds the bus lock.
+  // Half-duplex 4-wire register read where the board's SDA reads back (X4 builds only); false elsewhere. The caller
+  // holds the bus lock.
   bool readRegister(EpdBus& bus, uint8_t cmd, uint8_t* out, uint8_t len);
   // The 11 bytes of 0x2D, read twice; false unless both reads agree and something drove SDA.
   bool readDisplayOptions(EpdBus& bus, uint8_t* options);

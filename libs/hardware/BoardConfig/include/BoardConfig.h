@@ -648,6 +648,10 @@ struct DisplayPins {
   int8_t rst;
   int8_t busy;
   int8_t powerEnable;
+  // The panel's SDA is wired straight to `mosi`, so with MOSI released the controller can drive it: register and RAM
+  // reads over the SSD1677's 4-wire read. Set where the driver reads the panel back: the X4 (its display options at
+  // each begin).
+  bool sdaReadable = false;
 };
 
 struct SdPins {
@@ -1213,7 +1217,7 @@ constexpr BoardProfile XTEINK_X4 = {Board::XteinkX4,
                                     DisplayController::SSD1677,
                                     800,
                                     480,
-                                    {8, 10, 21, 4, 5, 6, PIN_UNASSIGNED},
+                                    {8, 10, 21, 4, 5, 6, PIN_UNASSIGNED, true},
                                     FREEINK_X4_DISPLAY_SPI_HZ,  // displaySpiHz — see FREEINK_X4_OVERCLOCK_SPI above
                                     {PIN_UNASSIGNED, 7, PIN_UNASSIGNED, 12, PIN_UNASSIGNED, false, 0},
                                     {0, 1, 2, 3, 4, 5, 3, false},
