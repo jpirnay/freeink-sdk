@@ -324,6 +324,13 @@ void Uc8279cA4Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, const Grays
   _cleanupPage = fallback != RefreshMode::Fast;
 }
 
+void Uc8279cA4Driver::displayGrayFrame(EpdBus& bus, const uint8_t* fb, const RefreshMode mode, const bool turnOff) {
+  // beginGrayscale() stashes the page; the gray pass then folds the staged masks onto it. With no memory for
+  // either, one of the two shows the page B/W.
+  beginGrayscale(bus, fb, GrayscaleMode::Overlay, mode, turnOff);
+  displayGray(bus, fb, turnOff, nullptr, /*factoryMode=*/false);
+}
+
 void Uc8279cA4Driver::writeGrayscalePlaneStrip(EpdBus& bus, const GrayPlane plane, const uint8_t* rows,
                                                const uint16_t yStart, const uint16_t numRows) {
   (void)bus;

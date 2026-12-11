@@ -268,6 +268,34 @@ int main(int argc, char** argv) {
     for (size_t i = 0; i < bytes; ++i) assert(bus.newAtRefresh[(551 - i / 96) * 96 + i % 96] == page[i]);
   }
   {
+    // One-pass text: the host stages the masks and hands over the B/W page, and the page goes out as the
+    // same Gray3 transition an announced overlay makes: one refresh, no controller reset.
+    assert(driver.supportsOnePassText() && !driver.supportsGrayFrame() && "only the host's switch turns it on");
+    driver.setOnePassText(true);
+    assert(driver.supportsGrayFrame());
+    const auto onePass = [&](RefreshMode mode) {
+      driver.copyGrayscaleLsb(bus, lsbMask.data());
+      driver.copyGrayscaleMsb(bus, msbMask.data());
+      driver.displayGrayFrame(bus, page.data(), mode, false);
+    };
+    driver.display(bus, bw.data(), nullptr, RefreshMode::Fast, false);
+    auto before = bus.refreshes;
+    onePass(RefreshMode::Fast);
+    assert(bus.refreshes == before + 2 && "after a B/W screen the page's base clears that screen first");
+    before = bus.refreshes;
+    const auto settings = bus.panelSettings;
+    onePass(RefreshMode::Fast);
+    assert(bus.refreshes == before + 1 && bus.panelSettings == settings && bus.interval == 0x00 &&
+           "a page turn is one refresh");
+    assert(bus.oldAtRefresh[physical0] == 0b01100000 && bus.newAtRefresh[physical0] == 0x00 &&
+           "ink re-driven, the gray pixel already there and white hold");
+    before = bus.refreshes;
+    onePass(RefreshMode::Half);
+    assert(bus.refreshes == before + 2 && "a cleanup page shows its inverse first");
+    driver.setOnePassText(false);
+    assert(!driver.supportsGrayFrame());
+  }
+  {
     // A caller that shows the base with a plain display() and never announces
     // the overlay (image pages) still gets a Gray3 page on that base.
     driver.display(bus, page.data(), nullptr, RefreshMode::Half, false);

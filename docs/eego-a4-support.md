@@ -88,6 +88,12 @@ stashed base is shown first with a full B/W refresh, which clears the previous
 screen (after a fast one it showed in the black areas of the gray pages that
 followed), and the Gray3 refresh follows from that base.
 
+One-pass text (`supportsOnePassText()`) is this same path for a host that pushes
+a page and its masks together: `displayGrayFrame()` stashes the page and runs
+the gray pass, so a page turn is one refresh. A host that instead paints the
+B/W page first and adds the gray afterwards resets the controller twice a page,
+because the B/W paint leaves the Gray3 session.
+
 Full images (absolute/direct planes) follow the stock V1.0.3 lockscreen
 sequence. First a pre-clear in the B/W session: black to DTM2, no DTM1 write,
 and two refreshes with the GC waveform at half its frame counts. Then the
