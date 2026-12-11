@@ -471,6 +471,9 @@ FreeInkDisplay::RefreshMode FreeInkDisplay::resolveReleasedMode(RefreshMode mode
 // that plane while oldPlaneCurrent(). With neither it runs as a HALF: slower, never a guess (Witch Reader #1067's
 // stacked pages were FASTs diffed against a frame that was not the glass). So a release, a lend and its return need
 // nothing from the host to keep FAST correct, and the fast-diff opt-in and the one-shot after a return decide nothing.
+// Where the controller keeps that plane itself (OldPlaneKept) the plane comes first: a FAST while it is current gets no
+// host frame even with the secondary at hand, so the plane is never written from the host and the glass owes nothing to
+// the secondary; where it is not current the secondary loads it, and the controller keeps it from then on.
 // A driver that has not said what it diffs against (PanelDriver::fastBaseline()) keeps the rules from before: on the
 // X4 panel selection a FAST while released turns HALF unless the host opted in (setSingleBufferFastDiff), and after a
 // return the one-shot diffs against the plane unchecked.
@@ -484,14 +487,25 @@ FreeInkDisplay::RefreshMode FreeInkDisplay::resolveBaseline(RefreshMode mode, co
   }
   _redBaselineAuthoritative = false;  // what the one-shot assumed, the plane's tracking now knows
   *prev = frameBufferActive;          // as for any HALF or FULL; a FAST below gets it only while it is the glass
-  if (mode != FAST_REFRESH || (frameBufferActive && _activeHoldsDisplayed)) return mode;
-  if (model == PanelDriver::FastBaseline::OldPlane && _oldPlaneCurrent) {
+  if (mode != FAST_REFRESH) return mode;
+  const bool diffsOldPlane = model != PanelDriver::FastBaseline::HostFrame;
+  if (model == PanelDriver::FastBaseline::OldPlaneKept && _oldPlaneCurrent) {
+    *prev = nullptr;
+    return mode;
+  }
+  if (frameBufferActive && _activeHoldsDisplayed) return mode;
+  if (diffsOldPlane && _oldPlaneCurrent) {
     *prev = nullptr;
     return mode;
   }
 #else
-  if (model == PanelDriver::FastBaseline::Unstated || mode != FAST_REFRESH || *prev != nullptr) return mode;
-  if (model == PanelDriver::FastBaseline::OldPlane && _oldPlaneCurrent) return mode;
+  if (model == PanelDriver::FastBaseline::Unstated || mode != FAST_REFRESH) return mode;
+  if (model == PanelDriver::FastBaseline::OldPlaneKept && _oldPlaneCurrent) {
+    *prev = nullptr;  // the async shadow too: the plane is the baseline
+    return mode;
+  }
+  if (*prev != nullptr) return mode;
+  if (model != PanelDriver::FastBaseline::HostFrame && _oldPlaneCurrent) return mode;
 #endif
   return HALF_REFRESH;
 }
@@ -614,7 +628,16 @@ void FreeInkDisplay::returnBuildStorage() {
 namespace {
 // The driver says its FAST without a previous frame diffs against the previous-frame plane.
 bool fastDiffsOldPlane(const PanelDriver* driver) {
-  return driver != nullptr && driver->fastBaseline() == PanelDriver::FastBaseline::OldPlane;
+  if (driver == nullptr) return false;
+  switch (driver->fastBaseline()) {
+    case PanelDriver::FastBaseline::OldPlane:
+    case PanelDriver::FastBaseline::OldPlaneKept:
+      return true;
+    case PanelDriver::FastBaseline::Unstated:
+    case PanelDriver::FastBaseline::HostFrame:
+      return false;
+  }
+  return false;
 }
 }  // namespace
 
@@ -777,6 +800,7 @@ void FreeInkDisplay::keepShownFrameInOldPlane() {
   if (!_driver || _oldPlaneCurrent || !_activeHoldsDisplayed || !frameBufferActive) return;
   switch (_driver->fastBaseline()) {
     case PanelDriver::FastBaseline::OldPlane:
+    case PanelDriver::FastBaseline::OldPlaneKept:  // only where it is behind; from then on the controller keeps it
       break;
     case PanelDriver::FastBaseline::HostFrame:
       return;  // its FAST writes the host frame into the plane every time
@@ -1145,10 +1169,14 @@ void FreeInkDisplay::displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t 
 #ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
   _driver->displayWindow(_bus, frameBuffer, nullptr, x, y, w, h, turnOffScreen);
   _shadowValid = false;
-#else
-  _driver->displayWindow(_bus, frameBuffer, frameBufferActive, x, y, w, h, turnOffScreen);
-#endif
   _oldPlaneCurrent = false;  // not tracked through a window's refresh
+#else
+  // A controller that keeps the plane gets the whole frame and no host frame while the plane is current (the driver
+  // sends a full-frame FAST then), so the secondary, which this window does not vouch for, is never read.
+  const bool keptPlane = _oldPlaneCurrent && trustsRamPingPong();
+  _driver->displayWindow(_bus, frameBuffer, keptPlane ? nullptr : frameBufferActive, x, y, w, h, turnOffScreen);
+  _oldPlaneCurrent = keptPlane;  // otherwise not tracked through a window's refresh
+#endif
 }
 
 bool FreeInkDisplay::supportsGrayFrame() const {
@@ -1780,9 +1808,20 @@ void FreeInkDisplay::grayscaleRevert() {
 
 bool FreeInkDisplay::ramPingPongOn() const { return _driver && _driver->oldPlaneFollowsRefresh(); }
 
-#if FREEINK_PLANE_DIAGNOSTICS
 bool FreeInkDisplay::fastRefreshNeedsHostFrame() const { return _panelSel == PanelSel::X4 && !trustsRamPingPong(); }
 
+bool FreeInkDisplay::setTrustRamPingPong(bool on) {
+  if (!_driver) return false;
+  syncPendingAsync();  // a sync the refresh in flight owes is paid as it was decided
+  _driver->setTrustRamPingPong(on);
+  return trustsRamPingPong();
+}
+
+bool FreeInkDisplay::trustsRamPingPong() const {
+  return _driver && _driver->fastBaseline() == PanelDriver::FastBaseline::OldPlaneKept;
+}
+
+#if FREEINK_PLANE_DIAGNOSTICS
 bool FreeInkDisplay::readControllerPlane(bool previousFrame, PlaneSink sink, void* ctx) {
   PlaneDiagnostics* diagnostics = _driver ? _driver->planeDiagnostics() : nullptr;
   if (!diagnostics || !sink) return false;
@@ -1801,23 +1840,17 @@ bool FreeInkDisplay::setRamPingPong(bool on) {
   return diagnostics->setRamPingPong(_bus, on);
 }
 
-bool FreeInkDisplay::setTrustRamPingPong(bool on) {
+bool FreeInkDisplay::setTrustEvenIfOff(bool on) {
   PlaneDiagnostics* diagnostics = _driver ? _driver->planeDiagnostics() : nullptr;
   if (!diagnostics) return false;
-  syncPendingAsync();  // a deferred sync owed by the refresh in flight is still paid
-  diagnostics->setTrustRamPingPong(on);
-  return diagnostics->trustsRamPingPong();
-}
-
-bool FreeInkDisplay::trustsRamPingPong() const {
-  const PlaneDiagnostics* diagnostics = _driver ? _driver->planeDiagnostics() : nullptr;
-  return diagnostics && diagnostics->trustsRamPingPong();
+  syncPendingAsync();
+  diagnostics->setTrustEvenIfOff(on);
+  return true;
 }
 #else
 bool FreeInkDisplay::readControllerPlane(bool, PlaneSink, void*) { return false; }
 bool FreeInkDisplay::setRamPingPong(bool) { return false; }
-bool FreeInkDisplay::setTrustRamPingPong(bool) { return false; }
-bool FreeInkDisplay::trustsRamPingPong() const { return false; }
+bool FreeInkDisplay::setTrustEvenIfOff(bool) { return false; }
 #endif
 
 void FreeInkDisplay::setCustomLUT(bool enabled, const unsigned char* lutData) {

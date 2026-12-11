@@ -653,11 +653,25 @@ static void testFastBaselineModel() {
   piccoConfig.piccoWaveforms = true;
   Ssd1677Driver picco(piccoConfig);
   assert(picco.fastBaseline() == Model::Unstated);
+  // Ping-pong read back on: the controller keeps RED, and the driver says so unless a host turns the trust off.
+  plain._ramPingPong = true;
+  assert(plain.fastBaseline() == Model::OldPlaneKept);
+  plain.setTrustRamPingPong(false);
+  assert(plain.fastBaseline() == Model::OldPlane);
+  plain.setTrustRamPingPong(true);
+  assert(plain.fastBaseline() == Model::OldPlaneKept);
+  picco._ramPingPong = true;  // never set on the Picco; its waveforms would not read RED as the old frame anyway
+  assert(picco.fastBaseline() == Model::Unstated);
   Uc8179Driver uc8179;
   Uc8279X4Driver uc8279;
   BwOnlyDriver bw;
   assert(uc8179.fastBaseline() == Model::Unstated && uc8279.fastBaseline() == Model::Unstated);
   assert(bw.fastBaseline() == Model::Unstated);
+  for (PanelDriver* other : {static_cast<PanelDriver*>(&uc8179), static_cast<PanelDriver*>(&uc8279),
+                             static_cast<PanelDriver*>(&bw)}) {
+    other->setTrustRamPingPong(true);  // nothing to trust there
+    assert(other->fastBaseline() == Model::Unstated);
+  }
 }
 
 static void testAbsolutePipeline() {
@@ -1651,18 +1665,21 @@ static Bytes glassAfter(const EpdBus& bus, bool* differential = nullptr) {
 
 // The X4 (C3) as Witch Reader drives it: the SSD1677 profile, both buffers or one, and the host's frames.
 // `pingPong` is the panel's RAM ping-pong, which the replay models and the driver is told as its read-back would have
-// told it (enableRamPingPong() is not built for the host).
+// told it (enableRamPingPong() is not built for the host). `trust` leaves RED to the controller where ping-pong reads
+// on (FastBaseline::OldPlaneKept), as a device does unless a host turns it off; off, the rig drives the host's RED
+// writes, which the cases before the trust were written for.
 struct X4Rig {
   BoardConfig::Board savedBoard = BoardConfig::ACTIVE.board;
   Ssd1677Driver driver;
   FreeInkDisplay display{12, 11, 13, 18, 14, 6};
   bool pingPong;
-  explicit X4Rig(bool pp = false) : pingPong(pp) {
+  explicit X4Rig(bool pp = false, bool trust = false) : pingPong(pp) {
     BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4;
     display._driver = &driver;
     display.begin();
     driver._ramPingPong = pp;
-    assert(display.fastRefreshNeedsHostFrame());
+    driver.setTrustRamPingPong(trust);
+    assert(display.fastRefreshNeedsHostFrame() == !(pp && trust));
   }
   ~X4Rig() {
     display.releaseBuffers();
@@ -2444,37 +2461,37 @@ static void testSingleBufferAsyncBaseline() {
 }
 #endif
 
-#if FREEINK_PLANE_DIAGNOSTICS
-// The ping-pong experiment (setTrustRamPingPong): the host writes only the new frame, and treats the X4 as the X3. On
-// a panel that copies BW into RED after each mode-2 update, as the driver read the bit, the baseline holds through
-// the paths a reader takes; on one that does not, it breaks at the second FAST. That second case is what the device's
-// plane read-back has to rule out before the trust could ship.
+// The controller keeps RED (ping-pong read back on, trusted: FastBaseline::OldPlaneKept). The host writes only the new
+// frame, keeps nothing for the panel's sake, and treats the X4 as the X3. On a panel that swaps the planes after each
+// mode-2 update, as the X4 on the camera stand did, the baseline holds through the paths a reader takes; on one that
+// does not, it breaks at the second FAST: the fault the stand had to be able to show before the trust could ship.
 static unsigned planesWritten(const EpdBus& bus) { return writesOf(bus, 0x24) + writesOf(bus, 0x26); }
 
 static void testTrustRamPingPong() {
   const auto before = frame(171), a = frame(172), b = frame(173), c = frame(174), d = frame(175);
   {  // Nothing to trust: ping-pong reads off.
-    X4Rig x4(false);
+    X4Rig x4(false, true);
     assert(!x4.display.ramPingPongOn());
     assert(!x4.display.setTrustRamPingPong(true));
     assert(!x4.display.trustsRamPingPong() && x4.display.fastRefreshNeedsHostFrame());
   }
+#if FREEINK_PLANE_DIAGNOSTICS
   {  // The host has no controller to read or set.
-    X4Rig x4(true);
+    X4Rig x4(true, true);
     assert(x4.display.ramPingPongOn());
     assert(!x4.display.setRamPingPong(false) && x4.display.ramPingPongOn());
     const auto never = [](void*, const uint8_t*, uint16_t) { assert(false); };
     assert(!x4.display.readControllerPlane(true, never, nullptr));
   }
+#endif
   for (bool works : {true, false}) {
-    X4Rig x4(true);
+    X4Rig x4(true, true);
     EpdBus& bus = x4.display._bus;
-    assert(x4.display.setTrustRamPingPong(true));
     assert(x4.display.trustsRamPingPong() && !x4.display.fastRefreshNeedsHostFrame());
     x4.push(before, FreeInkDisplay::HALF_REFRESH);
     unsigned planes = planesWritten(bus);
     x4.push(a, FreeInkDisplay::FAST_REFRESH);
-    assert(planesWritten(bus) == planes + 1);  // the new frame, and nothing after the waveform
+    assert(planesWritten(bus) == planes + 1);  // the new frame, though the secondary holds the glass, and nothing after
     planes = planesWritten(bus);
     x4.pushAsync(b);
     assert(planesWritten(bus) == planes + 1);
@@ -2501,10 +2518,41 @@ static void testTrustRamPingPong() {
     else
       assert(r.untrusted > 0);
   }
-  {  // Switched off, or ping-pong read off since: the host frame is back.
-    X4Rig x4(true);
+#ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
+  {  // The facade does not know the plane current (an aborted post-refresh): the secondary loads it, once.
+    X4Rig x4(true, true);
     EpdBus& bus = x4.display._bus;
-    assert(x4.display.setTrustRamPingPong(true));
+    x4.push(before, FreeInkDisplay::HALF_REFRESH);
+    x4.push(a, FreeInkDisplay::FAST_REFRESH);
+    x4.display.abortPostRefresh();
+    assert(!x4.oldPlaneCurrent());
+    const unsigned red = writesOf(bus, 0x26);
+    x4.push(b, FreeInkDisplay::FAST_REFRESH);
+    assert(writesOf(bus, 0x26) == red + 1 && x4.oldPlaneCurrent());
+    x4.push(c, FreeInkDisplay::FAST_REFRESH);
+    assert(writesOf(bus, 0x26) == red + 1);  // the controller keeps it again from then on
+    expectBaseline(x4.replay(), c, false);
+  }
+  {  // A window: BW holds the frame before the one on the glass, so the whole frame goes out, with no host frame.
+    X4Rig x4(true, true);
+    EpdBus& bus = x4.display._bus;
+    x4.push(before, FreeInkDisplay::HALF_REFRESH);
+    x4.push(a, FreeInkDisplay::FAST_REFRESH);
+    Bytes patched = a;
+    for (unsigned row = 40; row < 140; ++row)
+      for (unsigned col = 10; col < 30; ++col) patched[row * 100 + col] = uint8_t(~patched[row * 100 + col]);
+    const unsigned red = writesOf(bus, 0x26), bw = writesOf(bus, 0x24);
+    x4.draw(patched);
+    x4.display.displayWindow(80, 40, 160, 100, false);
+    const Ssd1677Replay r = x4.replay();
+    assert(r.untrusted == 0 && r.glass == patched && r.lastDifferential);
+    assert(writesOf(bus, 0x26) == red && writesOf(bus, 0x24) == bw + 1);
+    assert(x4.oldPlaneCurrent());
+  }
+#endif
+  {  // Switched off, or ping-pong read off since: the host frame is back, as before the trust.
+    X4Rig x4(true, true);
+    EpdBus& bus = x4.display._bus;
     x4.driver._ramPingPong = false;  // as setRamPingPong(false) reads back
     assert(!x4.display.trustsRamPingPong() && x4.display.fastRefreshNeedsHostFrame());
     x4.driver._ramPingPong = true;
@@ -2516,8 +2564,20 @@ static void testTrustRamPingPong() {
     assert(planesWritten(bus) > planes + 1);  // RED from the host frame, or synced after the waveform
     expectBaseline(x4.replay(), a, false);
   }
-}
+#if FREEINK_PLANE_DIAGNOSTICS
+  {  // The fault the camera test needs: trusted with ping-pong off, nothing keeps RED, and the second FAST diffs
+     // against the frame before.
+    X4Rig x4(false, true);
+    assert(x4.display.setTrustEvenIfOff(true));
+    assert(x4.display.trustsRamPingPong() && !x4.display.fastRefreshNeedsHostFrame());
+    x4.push(before, FreeInkDisplay::HALF_REFRESH);
+    x4.push(a, FreeInkDisplay::FAST_REFRESH);
+    x4.push(b, FreeInkDisplay::FAST_REFRESH);
+    assert(x4.replay().untrusted > 0);
+    assert(x4.display.setTrustEvenIfOff(false) && !x4.display.trustsRamPingPong());
+  }
 #endif
+}
 
 // Upstream's bounds test for the facade's windowed gray update, on a driver that offers one: this fork's
 // UC8179 keeps its single push and does not take upstream's window update (resync 2026-11-27).
@@ -3317,8 +3377,6 @@ int main(int argc, char** argv) {
 #else
   testSingleBufferAsyncBaseline();
 #endif
-#if FREEINK_PLANE_DIAGNOSTICS
   testTrustRamPingPong();
-#endif
   std::puts("Pro plane bytes, transaction counts, clean refreshes, power state and async frame ownership passed");
 }
