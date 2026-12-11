@@ -65,6 +65,14 @@ uint8_t ucVcomFromHistory(const uint8_t fallback) {
   return ucvcom::median3(history.readings[0], history.readings[1], history.readings[2]);
 }
 
+bool ucVcomWantsReading() {
+  nvs_handle_t nvs;
+  if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &nvs) != ESP_OK) return true;  // no namespace yet: nothing recorded
+  const VcomHistory history = loadHistory(nvs);
+  nvs_close(nvs);
+  return history.count < 3;
+}
+
 bool ucRecordVcomReading(EpdBus& bus) {
   const unsigned long start = millis();
   bus.cmdData(CMD_AUTO_MEASURE_VCOM, &AUTO_MEASURE_START, 1);
@@ -73,6 +81,7 @@ bool ucRecordVcomReading(EpdBus& bus) {
   const unsigned long runMs = millis() - start;
   uint8_t value = 0;
   bus.readHalfDuplex(CMD_VCOM_VALUE, &value, 1);
+  Serial.printf("[%lu] [EPD] VCOM reading 0x%02X in %lu ms\n", millis(), value, runMs);
   if (!ucvcom::validReading(value, runMs)) return false;
   nvs_handle_t nvs;
   if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs) != ESP_OK) return false;

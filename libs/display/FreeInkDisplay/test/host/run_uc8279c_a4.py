@@ -118,6 +118,7 @@ unsigned vcomRecords = 0;
 uint8_t ucMeasuredVcomDc(EpdBus&, uint8_t) { return 0x3c; }
 uint8_t ucVcomFromHistory(uint8_t) { return 0x3c; }
 bool ucRecordVcomReading(EpdBus&) { ++vcomRecords; return true; }
+bool ucVcomWantsReading() { return vcomRecords < 3; }
 }
 """)
     exe = root / "test_uc8279c_a4"

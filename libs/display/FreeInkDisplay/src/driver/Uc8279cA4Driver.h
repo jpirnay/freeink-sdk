@@ -19,6 +19,7 @@ class Uc8279cA4Driver : public PanelDriver {
 
   void begin(EpdBus& bus) override;
   void refreshVcom(EpdBus& bus) override;
+  bool wantsVcomReading() const override;
   // Measured with the tuned four-gray waveform (see loadGrayLut): dark and
   // light gray at 0.34 and 0.66 of the way from black to white.
   void imageGrayLevels(uint8_t levels[4]) const override {

@@ -1625,6 +1625,8 @@ void FreeInkDisplay::refreshVcom() {
   _driver->refreshVcom(_bus);
 }
 
+bool FreeInkDisplay::wantsVcomReading() const { return _driver && _driver->wantsVcomReading(); }
+
 void FreeInkDisplay::deepSleep() {
   cancelGrayscalePass();
   DisplayPmLock pmLock;

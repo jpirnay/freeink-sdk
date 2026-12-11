@@ -259,6 +259,8 @@ void Uc8279cA4Driver::refreshVcom(EpdBus& bus) {
   _firstRefreshPending = true;
 }
 
+bool Uc8279cA4Driver::wantsVcomReading() const { return ucVcomWantsReading(); }
+
 void Uc8279cA4Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, const RefreshMode mode,
                               const bool turnOff) {
   (void)prev;

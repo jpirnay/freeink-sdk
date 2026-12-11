@@ -443,6 +443,8 @@ class FreeInkDisplay {
   // Measures and records VCOM_DC on panels that support it (EEGO A4): several
   // seconds, and the image on screen is disturbed, so redraw afterwards.
   void refreshVcom();
+  // True while refreshVcom() has readings left to collect (see PanelDriver::wantsVcomReading).
+  bool wantsVcomReading() const;
   // How light the panel's four image gray levels look (black, dark, light,
   // white; 0 = black, 255 = white). Even spacing when no driver is selected.
   void imageGrayLevels(uint8_t levels[4]) const;

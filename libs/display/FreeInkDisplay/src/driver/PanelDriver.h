@@ -56,6 +56,9 @@ class PanelDriver {
   // takes several seconds and disturbs the image, so the caller redraws the
   // screen afterwards (the sleep image is drawn after it).
   virtual void refreshVcom(EpdBus& bus) { (void)bus; }
+  // True while refreshVcom() has readings left to collect before the panel's own
+  // value is used. A host that only wants the value calls it until this is false.
+  virtual bool wantsVcomReading() const { return false; }
   // How light the four image gray levels (black, dark, light, white) look on
   // the panel, 0 = black to 255 = white, as measured with a gray chart. Image
   // dithering quantizes to these. Unmeasured panels report even spacing.

@@ -33,6 +33,8 @@ constexpr uint8_t median3(uint8_t a, uint8_t b, uint8_t c) {
 // The median of the last three recorded readings, or `fallback` until three exist.
 // Reads NVS only; never measures.
 uint8_t ucVcomFromHistory(uint8_t fallback);
+// True until three readings are recorded. Reads NVS only.
+bool ucVcomWantsReading();
 // Measures VCOM_DC (controller freshly initialized, about 9.3 s) and records the
 // reading when the run is valid. The measurement drives the panel and lightens
 // dark areas, so call it only before the screen is redrawn. Returns true when a

@@ -553,6 +553,7 @@ int main(int argc, char** argv) {
   // Sleep-time VCOM refresh: one recorded reading, the recorded VCOM written,
   // and the next paint behaves as after wake (Gray3 history dropped).
   {
+    assert(vcomRecords == 0 && driver.wantsVcomReading());
     const unsigned recordsBefore = vcomRecords;
     bus.vcom = 0;
     driver.refreshVcom(bus);
@@ -561,6 +562,10 @@ int main(int argc, char** argv) {
     std::vector<uint8_t> page(bytes, 0xff);
     driver.display(bus, page.data(), nullptr, RefreshMode::Fast, false);
     assert(bus.refreshes > refreshesBefore);
+    assert(driver.wantsVcomReading());  // the median takes three
+    driver.refreshVcom(bus);
+    driver.refreshVcom(bus);
+    assert(!driver.wantsVcomReading());
   }
   std::cout << "PASS: A4 FAST cadence, post-AA pixel transitions, retained baseline, explicit cleanup, four-gray and "
                "Gray3 wire encoding, refresh idle hook, stock power hold and wake, idle power-off, sleep-time VCOM refresh, Gray3 codes against "
