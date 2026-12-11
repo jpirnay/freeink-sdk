@@ -45,6 +45,7 @@ The original pin map and controller details came from stock-firmware analysis
 | Deep sleep | send controller `0xE0 = 0x88`, float SDA/SCL, hold GPIO 3 (touch RST) low |
 | Frontlight | Optional LM3630A at I²C 0x36 on SDA 2 / SCL 1, enable GPIO 12; runtime-probed by `FrontlightManager` through `BoardProfile::i2cFrontlight`. |
 | UI scale | 1.2 |
+| Visible area | The case covers 9 to 12 px of the glass along the left, right and top edges, and its corners reach 18 to 24 px in along the diagonal (a radius of about 35 px): read off a ruler picture on one unit. Hence the 12 px side insets and the 40 px corner clearance. |
 
 ### Refresh behaviour
 

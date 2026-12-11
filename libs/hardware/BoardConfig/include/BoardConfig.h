@@ -1890,7 +1890,7 @@ constexpr BoardProfile EEGO_A4 = {
     0,    // displayControllerVariant (UC8279C, not probed)
     // Straight-edge clearance; the rounded corners are cornerRadius below.
     // {top, right, bottom, left}
-    {24, 8, 16, 8},
+    {24, 12, 16, 12},
     // Charger STAT GPIO11 is driven HIGH while charging, like the X4 Pro
     // (hardware verified: with the active-low default the charging indicator
     // lit only when USB was unplugged).
@@ -1900,7 +1900,7 @@ constexpr BoardProfile EEGO_A4 = {
     {I2cFrontlightController::Lm3630a, 2, 1, 400000, 0x36, 12},
     {},  // haptic: none
     6,    // headerOffsetY: header band top edge 6px lower
-    24,   // cornerRadius
+    40,   // cornerRadius: measured on a unit, see docs/eego-a4-support.md
     8,    // tabBarOffsetY
     80,   // tabBarHeightPct
     80,   // tabBarWidthPct
