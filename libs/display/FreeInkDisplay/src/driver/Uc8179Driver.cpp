@@ -40,6 +40,12 @@ constexpr uint8_t kRestTextUc8179[210] = {
 
 namespace freeink {
 namespace {
+// The X4 Pro and the X4 Classic: their stock firmware drives this controller with the same commands and waveforms, so
+// the text and picture waveforms tuned on an X4 Pro are used on both. An X4 with a UC8179 is a panel of its own.
+bool isXteinkS3Panel() {
+  return BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic();
+}
+
 // UC8179 command set (UC8179 datasheet + OEM UC8179_800x480 stream, via Ghidra).
 constexpr uint8_t CMD_PANEL_SETTING = 0x00;       // PSR
 constexpr uint8_t CMD_POWER_OFF = 0x02;           // POF
@@ -864,7 +870,7 @@ void Uc8179Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
 
 #if FREEINK_ONE_PASS_TEXT_AA
 bool Uc8179Driver::supportsOnePassText() const {
-  return BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro && _w == 800 && _h == 480;
+  return isXteinkS3Panel() && _w == 800 && _h == 480;
 }
 
 void Uc8179Driver::setOnePassText(const bool on) {
@@ -1053,7 +1059,7 @@ bool Uc8179Driver::displayGray8Canvas(EpdBus& bus, const RefreshMode mode, const
   return displayGray16Image(bus, _gray8Canvas, mode, turnOff);
 }
 
-bool Uc8179Driver::supportsGray16Image() const { return BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro; }
+bool Uc8179Driver::supportsGray16Image() const { return isXteinkS3Panel(); }
 
 bool Uc8179Driver::displayGray16Image(EpdBus& bus, const uint8_t* levels, const RefreshMode mode, const bool turnOff) {
   (void)mode;     // the levels were measured on a full-refresh base, so the base is always one
