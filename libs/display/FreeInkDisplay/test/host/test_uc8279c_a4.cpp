@@ -6,6 +6,11 @@
 #include <vector>
 
 #include "driver/Uc8279cA4Driver.h"
+#include "driver/UcVcom.h"
+
+namespace freeink {
+extern unsigned vcomRecords;
+}
 #include "esp_heap_caps.h"
 
 int main(int argc, char** argv) {
@@ -15,8 +20,17 @@ int main(int argc, char** argv) {
   std::vector<uint8_t> bw(bytes, 0xff), gray(bytes, 0xaa);
   EpdBus bus;
   auto& driver = uc8279cA4Driver();
+  // Reading checks: a window around stock 0x32, a normal-length run, median of three.
+  static_assert(ucvcom::validReading(0x3c, 9281) && ucvcom::validReading(0x32, 9310));
+  static_assert(!ucvcom::validReading(0x00, 9281) && !ucvcom::validReading(0x01, 9201));
+  static_assert(!ucvcom::validReading(0x10, 9281) && !ucvcom::validReading(0x50, 9281));
+  static_assert(!ucvcom::validReading(0x3c, 40) && !ucvcom::validReading(0x3c, 30000));
+  static_assert(ucvcom::median3(0x3c, 0x3d, 0x3c) == 0x3c && ucvcom::median3(0x30, 0x46, 0x3a) == 0x3a);
+  static_assert(ucvcom::median3(0x28, 0x3c, 0x3d) == 0x3c && ucvcom::median3(0x3d, 0x28, 0x3c) == 0x3c);
+
   driver.begin(bus);
-  assert(bus.vcom == 0x32 && "B/W initialization must retain stock VCOM for idle stability");
+  assert(bus.vcom == 0x3c && "B/W initialization must use the recorded VCOM");
+  assert(vcomRecords == 0 && "wake must not measure");
 
   // A real reader AA turn: base -> gray masks -> restore base -> different page.
   // The target differs from both the old base and the gray selector planes.
@@ -84,7 +98,7 @@ int main(int argc, char** argv) {
       if (cleanup) driver.cleanupGrayscaleBuffers(bus, bw.data());
       for (auto& b : bw) b = static_cast<uint8_t>(b ^ 0x33);
       driver.display(bus, bw.data(), nullptr, RefreshMode::Fast, page == 2);
-      assert(bus.vcom == 0x32 && "returning from grayscale must retain stock B/W VCOM");
+      assert(bus.vcom == 0x3c && "returning from grayscale must keep the measured VCOM");
       assert(bus.interval == 0xd7 && bus.lutBytes == 49 && "post-AA FAST request was promoted to FULL");
       for (size_t i = 0; i < bytes; ++i) {
         const auto physical = (551 - i / 96) * 96 + i % 96;
@@ -268,6 +282,34 @@ int main(int argc, char** argv) {
     for (size_t i = 0; i < bytes; ++i) assert(bus.newAtRefresh[(551 - i / 96) * 96 + i % 96] == page[i]);
   }
   {
+    // One-pass text: the host stages the masks and hands over the B/W page, and the page goes out as the
+    // same Gray3 transition an announced overlay makes: one refresh, no controller reset.
+    assert(driver.supportsOnePassText() && !driver.supportsGrayFrame() && "only the host's switch turns it on");
+    driver.setOnePassText(true);
+    assert(driver.supportsGrayFrame());
+    const auto onePass = [&](RefreshMode mode) {
+      driver.copyGrayscaleLsb(bus, lsbMask.data());
+      driver.copyGrayscaleMsb(bus, msbMask.data());
+      driver.displayGrayFrame(bus, page.data(), mode, false);
+    };
+    driver.display(bus, bw.data(), nullptr, RefreshMode::Fast, false);
+    auto before = bus.refreshes;
+    onePass(RefreshMode::Fast);
+    assert(bus.refreshes == before + 2 && "after a B/W screen the page's base clears that screen first");
+    before = bus.refreshes;
+    const auto settings = bus.panelSettings;
+    onePass(RefreshMode::Fast);
+    assert(bus.refreshes == before + 1 && bus.panelSettings == settings && bus.interval == 0x00 &&
+           "a page turn is one refresh");
+    assert(bus.oldAtRefresh[physical0] == 0b01100000 && bus.newAtRefresh[physical0] == 0x00 &&
+           "ink re-driven, the gray pixel already there and white hold");
+    before = bus.refreshes;
+    onePass(RefreshMode::Half);
+    assert(bus.refreshes == before + 2 && "a cleanup page shows its inverse first");
+    driver.setOnePassText(false);
+    assert(!driver.supportsGrayFrame());
+  }
+  {
     // A caller that shows the base with a plain display() and never announces
     // the overlay (image pages) still gets a Gray3 page on that base.
     driver.display(bus, page.data(), nullptr, RefreshMode::Half, false);
@@ -368,6 +410,8 @@ int main(int argc, char** argv) {
       driver.setRefreshIdleHook(hook, &calls);
       driver.displayGray(bus, bw.data(), false, nullptr, true);
       assert(calls.count == 2 && "the hook must not run during a four-gray refresh");
+      // Tuned four-gray: light gray's first white pulse is 3 frames (stock 2).
+      assert(bus.lut23.size() == 42 && bus.lut23[9] == 0x83);
       gray3Page(page.data(), RefreshMode::Fast);
       assert(calls.count == 2 && "a hook set before a four-gray refresh must not survive it");
     }
@@ -506,7 +550,24 @@ int main(int argc, char** argv) {
       history = true;
     }
   }
+  // Sleep-time VCOM refresh: one recorded reading, the recorded VCOM written,
+  // and the next paint behaves as after wake (Gray3 history dropped).
+  {
+    assert(vcomRecords == 0 && driver.wantsVcomReading());
+    const unsigned recordsBefore = vcomRecords;
+    bus.vcom = 0;
+    driver.refreshVcom(bus);
+    assert(vcomRecords == recordsBefore + 1 && bus.vcom == 0x3c);
+    const unsigned refreshesBefore = bus.refreshes;
+    std::vector<uint8_t> page(bytes, 0xff);
+    driver.display(bus, page.data(), nullptr, RefreshMode::Fast, false);
+    assert(bus.refreshes > refreshesBefore);
+    assert(driver.wantsVcomReading());  // the median takes three
+    driver.refreshVcom(bus);
+    driver.refreshVcom(bus);
+    assert(!driver.wantsVcomReading());
+  }
   std::cout << "PASS: A4 FAST cadence, post-AA pixel transitions, retained baseline, explicit cleanup, four-gray and "
-               "Gray3 wire encoding, refresh idle hook, stock power hold and wake, idle power-off, Gray3 codes against "
+               "Gray3 wire encoding, refresh idle hook, stock power hold and wake, idle power-off, sleep-time VCOM refresh, Gray3 codes against "
                "a reference\n";
 }

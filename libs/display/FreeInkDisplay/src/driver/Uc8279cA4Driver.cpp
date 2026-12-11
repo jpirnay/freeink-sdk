@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "../lut/Uc8279cA4Luts.h"
+#include "UcVcom.h"
 
 namespace freeink {
 namespace {
@@ -63,16 +64,16 @@ void Uc8279cA4Driver::hardwareReset(EpdBus& bus) {
 }
 
 void Uc8279cA4Driver::initController(EpdBus& bus, const Session session) {
-  // Every session uses stock V1.0.3's power and VCOM_DC settings. With the
-  // earlier B/W rails (PWR 43 00 78 78 17), static screens fuzzed while idle on
-  // hardware at every B/W VCOM_DC tried (0x24, 0x26, 0x32), on different units.
+  // Every session uses stock V1.0.3's power settings and the panel's VCOM_DC
+  // (see begin()). With the earlier B/W rails (PWR 43 00 78 78 17), static
+  // screens fuzzed while idle on hardware at every B/W VCOM_DC tried (0x24,
+  // 0x26, 0x32), on different units.
   const uint8_t panel[] = {0x3f, 0x4a};
   const uint8_t power[] = {0x03, 0x00, 0x72, 0x72};
   const uint8_t booster[] = {0x25, 0x25, 0x3c};
   const uint8_t resolution[] = {0x03, 0x00, 0x02, 0x58};  // 768x600
   const uint8_t interval[] = {0x00, 0x00, 0x00, 0x00};
   const uint8_t powerOffSequence = 0x20;
-  const uint8_t vcom = 0x32;
   const uint8_t pll = 0x0f;
   const uint8_t tcon = 0x02;
 
@@ -80,7 +81,7 @@ void Uc8279cA4Driver::initController(EpdBus& bus, const Session session) {
   bus.cmdData(CMD_POWER_OFF_SEQUENCE, &powerOffSequence, 1);
   bus.cmdData(CMD_POWER_SETTING, power, sizeof(power));
   bus.cmdData(CMD_BOOSTER_SOFT_START, booster, sizeof(booster));
-  bus.cmdData(CMD_VCOM_DC, &vcom, 1);
+  bus.cmdData(CMD_VCOM_DC, &_vcom, 1);
   bus.cmdData(CMD_PLL_CONTROL, &pll, 1);
   bus.cmdData(CMD_RESOLUTION, resolution, sizeof(resolution));
   bus.cmdData(CMD_GATE_SOURCE_SETTING, interval, sizeof(interval));
@@ -150,6 +151,13 @@ void Uc8279cA4Driver::loadFastLut(EpdBus& bus, const bool longToBlack) {
 // the black pre-clear; on hardware, light and white areas then showed charge
 // left by earlier screens. Record 0x21 (white) gets its last two white pulses
 // lengthened to 6 frames each (stock 0x81, 0x82).
+//
+// Both grays are a 12-frame black drive followed by short white pulses. Stock
+// dark gray (0x22) ends with 2 white frames, which barely lift a pixel out of
+// black: on hardware it measured at 0.01 of the way from black to white, so
+// dark gray and black looked the same. Dark gray gets 3 white frames, then 1
+// more after the pause (stock 0x82, 0x02); light gray (0x23) gets 3 frames in
+// its first pulse (stock 0x82). Measured on hardware: dark 0.34, light 0.66.
 void Uc8279cA4Driver::loadGrayLut(EpdBus& bus) {
   for (uint8_t i = 0; i < 5; ++i) {
     uint8_t record[A4_UC8279C_GRAY_RECORD_LENGTH];
@@ -158,6 +166,11 @@ void Uc8279cA4Driver::loadGrayLut(EpdBus& bus) {
       record[15] = 0x86;
       record[17] = 0x86;
     }
+    if (i == 2) {
+      record[9] = 0x83;
+      record[11] = 0x81;
+    }
+    if (i == 3) record[9] = 0x83;
     bus.cmdData(static_cast<uint8_t>(CMD_LUT_VCOM + i), record, sizeof(record));
   }
 }
@@ -223,8 +236,30 @@ void Uc8279cA4Driver::begin(EpdBus& bus) {
   _basePending = false;
   hardwareReset(bus);
   initController(bus, Session::Bw);
+  // Stock writes a fixed 0x32, which left static pages fuzzing on later panel
+  // batches (the controller's auto-measure read 0x39-0x3C on one such unit).
+  // Wake never measures: it would delay the first paint by about 9 s.
+  _vcom = ucVcomFromHistory(STOCK_VCOM_DC);
+  bus.cmdData(CMD_VCOM_DC, &_vcom, 1);
   _firstRefreshPending = true;
 }
+
+void Uc8279cA4Driver::refreshVcom(EpdBus& bus) {
+  // The measurement needs a freshly initialized controller (after a gray paint
+  // it reads 0x00), and leaves it in the state begin() does.
+  _redriveAfterGray = false;
+  _gray3HistoryValid = false;
+  _gray3Session = false;
+  _basePending = false;
+  hardwareReset(bus);
+  initController(bus, Session::Bw);
+  ucRecordVcomReading(bus);
+  _vcom = ucVcomFromHistory(STOCK_VCOM_DC);
+  bus.cmdData(CMD_VCOM_DC, &_vcom, 1);
+  _firstRefreshPending = true;
+}
+
+bool Uc8279cA4Driver::wantsVcomReading() const { return ucVcomWantsReading(); }
 
 void Uc8279cA4Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, const RefreshMode mode,
                               const bool turnOff) {
@@ -322,6 +357,13 @@ void Uc8279cA4Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, const Grays
   memcpy(_grayBase, fb, static_cast<size_t>(_widthBytes) * _height);
   _basePending = true;
   _cleanupPage = fallback != RefreshMode::Fast;
+}
+
+void Uc8279cA4Driver::displayGrayFrame(EpdBus& bus, const uint8_t* fb, const RefreshMode mode, const bool turnOff) {
+  // beginGrayscale() stashes the page; the gray pass then folds the staged masks onto it. With no memory for
+  // either, one of the two shows the page B/W.
+  beginGrayscale(bus, fb, GrayscaleMode::Overlay, mode, turnOff);
+  displayGray(bus, fb, turnOff, nullptr, /*factoryMode=*/false);
 }
 
 void Uc8279cA4Driver::writeGrayscalePlaneStrip(EpdBus& bus, const GrayPlane plane, const uint8_t* rows,

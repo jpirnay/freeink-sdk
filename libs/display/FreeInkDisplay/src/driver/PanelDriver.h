@@ -52,6 +52,22 @@ class PanelDriver {
   // --- lifecycle ---
   virtual void begin(EpdBus& bus) = 0;
   virtual void deepSleep(EpdBus& bus) = 0;
+  // Measures and records the panel's VCOM_DC where the driver supports it. It
+  // takes several seconds and disturbs the image, so the caller redraws the
+  // screen afterwards (the sleep image is drawn after it).
+  virtual void refreshVcom(EpdBus& bus) { (void)bus; }
+  // True while refreshVcom() has readings left to collect before the panel's own
+  // value is used. A host that only wants the value calls it until this is false.
+  virtual bool wantsVcomReading() const { return false; }
+  // How light the four image gray levels (black, dark, light, white) look on
+  // the panel, 0 = black to 255 = white, as measured with a gray chart. Image
+  // dithering quantizes to these. Unmeasured panels report even spacing.
+  virtual void imageGrayLevels(uint8_t levels[4]) const {
+    levels[0] = 0;
+    levels[1] = 85;
+    levels[2] = 170;
+    levels[3] = 255;
+  }
   // Called only after the host's complete frame (including grayscale) finishes.
   // Retain controller RAM and the partial-refresh baseline; never reset/sleep.
   virtual void powerOffBetweenFrames(EpdBus& bus) { (void)bus; }

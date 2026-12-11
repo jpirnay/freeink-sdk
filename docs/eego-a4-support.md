@@ -45,6 +45,7 @@ The original pin map and controller details came from stock-firmware analysis
 | Deep sleep | send controller `0xE0 = 0x88`, float SDA/SCL, hold GPIO 3 (touch RST) low |
 | Frontlight | Optional LM3630A at I²C 0x36 on SDA 2 / SCL 1, enable GPIO 12; runtime-probed by `FrontlightManager` through `BoardProfile::i2cFrontlight`. |
 | UI scale | 1.2 |
+| Visible area | The case covers 9 to 12 px of the glass along the left, right and top edges, and its corners reach 18 to 24 px in along the diagonal (a radius of about 35 px): read off a ruler picture on one unit. Hence the 12 px side insets and the 40 px corner clearance. |
 
 ### Refresh behaviour
 
@@ -87,6 +88,12 @@ itself. After a B/W screen or four-gray image there is no Gray3 history: a
 stashed base is shown first with a full B/W refresh, which clears the previous
 screen (after a fast one it showed in the black areas of the gray pages that
 followed), and the Gray3 refresh follows from that base.
+
+One-pass text (`supportsOnePassText()`) is this same path for a host that pushes
+a page and its masks together: `displayGrayFrame()` stashes the page and runs
+the gray pass, so a page turn is one refresh. A host that instead paints the
+B/W page first and adds the gray afterwards resets the controller twice a page,
+because the B/W paint leaves the Gray3 session.
 
 Full images (absolute/direct planes) follow the stock V1.0.3 lockscreen
 sequence. First a pre-clear in the B/W session: black to DTM2, no DTM1 write,

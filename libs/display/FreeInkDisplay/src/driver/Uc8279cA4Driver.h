@@ -18,6 +18,16 @@ class Uc8279cA4Driver : public PanelDriver {
   PanelGeometry geometry() const override;
 
   void begin(EpdBus& bus) override;
+  void refreshVcom(EpdBus& bus) override;
+  bool wantsVcomReading() const override;
+  // Measured with the tuned four-gray waveform (see loadGrayLut): dark and
+  // light gray at 0.34 and 0.66 of the way from black to white.
+  void imageGrayLevels(uint8_t levels[4]) const override {
+    levels[0] = 0;
+    levels[1] = 87;
+    levels[2] = 168;
+    levels[3] = 255;
+  }
   void deepSleep(EpdBus& bus) override;
   void controllerIdle(EpdBus& bus) override;
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
@@ -42,6 +52,12 @@ class Uc8279cA4Driver : public PanelDriver {
   void cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) override;
   bool canUpdateGrayscaleWindow() const override { return _gray3HistoryValid && _gray3Session && !_basePending; }
   bool displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w, uint16_t h) override;
+  // One-pass text: the page and its gray as one Gray3 transition from the page on the panel. The planes
+  // are staged here whether it is on or not; the host decides which pages go out this way.
+  bool supportsOnePassText() const override { return true; }
+  void setOnePassText(bool on) override { _onePassText = on; }
+  bool supportsGrayFrame() const override { return _onePassText; }
+  void displayGrayFrame(EpdBus& bus, const uint8_t* fb, RefreshMode mode, bool turnOff) override;
   void setReaderRefresh(bool reading) override { _readerRefresh = reading; }
   void setOverlayFullTone(bool fullTone) override { _fullTone = fullTone; }
   void setBackgroundHint(bool darkBackground) override { _darkBackground = darkBackground; }
@@ -91,6 +107,7 @@ class Uc8279cA4Driver : public PanelDriver {
   unsigned long _lastRefreshMs = 0;  // millis() when the last refresh() finished
   bool _grayControllerMode = false;
   bool _readerRefresh = false;  // the host is presenting book pages
+  bool _onePassText = false;    // the host sends its pages through displayGrayFrame()
   bool _fullTone = false;       // overlay pages keep both gray levels
   bool _darkBackground = false;  // the facade renders inverted frames
   bool _uiShown = false;        // a B/W paint that was not a book page is on the panel
@@ -100,6 +117,10 @@ class Uc8279cA4Driver : public PanelDriver {
   // paint. The first frame is driven to its inverse, then to the target with
   // DTM1 = inverse, so every pixel swings both ways under the full LUT.
   bool _firstRefreshPending = false;
+  // VCOM_DC for every session: the median of the recorded readings
+  // (refreshVcom), stock 0x32 until three exist.
+  static constexpr uint8_t STOCK_VCOM_DC = 0x32;
+  uint8_t _vcom = STOCK_VCOM_DC;
   uint8_t* _grayLsb = nullptr;
   uint8_t* _grayMsb = nullptr;
   // The overlay base (bit 1 = white): stashed undisplayed by beginGrayscale(),

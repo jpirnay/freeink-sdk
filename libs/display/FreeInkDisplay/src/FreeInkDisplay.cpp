@@ -1710,6 +1710,26 @@ void FreeInkDisplay::setCustomLUT(bool enabled, const unsigned char* lutData) {
   _driver->setCustomLut(_bus, enabled, lutData);
 }
 
+void FreeInkDisplay::imageGrayLevels(uint8_t levels[4]) const {
+  if (_driver) {
+    _driver->imageGrayLevels(levels);
+    return;
+  }
+  levels[0] = 0;
+  levels[1] = 85;
+  levels[2] = 170;
+  levels[3] = 255;
+}
+
+void FreeInkDisplay::refreshVcom() {
+  if (!_driver) return;
+  DisplayPmLock pmLock;
+  syncPendingAsync();
+  _driver->refreshVcom(_bus);
+}
+
+bool FreeInkDisplay::wantsVcomReading() const { return _driver && _driver->wantsVcomReading(); }
+
 void FreeInkDisplay::deepSleep() {
   cancelGrayscalePass();
   DisplayPmLock pmLock;
