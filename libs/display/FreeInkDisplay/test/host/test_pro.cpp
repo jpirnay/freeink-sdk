@@ -1595,9 +1595,11 @@ static void testOnePassFrame() {
 //    no CTRL1 write before them (the power sequences) leave the glass alone.
 //  - A custom-LUT gray update (CTRL2 0xCC, 0xCF with power-off) adds tones and leaves the B/W glass as it was. Tones
 //    are not modelled, so this replay cannot judge a composed one-pass frame, whose 0xCC also paints the page.
-//  - RAM ping-pong (0x37 byte F bit 6, P 32/47 of the SSD1677 sheet), when the panel has it on, copies BW into RED
+//  - RAM ping-pong (0x37 byte F bit 6, P 32/47 of the SSD1677 sheet), when the panel has it on, swaps BW and RED
 //    after every display-mode-2 update (CTRL2 bit 3: the X4's FAST 0xFC and the gray 0xCC; HALF 0xD7 and FULL 0xF7
-//    are mode 1). The host cannot see the bit in these tests, so the replay takes it as a parameter.
+//    are mode 1): RED then holds the frame just shown, and BW the frame before. A swap, not a copy: read back on a
+//    Witch Reader X4 (2026-12-11), BW held the frame before after 16 of 16 FASTs, and after a 0xCC refresh too. The
+//    host cannot see the bit in these tests, so the replay takes it as a parameter.
 // `untrusted` counts the invariant every caller of the facade relies on, and Witch Reader #1067 broke: a differential
 // update reads RED as the frame on the glass, so RED has to be that frame when the update starts.
 struct Ssd1677Replay {
@@ -1632,7 +1634,7 @@ static Ssd1677Replay replaySsd1677(const EpdBus& bus, bool pingPong) {
         r.lastDifferential = readsRed;
         r.sent = bw;
       }
-      if (pingPong && ctrl2 >= 0 && (ctrl2 & 0x08)) r.red = bw;
+      if (pingPong && ctrl2 >= 0 && (ctrl2 & 0x08)) std::swap(r.red, bw);
       ctrl1 = -1;
     }
   }
