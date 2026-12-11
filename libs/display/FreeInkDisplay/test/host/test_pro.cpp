@@ -2155,6 +2155,82 @@ static void testSingleBufferAsyncBaseline() {
   }
 }
 #endif
+
+#if FREEINK_PLANE_DIAGNOSTICS
+// The ping-pong experiment (setTrustRamPingPong): the host writes only the new frame, and treats the X4 as the X3. On
+// a panel that copies BW into RED after each mode-2 update, as the driver read the bit, the baseline holds through
+// the paths a reader takes; on one that does not, it breaks at the second FAST. That second case is what the device's
+// plane read-back has to rule out before the trust could ship.
+static unsigned planesWritten(const EpdBus& bus) { return writesOf(bus, 0x24) + writesOf(bus, 0x26); }
+
+static void testTrustRamPingPong() {
+  const auto before = frame(171), a = frame(172), b = frame(173), c = frame(174), d = frame(175);
+  {  // Nothing to trust: ping-pong reads off.
+    X4Rig x4(false);
+    assert(!x4.display.ramPingPongOn());
+    assert(!x4.display.setTrustRamPingPong(true));
+    assert(!x4.display.trustsRamPingPong() && x4.display.fastRefreshNeedsHostFrame());
+  }
+  {  // The host has no controller to read or set.
+    X4Rig x4(true);
+    assert(x4.display.ramPingPongOn());
+    assert(!x4.display.setRamPingPong(false) && x4.display.ramPingPongOn());
+    const auto never = [](void*, const uint8_t*, uint16_t) { assert(false); };
+    assert(!x4.display.readControllerPlane(true, never, nullptr));
+  }
+  for (bool works : {true, false}) {
+    X4Rig x4(true);
+    EpdBus& bus = x4.display._bus;
+    assert(x4.display.setTrustRamPingPong(true));
+    assert(x4.display.trustsRamPingPong() && !x4.display.fastRefreshNeedsHostFrame());
+    x4.push(before, FreeInkDisplay::HALF_REFRESH);
+    unsigned planes = planesWritten(bus);
+    x4.push(a, FreeInkDisplay::FAST_REFRESH);
+    assert(planesWritten(bus) == planes + 1);  // the new frame, and nothing after the waveform
+    planes = planesWritten(bus);
+    x4.pushAsync(b);
+    assert(planesWritten(bus) == planes + 1);
+    const Bytes* last = &b;
+#ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
+    // A build releases the secondary: the FAST stays a FAST with no host frame, as on the X3.
+    assert(x4.display.releaseSecondaryBuffer());
+    planes = planesWritten(bus);
+    x4.push(c, FreeInkDisplay::FAST_REFRESH);
+    assert(planesWritten(bus) == planes + 1 && replaySsd1677(bus, works).lastDifferential);
+    assert(x4.display.reallocSecondaryBuffer());
+    x4.push(d, FreeInkDisplay::FAST_REFRESH);
+    // A lend and its return, then a text-AA pass and its cleanup.
+    borrowScratch(x4.display, 0x44);
+    assert(x4.display.returnSecondaryBuffer());
+    x4.push(a, FreeInkDisplay::FAST_REFRESH);
+    x4.grayPass(a);
+    x4.push(c, FreeInkDisplay::FAST_REFRESH);
+    last = &c;
+#endif
+    const Ssd1677Replay r = replaySsd1677(bus, works);
+    if (works)
+      expectBaseline(r, *last, false);
+    else
+      assert(r.untrusted > 0);
+  }
+  {  // Switched off, or ping-pong read off since: the host frame is back.
+    X4Rig x4(true);
+    EpdBus& bus = x4.display._bus;
+    assert(x4.display.setTrustRamPingPong(true));
+    x4.driver._ramPingPong = false;  // as setRamPingPong(false) reads back
+    assert(!x4.display.trustsRamPingPong() && x4.display.fastRefreshNeedsHostFrame());
+    x4.driver._ramPingPong = true;
+    assert(x4.display.trustsRamPingPong());
+    assert(!x4.display.setTrustRamPingPong(false) && x4.display.fastRefreshNeedsHostFrame());
+    x4.push(before, FreeInkDisplay::HALF_REFRESH);
+    const unsigned planes = planesWritten(bus);
+    x4.push(a, FreeInkDisplay::FAST_REFRESH);
+    assert(planesWritten(bus) > planes + 1);  // RED from the host frame, or synced after the waveform
+    expectBaseline(x4.replay(), a, false);
+  }
+}
+#endif
+
 // Upstream's bounds test for the facade's windowed gray update, on a driver that offers one: this fork's
 // UC8179 keeps its single push and does not take upstream's window update (resync 2026-11-27).
 class WindowDriver : public BwOnlyDriver {
@@ -2947,6 +3023,9 @@ int main(int argc, char** argv) {
   testScratchLendStatements();
 #else
   testSingleBufferAsyncBaseline();
+#endif
+#if FREEINK_PLANE_DIAGNOSTICS
+  testTrustRamPingPong();
 #endif
   std::puts("Pro plane bytes, transaction counts, clean refreshes, power state and async frame ownership passed");
 }
