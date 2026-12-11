@@ -460,7 +460,8 @@ class FreeInkDisplay {
   // one, and fastRefreshNeedsHostFrame() turns false, so a host treats the X4 as it treats the X3. Returns
   // trustsRamPingPong(). Safe to switch at any time: a host may go on acting on the old answer of
   // fastRefreshNeedsHostFrame() until it asks again, and either answer keeps the facade's tracking right.
-  bool setTrustRamPingPong(bool on);
+  // `evenIfOff`: also while ping-pong reads off, the fault a test of the glass must be able to see.
+  bool setTrustRamPingPong(bool on, bool evenIfOff = false);
   bool trustsRamPingPong() const;
 
   // LUT control

@@ -43,8 +43,9 @@ class PlaneDiagnostics {
   virtual bool setRamPingPong(EpdBus& bus, bool on) = 0;
   // The experiment: while ping-pong reads on, the driver leaves the previous-frame plane to the controller -- no
   // write from `prev` before a FAST, no resync after one -- and the facade stops asking for a host frame.
-  virtual void setTrustRamPingPong(bool on) = 0;
-  // Asked for, and ping-pong reads on.
+  // `evenIfOff` keeps that up while ping-pong reads off: nothing keeps the plane then, so the glass must go wrong.
+  virtual void setTrustRamPingPong(bool on, bool evenIfOff = false) = 0;
+  // Asked for, and ping-pong reads on or evenIfOff.
   virtual bool trustsRamPingPong() const = 0;
 
  protected:

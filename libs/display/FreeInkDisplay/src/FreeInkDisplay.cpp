@@ -1727,11 +1727,11 @@ bool FreeInkDisplay::setRamPingPong(bool on) {
   return diagnostics->setRamPingPong(_bus, on);
 }
 
-bool FreeInkDisplay::setTrustRamPingPong(bool on) {
+bool FreeInkDisplay::setTrustRamPingPong(bool on, bool evenIfOff) {
   PlaneDiagnostics* diagnostics = _driver ? _driver->planeDiagnostics() : nullptr;
   if (!diagnostics) return false;
   syncPendingAsync();  // a deferred sync owed by the refresh in flight is still paid
-  diagnostics->setTrustRamPingPong(on);
+  diagnostics->setTrustRamPingPong(on, evenIfOff);
   return diagnostics->trustsRamPingPong();
 }
 
@@ -1742,7 +1742,7 @@ bool FreeInkDisplay::trustsRamPingPong() const {
 #else
 bool FreeInkDisplay::readControllerPlane(bool, PlaneSink, void*) { return false; }
 bool FreeInkDisplay::setRamPingPong(bool) { return false; }
-bool FreeInkDisplay::setTrustRamPingPong(bool) { return false; }
+bool FreeInkDisplay::setTrustRamPingPong(bool, bool) { return false; }
 bool FreeInkDisplay::trustsRamPingPong() const { return false; }
 #endif
 

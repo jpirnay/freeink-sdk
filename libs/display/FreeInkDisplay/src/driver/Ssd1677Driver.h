@@ -213,7 +213,10 @@ class Ssd1677Driver : public PanelDriver {
     explicit Diagnostics(Ssd1677Driver& driver) : _driver(driver) {}
     bool readPlane(EpdBus& bus, bool previousFrame, Sink sink, void* ctx) override;
     bool setRamPingPong(EpdBus& bus, bool on) override;
-    void setTrustRamPingPong(bool on) override { _driver._trustRamPingPong = on; }
+    void setTrustRamPingPong(bool on, bool evenIfOff) override {
+      _driver._trustRamPingPong = on;
+      _driver._trustEvenIfOff = on && evenIfOff;
+    }
     bool trustsRamPingPong() const override { return _driver.trustingPingPong(); }
 
    private:
@@ -221,8 +224,9 @@ class Ssd1677Driver : public PanelDriver {
   };
   Diagnostics _diagnostics{*this};
   bool _trustRamPingPong = false;
-  // The plane diagnostics' experiment (PlaneDiagnostics::setTrustRamPingPong): only while ping-pong reads on.
-  bool trustingPingPong() const { return _trustRamPingPong && _ramPingPong; }
+  bool _trustEvenIfOff = false;
+  // The plane diagnostics' experiment (PlaneDiagnostics::setTrustRamPingPong).
+  bool trustingPingPong() const { return _trustRamPingPong && (_ramPingPong || _trustEvenIfOff); }
 #else
   static constexpr bool trustingPingPong() { return false; }
 #endif
