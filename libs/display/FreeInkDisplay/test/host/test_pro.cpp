@@ -1506,6 +1506,11 @@ static void testOnePassFrame() {
   };
   d.display(bus, base.data(), nullptr, RefreshMode::Full, false);
   assert(d.supportsOnePassText());
+  BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4Classic;
+  assert(d.supportsOnePassText() && d.supportsGray16Image());  // the same panel
+  BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4;
+  assert(!d.supportsOnePassText() && !d.supportsGray16Image());  // another one, whatever its controller
+  BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4Pro;
   assert(!d.supportsGrayFrame() && !d._textAa.ready());  // no block until a host asks
   d.setOnePassText(true);
   assert(d.supportsGrayFrame());
