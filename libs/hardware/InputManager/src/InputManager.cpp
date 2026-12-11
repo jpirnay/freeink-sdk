@@ -3358,14 +3358,35 @@ void InputManager::beginFt6336u() {
     digitalWrite(t.powerEnable, t.powerEnableActiveHigh ? HIGH : LOW);
     delay(500);
 #else
+#if FREEINK_DEVICE_XUEGAO
+    // XueGao's GPIO42 is an active-low load switch. Pulse it off first so a
+    // warm reset cannot leave the FT6336 in an undefined rail state, then
+    // enable the rail and allow the controller's oscillator to settle.
+    digitalWrite(t.powerEnable, t.powerEnableActiveHigh ? LOW : HIGH);
+    delay(100);
+    digitalWrite(t.powerEnable, t.powerEnableActiveHigh ? HIGH : LOW);
+    delay(500);
+#else
     digitalWrite(t.powerEnable, t.powerEnableActiveHigh ? HIGH : LOW);
     delay(300);
+#endif
 #endif
   }
 
   if (t.sda >= 0 && t.scl >= 0) {
 #if !FREEINK_DEVICE_MURPHY_M4
-    Wire.begin(t.sda, t.scl, 400000);
+    bool busReady = true;
+#if FREEINK_DEVICE_XUEGAO
+    if (BoardConfig::ACTIVE.board != BoardConfig::Board::XueGao) {
+      busReady = Wire.begin(t.sda, t.scl, 400000);
+    }
+#else
+    busReady = Wire.begin(t.sda, t.scl, 400000);
+#endif
+    if (!busReady) {
+      touchDataEnabled = false;
+      return;
+    }
     Wire.setTimeOut(10);
 #endif
   }
@@ -3400,12 +3421,50 @@ void InputManager::beginFt6336u() {
                    t.sda, t.scl, t.i2cAddress);
   }
 #else
+  #if FREEINK_DEVICE_XUEGAO
+  pinMode(t.sda, INPUT_PULLUP);
+  pinMode(t.scl, INPUT_PULLUP);
+  delay(2);
+  const bool busReady = Wire.begin(t.sda, t.scl, 100000);
+  Wire.setTimeOut(10);
+  if (!busReady) {
+    touchDataEnabled = false;
+    return;
+  }
+  for (int attempt = 0; attempt < 10 && !touchDataEnabled; ++attempt) {
+    if (attempt) delay(100);
+    Wire.beginTransmission(t.i2cAddress);
+    if (Wire.endTransmission() != 0) continue;
+    uint8_t frame[7] = {};
+    Wire.beginTransmission(t.i2cAddress);
+    Wire.write(static_cast<uint8_t>(0x00));
+    if (Wire.endTransmission(false) == 0 &&
+        Wire.requestFrom(t.i2cAddress, static_cast<uint8_t>(sizeof(frame)), static_cast<uint8_t>(true)) == sizeof(frame)) {
+      for (uint8_t& value : frame) value = Wire.read();
+      touchDataEnabled = true;
+    }
+  }
+  esp_rom_printf("[touch] XueGao FT6336 ready=%d addr=0x%02X SDA=%d SCL=%d INT=%d power=%d level=%d\r\n",
+                 touchDataEnabled ? 1 : 0, t.i2cAddress, t.sda, t.scl, t.irq, t.powerEnable,
+                 t.powerEnable >= 0 ? digitalRead(t.powerEnable) : -1);
+  return;
+  #endif
+  if (t.irq >= 0) pinMode(t.irq, INPUT_PULLUP);
   // Probe with retries in case the controller is still stabilising.
+  bool probeAck = false;
   for (int attempt = 0; attempt < 3 && !touchDataEnabled; ++attempt) {
     if (attempt > 0) delay(100);
     Wire.beginTransmission(t.i2cAddress);
-    touchDataEnabled = (Wire.endTransmission() == 0);
+    probeAck = Wire.endTransmission() == 0;
+    touchDataEnabled = probeAck;
   }
+#if FREEINK_DEVICE_XUEGAO
+  if (BoardConfig::ACTIVE.board == BoardConfig::Board::XueGao) {
+    esp_rom_printf("[touch] XueGao FT6336 probe=%s enabled=%d SDA=%d SCL=%d addr=0x%02X IRQ=%d power=%d powerLevel=%d\r\n",
+                   probeAck ? "ACK" : "NACK", touchDataEnabled ? 1 : 0, t.sda, t.scl, t.i2cAddress, t.irq,
+                   t.powerEnable, t.powerEnable >= 0 ? digitalRead(t.powerEnable) : -1);
+  }
+#endif
 #endif
 }
 
