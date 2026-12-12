@@ -31,6 +31,12 @@ class Uc8279cA4Driver : public PanelDriver {
   void deepSleep(EpdBus& bus) override;
   void controllerIdle(EpdBus& bus) override;
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
+  // A B/W frame returns once its waveform runs; the DTM1 baseline the next differential frame needs goes out at the
+  // finish, from the driver's own copy of the frame (_grayBase), so the host may redraw at once. Gray paths stay
+  // blocking, and every entry point finishes a pending refresh first.
+  bool supportsAsyncDisplay() const override { return true; }
+  bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
+  void displayFinish(EpdBus& bus, const uint8_t* fb) override;
   // Overlay (anti-aliased text) uses stock's reader "Gray3" path: the B/W base
   // and its gray masks go out as a transition from the previous Gray3 page, so
   // a page turn drives only the pixels that change, in one refresh. A page has
@@ -91,8 +97,14 @@ class Uc8279cA4Driver : public PanelDriver {
   void loadGray3Lut(EpdBus& bus, bool anyBlack, bool anyWhiteClear);
   void fillControllerRam(EpdBus& bus, uint8_t command, uint8_t fill);
   void refresh(EpdBus& bus, const uint8_t* bwBaseline = nullptr, bool runIdleHook = false);
+  // The deferred refresh: DRF, then BUSY confirmed (startRefresh); the wait and the DTM1 baseline from _grayBase
+  // (finishPending). finishPending() does nothing without one, so every entry point calls it first.
+  void startRefresh(EpdBus& bus);
+  void finishPending(EpdBus& bus);
   // display() without ending the idle hook's lifetime, for use inside displayGray().
   void displayBw(EpdBus& bus, const uint8_t* fb, RefreshMode mode);
+  // displayBw() up to its refresh, which it leaves running when it can (true): a baseline copy is needed for that.
+  bool displayBwStart(EpdBus& bus, const uint8_t* fb, RefreshMode mode);
   void clearIdleHook() {
     _idleHook = nullptr;
     _idleHookCtx = nullptr;
@@ -105,6 +117,8 @@ class Uc8279cA4Driver : public PanelDriver {
   uint16_t _widthBytes;
   bool _screenOn = false;
   unsigned long _lastRefreshMs = 0;  // millis() when the last refresh() finished
+  bool _refreshPending = false;      // startRefresh() fired a waveform finishPending() has not waited out
+  bool _pendingSawBusy = false;      // BUSY was seen asserted after that DRF
   bool _grayControllerMode = false;
   bool _readerRefresh = false;  // the host is presenting book pages
   bool _onePassText = false;    // the host sends its pages through displayGrayFrame()

@@ -567,7 +567,70 @@ int main(int argc, char** argv) {
     driver.refreshVcom(bus);
     assert(!driver.wantsVcomReading());
   }
+  // Async B/W refresh: displayStart() returns with the waveform running, and
+  // the finish writes the DTM1 baseline from the driver's own copy of the frame.
+  {
+    std::vector<uint8_t> frame(bytes);
+    for (size_t i = 0; i < bytes; ++i) frame[i] = static_cast<uint8_t>(i * 13 + 7);
+    driver.display(bus, frame.data(), nullptr, RefreshMode::Fast, false);  // the first paint after a reset
+    assert(driver.supportsAsyncDisplay());
+
+    for (auto& b : frame) b = static_cast<uint8_t>(b ^ 0x3c);
+    bus.busyPollsPerRefresh = 3;
+    auto waits = bus.busyWaits;
+    const auto refreshes = bus.refreshes;
+    assert(driver.displayStart(bus, frame.data(), nullptr, RefreshMode::Fast, false));
+    assert(bus.refreshes == refreshes + 1 && bus.commands.back() == 0x12 && "the start ends with DRF");
+    assert(bus.busyWaits == waits && "the start waits for nothing");
+    const auto shown = bus.newAtRefresh;
+    std::fill(frame.begin(), frame.end(), 0x00);  // the host redraws while the waveform runs
+    driver.displayFinish(bus, frame.data());
+    assert(bus.busyWaits == waits + 1 && "a waveform still running at the finish is waited out");
+    assert(bus.commands.back() == 0x10 && bus.oldPlane == shown && "the baseline is the frame shown, not the buffer");
+    const auto commandCount = bus.commands.size();
+    driver.displayFinish(bus, frame.data());
+    assert(bus.commands.size() == commandCount && bus.busyWaits == waits + 1 && "a second finish does nothing");
+
+    // BUSY seen at the start and back up by the finish: nothing to wait for.
+    for (size_t i = 0; i < bytes; ++i) frame[i] = static_cast<uint8_t>(i * 5);
+    bus.busyPollsPerRefresh = 2;
+    waits = bus.busyWaits;
+    assert(driver.displayStart(bus, frame.data(), nullptr, RefreshMode::Fast, false));
+    while (bus.isBusy()) {
+    }
+    driver.displayFinish(bus, frame.data());
+    assert(bus.busyWaits == waits && bus.oldPlane == bus.newAtRefresh && "an ended waveform is not waited for");
+
+    // BUSY never seen at the start: the finish waits rather than trust it.
+    bus.busyPollsPerRefresh = 0;
+    waits = bus.busyWaits;
+    assert(driver.displayStart(bus, frame.data(), nullptr, RefreshMode::Fast, false));
+    driver.displayFinish(bus, frame.data());
+    assert(bus.busyWaits == waits + 1);
+
+    // Every other entry point finishes a pending refresh first: its baseline
+    // goes out before anything else reaches the controller.
+    const auto pendingThen = [&](const auto& call) {
+      bus.busyPollsPerRefresh = 1;
+      assert(driver.displayStart(bus, frame.data(), nullptr, RefreshMode::Fast, false));
+      const size_t at = bus.commands.size();
+      call();
+      assert(bus.commands.size() > at && bus.commands[at] == 0x10 && "a pending refresh is finished first");
+    };
+    pendingThen([&] { driver.display(bus, frame.data(), nullptr, RefreshMode::Fast, false); });
+    pendingThen([&] { driver.controllerIdle(bus); });
+    pendingThen([&] {
+      driver.beginGrayscale(bus, frame.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+      driver.cleanupGrayscaleBuffers(bus, frame.data());
+    });
+    pendingThen([&] { driver.refreshVcom(bus); });
+    const auto offs = bus.powerOffs, sleeps = bus.deepSleeps;
+    pendingThen([&] { driver.deepSleep(bus); });
+    assert(bus.powerOffs == offs + 1 && bus.deepSleeps == sleeps + 1 && "the panel powers off after the waveform");
+    driver.begin(bus);
+    pendingThen([&] { driver.begin(bus); });
+  }
   std::cout << "PASS: A4 FAST cadence, post-AA pixel transitions, retained baseline, explicit cleanup, four-gray and "
                "Gray3 wire encoding, refresh idle hook, stock power hold and wake, idle power-off, sleep-time VCOM refresh, Gray3 codes against "
-               "a reference\n";
+               "a reference, async B/W refresh\n";
 }
