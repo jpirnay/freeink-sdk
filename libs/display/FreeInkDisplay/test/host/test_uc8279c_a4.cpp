@@ -630,7 +630,84 @@ int main(int argc, char** argv) {
     driver.begin(bus);
     pendingThen([&] { driver.begin(bus); });
   }
+  // Async one-pass page: displayGrayFrameStart() leaves the page's last Gray3 transition running, and from the start
+  // through its finish the controller gets what the blocking displayGrayFrame() sends, plane for plane: the first
+  // page after a B/W screen, page turns, a cleanup page, two-gray pages (the lighten pass at the finish) and a B/W
+  // frame after the gray, which also finishes the last page itself.
+  {
+    std::vector<uint8_t> frame(bytes), lsb(bytes), msb(bytes);
+    struct Step {
+      RefreshMode mode;
+      bool fullTone;
+    };
+    const Step steps[] = {{RefreshMode::Fast, false}, {RefreshMode::Fast, false}, {RefreshMode::Half, false},
+                          {RefreshMode::Fast, true},  {RefreshMode::Fast, true},  {RefreshMode::Fast, false}};
+    constexpr size_t stepCount = sizeof(steps) / sizeof(steps[0]);
+    struct Trace {
+      std::vector<uint8_t> commands;
+      std::vector<std::vector<uint8_t>> oldAt, newAt;
+      unsigned refreshes = 0;
+    };
+    unsigned lightenAtFinish = 0;
+    const auto run = [&](const bool deferred) {
+      Trace trace;
+      driver.begin(bus);
+      driver.setOnePassText(true);
+      bus.busyPollsPerRefresh = 2;
+      for (size_t i = 0; i < bytes; ++i) frame[i] = static_cast<uint8_t>(i * 11 + 3);
+      driver.display(bus, frame.data(), nullptr, RefreshMode::Fast, false);
+      const size_t from = bus.commands.size();
+      const unsigned refreshesFrom = bus.refreshes;
+      for (size_t s = 0; s < stepCount; ++s) {
+        for (size_t i = 0; i < bytes; ++i) {
+          frame[i] = static_cast<uint8_t>(i * 7 + s * 29);
+          lsb[i] = static_cast<uint8_t>(i * 3 + s * 17);
+          msb[i] = static_cast<uint8_t>(i * 5 + s * 41);
+        }
+        driver.setOverlayFullTone(steps[s].fullTone);
+        driver.copyGrayscaleLsb(bus, lsb.data());
+        driver.copyGrayscaleMsb(bus, msb.data());
+        if (!deferred) {
+          driver.displayGrayFrame(bus, frame.data(), steps[s].mode, false);
+        } else {
+          const auto waits = bus.busyWaits;
+          assert(driver.displayGrayFrameStart(bus, frame.data(), steps[s].mode, false));
+          assert(bus.commands.back() == 0x12 && "the start ends with the page's DRF");
+          if (s == 1) assert(bus.busyWaits == waits && "a page turn's start waits for nothing");
+          std::fill(frame.begin(), frame.end(), 0x5a);  // the host draws its next page while the waveform runs
+          if (s + 1 < stepCount) {
+            const auto refreshes = bus.refreshes;
+            const auto commands = bus.commands.size();
+            driver.displayFinish(bus, frame.data());
+            if (bus.refreshes == refreshes + 1) {
+              ++lightenAtFinish;
+            } else {
+              assert(bus.refreshes == refreshes && bus.commands.size() == commands && "a Gray3 page owes nothing");
+            }
+          }
+        }
+        trace.oldAt.push_back(bus.oldAtRefresh);
+        trace.newAt.push_back(bus.newAtRefresh);
+      }
+      for (size_t i = 0; i < bytes; ++i) frame[i] = static_cast<uint8_t>(i * 13);
+      driver.display(bus, frame.data(), nullptr, RefreshMode::Fast, false);
+      trace.oldAt.push_back(bus.oldAtRefresh);
+      trace.newAt.push_back(bus.newAtRefresh);
+      trace.commands.assign(bus.commands.begin() + static_cast<std::ptrdiff_t>(from), bus.commands.end());
+      trace.refreshes = bus.refreshes - refreshesFrom;
+      driver.setOverlayFullTone(false);
+      driver.setOnePassText(false);
+      return trace;
+    };
+    const Trace blocking = run(false);
+    const Trace deferred = run(true);
+    assert(lightenAtFinish > 0 && "a two-gray page's lighten pass ran at the finish");
+    assert(deferred.refreshes == blocking.refreshes && deferred.commands == blocking.commands &&
+           "the deferred page sends what the blocking one does");
+    assert(deferred.oldAt == blocking.oldAt && deferred.newAt == blocking.newAt &&
+           "every refresh drives the planes the blocking page does");
+  }
   std::cout << "PASS: A4 FAST cadence, post-AA pixel transitions, retained baseline, explicit cleanup, four-gray and "
                "Gray3 wire encoding, refresh idle hook, stock power hold and wake, idle power-off, sleep-time VCOM refresh, Gray3 codes against "
-               "a reference, async B/W refresh\n";
+               "a reference, async B/W refresh, async one-pass page\n";
 }

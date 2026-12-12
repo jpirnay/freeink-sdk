@@ -229,7 +229,7 @@ void Uc8279cA4Driver::refresh(EpdBus& bus, const uint8_t* bwBaseline, const bool
   // hardwareReset(), the four-gray paint and deepSleep() power a held panel off.
 }
 
-void Uc8279cA4Driver::startRefresh(EpdBus& bus) {
+void Uc8279cA4Driver::startRefresh(EpdBus& bus, const PendingRefresh kind) {
   ensurePowerOn(bus);
   bus.cmd(CMD_DISPLAY_REFRESH);
   // BUSY takes a moment to assert. Seen here, BUSY back up is the whole answer at the finish: a finish that comes after
@@ -242,17 +242,32 @@ void Uc8279cA4Driver::startRefresh(EpdBus& bus) {
     running = bus.isBusy();
   }
   _pendingSawBusy = running;
-  _refreshPending = true;
+  _pending = kind;
 }
 
 void Uc8279cA4Driver::finishPending(EpdBus& bus) {
-  if (!_refreshPending) return;
-  _refreshPending = false;
+  const PendingRefresh kind = _pending;
+  if (kind == PendingRefresh::None) return;
+  _pending = PendingRefresh::None;
   if (!_pendingSawBusy || bus.isBusy()) bus.waitBusy(" A4 refresh");
   _lastRefreshMs = millis();
-  // The controller ignores DTM1 while the waveform runs (UC8179 datasheet p. 46, the closest public sibling), so the
-  // baseline goes out only now. From the driver's copy: the host's buffer may have been redrawn since the start.
-  writeFrame(bus, CMD_DTM1, _grayBase);
+  switch (kind) {
+    case PendingRefresh::None:
+      break;
+    case PendingRefresh::Bw:
+      // The controller ignores DTM1 while the waveform runs (UC8179 datasheet p. 46, the closest public sibling), so
+      // the baseline goes out only now. From the driver's copy: the host's buffer may have been redrawn since the
+      // start.
+      writeFrame(bus, CMD_DTM1, _grayBase);
+      break;
+    case PendingRefresh::Gray3:
+      // Gray3 keeps its own history and writes both planes before each transition: nothing is owed.
+      break;
+    case PendingRefresh::Gray3ThenLighten:
+      // Short, and the page is not finished without it: the host counts on a settled panel after the finish.
+      lightenGray3(bus);
+      break;
+  }
 }
 
 void Uc8279cA4Driver::begin(EpdBus& bus) {
@@ -386,7 +401,7 @@ bool Uc8279cA4Driver::displayBwStart(EpdBus& bus, const uint8_t* fb, const Refre
     return false;
   }
   if (_grayBase != fb) memcpy(_grayBase, fb, static_cast<size_t>(_widthBytes) * _height);
-  startRefresh(bus);
+  startRefresh(bus, PendingRefresh::Bw);
   return true;
 }
 
@@ -421,6 +436,16 @@ void Uc8279cA4Driver::displayGrayFrame(EpdBus& bus, const uint8_t* fb, const Ref
   // either, one of the two shows the page B/W.
   beginGrayscale(bus, fb, GrayscaleMode::Overlay, mode, turnOff);
   displayGray(bus, fb, turnOff, nullptr, /*factoryMode=*/false);
+}
+
+bool Uc8279cA4Driver::displayGrayFrameStart(EpdBus& bus, const uint8_t* fb, const RefreshMode mode,
+                                            const bool turnOff) {
+  // No waveform in this call for a hook to run in, and one left set would run on some later page.
+  clearIdleHook();
+  // As displayGrayFrame(). Without memory for the stash, beginGrayscale() has shown the page B/W and nothing is left
+  // running.
+  beginGrayscale(bus, fb, GrayscaleMode::Overlay, mode, turnOff);
+  return showOverlayGray(bus, /*defer=*/true);
 }
 
 void Uc8279cA4Driver::writeGrayscalePlaneStrip(EpdBus& bus, const GrayPlane plane, const uint8_t* rows,
@@ -562,7 +587,7 @@ void Uc8279cA4Driver::loadGray3LightenLut(EpdBus& bus) {
   }
 }
 
-void Uc8279cA4Driver::showGray3(EpdBus& bus, const bool inverted, const bool twoGrays) {
+Uc8279cA4Driver::Gray3Use Uc8279cA4Driver::sendGray3(EpdBus& bus, const bool inverted, const bool twoGrays) {
   if (!_gray3Session) {
     hardwareReset(bus);
     initController(bus, Session::Gray3);
@@ -575,19 +600,33 @@ void Uc8279cA4Driver::showGray3(EpdBus& bus, const bool inverted, const bool two
   const uint8_t interval = 0x00;
   bus.cmdData(CMD_VCOM_DATA_INTERVAL, &interval, 1);
   loadGray3Lut(bus, use.black, use.whiteClear);
-  // The idle hook runs during this refresh; the short one below is a plain wait.
-  refresh(bus, nullptr, /*runIdleHook=*/true);
-  if (use.lighten) {
-    fillControllerRam(bus, CMD_DTM1, 0x00);
-    sendGray3Plane(bus, false, _gray3Lighten);
-    loadGray3LightenLut(bus);
-    refresh(bus);
-  }
+  // The controller now holds the transition. Run at once or left running, it is what the panel shows next, and
+  // nothing reads these before the refresh is finished.
   _gray3HistoryValid = true;
   _gray3Session = true;
   _firstRefreshPending = false;
   _redriveAfterGray = true;
   _uiShown = false;
+  return use;
+}
+
+void Uc8279cA4Driver::showGray3(EpdBus& bus, const bool inverted, const bool twoGrays) {
+  const Gray3Use use = sendGray3(bus, inverted, twoGrays);
+  // The idle hook runs during this refresh; the short lighten pass is a plain wait.
+  refresh(bus, nullptr, /*runIdleHook=*/true);
+  if (use.lighten) lightenGray3(bus);
+}
+
+void Uc8279cA4Driver::showGray3Start(EpdBus& bus, const bool inverted, const bool twoGrays) {
+  const Gray3Use use = sendGray3(bus, inverted, twoGrays);
+  startRefresh(bus, use.lighten ? PendingRefresh::Gray3ThenLighten : PendingRefresh::Gray3);
+}
+
+void Uc8279cA4Driver::lightenGray3(EpdBus& bus) {
+  fillControllerRam(bus, CMD_DTM1, 0x00);
+  sendGray3Plane(bus, false, _gray3Lighten);
+  loadGray3LightenLut(bus);
+  refresh(bus);
 }
 
 bool Uc8279cA4Driver::displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, const uint16_t x, const uint16_t y,
@@ -645,6 +684,50 @@ bool Uc8279cA4Driver::displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, con
   return true;
 }
 
+bool Uc8279cA4Driver::showOverlayGray(EpdBus& bus, const bool defer) {
+  // Allocation failure means the already-painted BW page remains visible;
+  // never substitute the last rendered bit-plane as a black/white frame.
+  if (!_grayLsb || !_grayMsb || !_grayBase || !allocateGray3()) {
+    if (_basePending) displayBw(bus, _grayBase, _cleanupPage ? RefreshMode::Half : RefreshMode::Fast);
+    return false;
+  }
+  const size_t n = static_cast<size_t>(_widthBytes) * _height;
+  // Two gray levels need two more buffers; without them the page takes one.
+  if (_fullTone) {
+    if (!_gray3Light && (_gray3Light = allocateGrayBuffer())) memset(_gray3Light, 0, n);
+    if (!_gray3Lighten) _gray3Lighten = allocateGrayBuffer();
+  }
+  const bool twoGrays = _fullTone && _gray3Light && _gray3Lighten;
+  // One gray level: the dark level (both masks) is drawn black. Those
+  // pixels leave the gray mask and stay black in the base.
+  if (!twoGrays)
+    for (size_t i = 0; i < n; ++i) _grayMsb[i] &= static_cast<uint8_t>(~_grayLsb[i]);
+  if (!_gray3HistoryValid) {
+    // Coming from a B/W screen: show the base with a normal B/W refresh,
+    // which fully drives out the previous screen, and start the Gray3
+    // history from it. Stock's history-less Gray3 drive clears too weakly
+    // and leaves the previous screen ghosting.
+    // displayBw(), not display(): the hook is still wanted for the Gray3 refresh below.
+    if (_basePending) displayBw(bus, _grayBase, RefreshMode::Half);
+    _cleanupPage = false;
+    memcpy(_gray3White, _grayBase, n);
+    memset(_gray3Middle, 0, n);
+    if (_gray3Light) memset(_gray3Light, 0, n);
+    _gray3HistoryValid = true;
+  }
+  // Stock's periodic cleanup: the page with black and white swapped (grays
+  // kept), then the page itself, both as Gray3 transitions.
+  if (_cleanupPage) showGray3(bus, /*inverted=*/true, twoGrays);
+  _basePending = false;
+  _cleanupPage = false;
+  if (defer) {
+    showGray3Start(bus, /*inverted=*/false, twoGrays);
+    return true;
+  }
+  showGray3(bus, /*inverted=*/false, twoGrays);
+  return false;
+}
+
 void Uc8279cA4Driver::displayGray(EpdBus& bus, const uint8_t* fb, const bool turnOff, const unsigned char* lut,
                                   const bool factoryMode) {
   (void)fb;
@@ -658,45 +741,10 @@ void Uc8279cA4Driver::displayGray(EpdBus& bus, const uint8_t* fb, const bool tur
     Uc8279cA4Driver& driver;
     ~IdleHookScope() { driver.clearIdleHook(); }
   } idleHookScope{*this};
-  // Allocation failure means the already-painted BW page remains visible;
-  // never substitute the last rendered bit-plane as a black/white frame.
   const bool overlay = _overlayPass;
   _overlayPass = true;  // overlay unless the next pass is begun as absolute
   if (overlay) {
-    if (!_grayLsb || !_grayMsb || !_grayBase || !allocateGray3()) {
-      if (_basePending) displayBw(bus, _grayBase, _cleanupPage ? RefreshMode::Half : RefreshMode::Fast);
-      return;
-    }
-    const size_t n = static_cast<size_t>(_widthBytes) * _height;
-    // Two gray levels need two more buffers; without them the page takes one.
-    if (_fullTone) {
-      if (!_gray3Light && (_gray3Light = allocateGrayBuffer())) memset(_gray3Light, 0, n);
-      if (!_gray3Lighten) _gray3Lighten = allocateGrayBuffer();
-    }
-    const bool twoGrays = _fullTone && _gray3Light && _gray3Lighten;
-    // One gray level: the dark level (both masks) is drawn black. Those
-    // pixels leave the gray mask and stay black in the base.
-    if (!twoGrays)
-      for (size_t i = 0; i < n; ++i) _grayMsb[i] &= static_cast<uint8_t>(~_grayLsb[i]);
-    if (!_gray3HistoryValid) {
-      // Coming from a B/W screen: show the base with a normal B/W refresh,
-      // which fully drives out the previous screen, and start the Gray3
-      // history from it. Stock's history-less Gray3 drive clears too weakly
-      // and leaves the previous screen ghosting.
-      // displayBw(), not display(): the hook is still wanted for the Gray3 refresh below.
-      if (_basePending) displayBw(bus, _grayBase, RefreshMode::Half);
-      _cleanupPage = false;
-      memcpy(_gray3White, _grayBase, n);
-      memset(_gray3Middle, 0, n);
-      if (_gray3Light) memset(_gray3Light, 0, n);
-      _gray3HistoryValid = true;
-    }
-    // Stock's periodic cleanup: the page with black and white swapped (grays
-    // kept), then the page itself, both as Gray3 transitions.
-    if (_cleanupPage) showGray3(bus, /*inverted=*/true, twoGrays);
-    showGray3(bus, /*inverted=*/false, twoGrays);
-    _basePending = false;
-    _cleanupPage = false;
+    showOverlayGray(bus, /*defer=*/false);
     return;
   }
   if (!_grayLsb || !_grayMsb) return;
