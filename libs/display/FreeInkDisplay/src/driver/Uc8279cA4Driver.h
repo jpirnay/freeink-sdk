@@ -32,8 +32,9 @@ class Uc8279cA4Driver : public PanelDriver {
   void controllerIdle(EpdBus& bus) override;
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   // A B/W frame returns once its waveform runs; the DTM1 baseline the next differential frame needs goes out at the
-  // finish, from the driver's own copy of the frame (_grayBase), so the host may redraw at once. Gray paths stay
-  // blocking, and every entry point finishes a pending refresh first.
+  // finish, from the driver's own copy of the frame (_grayBase), so the host may redraw at once. A one-pass page
+  // (displayGrayFrameStart) returns the same way. The other gray paths stay blocking, and every entry point finishes
+  // a pending refresh first.
   bool supportsAsyncDisplay() const override { return true; }
   bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   void displayFinish(EpdBus& bus, const uint8_t* fb) override;
@@ -64,11 +65,16 @@ class Uc8279cA4Driver : public PanelDriver {
   void setOnePassText(bool on) override { _onePassText = on; }
   bool supportsGrayFrame() const override { return _onePassText; }
   void displayGrayFrame(EpdBus& bus, const uint8_t* fb, RefreshMode mode, bool turnOff) override;
+  // The page's last Gray3 transition is left running (true); a two-gray page's lighten pass runs at the finish. Both
+  // planes are on the controller before the waveform starts, so the host may redraw and stage at once. The first page
+  // after a B/W screen and a cleanup page still wait out the refreshes before that last one.
+  bool displayGrayFrameStart(EpdBus& bus, const uint8_t* fb, RefreshMode mode, bool turnOff) override;
   void setReaderRefresh(bool reading) override { _readerRefresh = reading; }
   void setOverlayFullTone(bool fullTone) override { _fullTone = fullTone; }
   void setBackgroundHint(bool darkBackground) override { _darkBackground = darkBackground; }
   // Runs during a Gray3 page-turn waveform, where the CPU otherwise only
-  // polls BUSY for about 0.6 s. Cleared by every display() and displayGray().
+  // polls BUSY for about 0.6 s. Cleared by every display() and displayGray(), and by displayGrayFrameStart(),
+  // whose caller gets the waveform's time back itself.
   void setRefreshIdleHook(void (*hook)(void* ctx), void* ctx) override {
     _idleHook = hook;
     _idleHookCtx = ctx;
@@ -89,7 +95,16 @@ class Uc8279cA4Driver : public PanelDriver {
     bool whiteClear = false;
     bool lighten = false;  // some pixel needs the second refresh
   };
+  // A Gray3 transition: sendGray3() puts both planes and the LUT on the controller, showGray3() runs it and a
+  // two-gray page's lighten pass to the end, showGray3Start() leaves it running for finishPending().
+  Gray3Use sendGray3(EpdBus& bus, bool inverted, bool twoGrays);
   void showGray3(EpdBus& bus, bool inverted, bool twoGrays);
+  void showGray3Start(EpdBus& bus, bool inverted, bool twoGrays);
+  // A two-gray page's short second refresh: the light pixels from the gray the first one drew to the light level.
+  void lightenGray3(EpdBus& bus);
+  // displayGray()'s overlay pass: the stashed base and its masks as Gray3 transitions. With `defer`, the last one is
+  // left running and the call returns true.
+  bool showOverlayGray(EpdBus& bus, bool defer);
   // Sends the DTM1 plane, fills _gray3Code (and _gray3Lighten) and updates the Gray3 history.
   void writeGray3Page(EpdBus& bus, bool inverted, bool twoGrays, Gray3Use& use);
   void loadGray3LightenLut(EpdBus& bus);
@@ -97,9 +112,12 @@ class Uc8279cA4Driver : public PanelDriver {
   void loadGray3Lut(EpdBus& bus, bool anyBlack, bool anyWhiteClear);
   void fillControllerRam(EpdBus& bus, uint8_t command, uint8_t fill);
   void refresh(EpdBus& bus, const uint8_t* bwBaseline = nullptr, bool runIdleHook = false);
-  // The deferred refresh: DRF, then BUSY confirmed (startRefresh); the wait and the DTM1 baseline from _grayBase
-  // (finishPending). finishPending() does nothing without one, so every entry point calls it first.
-  void startRefresh(EpdBus& bus);
+  // What a deferred refresh leaves for finishPending() after the wait: a B/W frame's DTM1 baseline (from _grayBase),
+  // nothing for a Gray3 transition (its planes went out before it), or a two-gray page's lighten pass.
+  enum class PendingRefresh : uint8_t { None, Bw, Gray3, Gray3ThenLighten };
+  // The deferred refresh: DRF, then BUSY confirmed (startRefresh); the wait and what `kind` leaves (finishPending).
+  // finishPending() does nothing without one, so every entry point calls it first.
+  void startRefresh(EpdBus& bus, PendingRefresh kind);
   void finishPending(EpdBus& bus);
   // display() without ending the idle hook's lifetime, for use inside displayGray().
   void displayBw(EpdBus& bus, const uint8_t* fb, RefreshMode mode);
@@ -117,8 +135,9 @@ class Uc8279cA4Driver : public PanelDriver {
   uint16_t _widthBytes;
   bool _screenOn = false;
   unsigned long _lastRefreshMs = 0;  // millis() when the last refresh() finished
-  bool _refreshPending = false;      // startRefresh() fired a waveform finishPending() has not waited out
-  bool _pendingSawBusy = false;      // BUSY was seen asserted after that DRF
+  // startRefresh() fired a waveform finishPending() has not waited out (None: there is none).
+  PendingRefresh _pending = PendingRefresh::None;
+  bool _pendingSawBusy = false;  // BUSY was seen asserted after that DRF
   bool _grayControllerMode = false;
   bool _readerRefresh = false;  // the host is presenting book pages
   bool _onePassText = false;    // the host sends its pages through displayGrayFrame()
