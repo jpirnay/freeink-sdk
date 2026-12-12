@@ -869,6 +869,8 @@ bool FreeInkDisplay::supportsAsyncRefresh() const {
   return !_inverted && !_inversionDirty && _driver != nullptr && _driver->supportsAsyncDisplay();
 }
 
+bool FreeInkDisplay::panelSupportsAsyncRefresh() const { return _driver != nullptr && _driver->supportsAsyncDisplay(); }
+
 bool FreeInkDisplay::ghostsUnderFastRefresh() const { return _driver != nullptr && _driver->ghostsUnderFastRefresh(); }
 
 bool FreeInkDisplay::grayAllowed() const {
