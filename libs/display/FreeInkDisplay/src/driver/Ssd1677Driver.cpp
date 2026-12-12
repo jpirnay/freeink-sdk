@@ -1071,10 +1071,11 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
 #if defined(SSD1677_PROBE_DEBUG) && SSD1677_PROBE_DEBUG
         EPD_LOG("[SSD1677] dark FAST: 8+rest+9 frames, Sticky voltages, RED=complement(target)\n");
 #endif
-      } else if (prev != nullptr && !trustingPingPong()) {
+      } else if (prev != nullptr) {
         // Dual-buffer: RED holds the previous frame for the differential compare.
         // Single-buffer (prev == nullptr): RED already holds it from last refresh.
-        // Trusting ping-pong: the controller copied the last mode-2 frame there itself.
+        // The controller keeping RED (keepsOldPlane()): the facade passes `prev` only where it does not know RED to
+        // hold the frame on the glass, so it is loaded here as for any other panel.
         if (_cfg.piccoWaveforms) setRamArea(bus, 0, 0, _w, _h);
         writeRam(bus, CMD_WRITE_RAM_RED, prev, _bufferSize);
       }
@@ -1087,8 +1088,8 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
   // Stock X4 syncs both controller RAM planes after activation. Do the same in
   // single-buffer mode so the next differential update starts from a matched
   // BW/RED baseline instead of assuming BW survived the refresh unchanged.
-  // Trusting ping-pong, a FAST (display mode 2) leaves that to the controller.
-  const bool controllerSyncs = mode == RefreshMode::Fast && trustingPingPong();
+  // The controller keeping RED, a FAST (display mode 2) leaves that to it: the planes swap, and RED is the new frame.
+  const bool controllerSyncs = mode == RefreshMode::Fast && keepsOldPlane();
   if ((prev == nullptr || _cfg.blackPulseClean || grayRecovery) && !async &&
       (!_cfg.piccoWaveforms || grayRecovery) && !controllerSyncs) {
     setRamArea(bus, 0, 0, _w, _h);
@@ -1126,6 +1127,13 @@ void Ssd1677Driver::displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t*
   // HALF clean instead; the window content is part of fb, so nothing is lost.
   if (_inGrayscaleMode || _needsGrayClear) {
     displayImpl(bus, fb, nullptr, _cfg.halfSeqOverride ? RefreshMode::Half : RefreshMode::Full, turnOff, /*async=*/false);
+    return;
+  }
+  // The controller keeping RED, BW holds the frame before the one on the glass (the planes swapped after the last
+  // FAST), and a window written into BW alone would drive every pixel outside it back to that frame. The whole frame
+  // goes out instead: the same pixels change, for one plane write of the full frame.
+  if (keepsOldPlane()) {
+    displayImpl(bus, fb, prev, RefreshMode::Fast, turnOff, /*async=*/false);
     return;
   }
 

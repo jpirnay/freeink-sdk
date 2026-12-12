@@ -246,12 +246,9 @@ class FreeInkDisplay {
   // needs no seed. Keyed on the panel selection, not on the driver -- the X4-family
   // UltraChip drivers re-sync their own DTM1 too, but the facade still feeds them
   // the host frame; see the PanelSel/baseline-model split in the firmware notes.
-  // Also false while the driver trusts the X4's RAM ping-pong (setTrustRamPingPong()).
-#if FREEINK_PLANE_DIAGNOSTICS
+  // Also false on an X4 whose controller keeps RED itself (trustsRamPingPong()): a
+  // release then costs no FAST refreshes and needs no seed there either.
   bool fastRefreshNeedsHostFrame() const;
-#else
-  bool fastRefreshNeedsHostFrame() const { return _panelSel == PanelSel::X4; }
-#endif
   // An asynchronous refresh keeps the LIVE frame buffer in use until it completes:
   // the driver re-reads it after the waveform and the facade keeps no shadow copy,
   // so the refresh stays pending (isRefreshPending()) for the whole waveform and
@@ -471,12 +468,19 @@ class FreeInkDisplay {
   bool setRamPingPong(bool on);
   // Whether ping-pong reads on (PanelDriver::oldPlaneFollowsRefresh()). Not a diagnostic: in every build.
   bool ramPingPongOn() const;
-  // The experiment: while ping-pong reads on, the driver stops writing RED before a FAST and stops syncing it after
-  // one, and fastRefreshNeedsHostFrame() turns false, so a host treats the X4 as it treats the X3. Returns
-  // trustsRamPingPong(). Safe to switch at any time: a host may go on acting on the old answer of
-  // fastRefreshNeedsHostFrame() until it asks again, and either answer keeps the facade's tracking right.
+  // Whether the controller keeps its previous-frame plane itself and the host leaves it to it
+  // (PanelDriver::FastBaseline::OldPlaneKept): on the X4's SSD1677 while RAM ping-pong reads on, unless a host turned
+  // the trust off. A FAST then writes only the new frame where the facade knows the plane is current (with or without
+  // a secondary), nothing is synced after it, and fastRefreshNeedsHostFrame() is false, so a host treats the X4 as it
+  // treats the X3. In every build. Off, the driver loads the plane from the host frame and syncs it
+  // after a FAST, as before the X4's camera test (Witch Reader, 2026-12-11). Returns trustsRamPingPong(). Safe to
+  // switch at any time: a host may go on acting on the old answer of fastRefreshNeedsHostFrame() until it asks again,
+  // and either answer keeps the facade's tracking right.
   bool setTrustRamPingPong(bool on);
   bool trustsRamPingPong() const;
+  // Diagnostics only (FREEINK_PLANE_DIAGNOSTICS, the X4): the host leaves the plane to the controller even while
+  // ping-pong reads off, so nothing keeps it current. The fault a glass test must show; false elsewhere.
+  bool setTrustEvenIfOff(bool on);
 
   // LUT control
   void setCustomLUT(bool enabled, const unsigned char* lutData = nullptr);

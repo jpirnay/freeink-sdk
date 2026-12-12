@@ -41,11 +41,10 @@ class PlaneDiagnostics {
   // Writes the controller's RAM ping-pong setting and reads it back; PanelDriver::oldPlaneFollowsRefresh() then
   // reports what was read. False where the setting cannot be read back.
   virtual bool setRamPingPong(EpdBus& bus, bool on) = 0;
-  // The experiment: while ping-pong reads on, the driver leaves the previous-frame plane to the controller -- no
-  // write from `prev` before a FAST, no resync after one -- and the facade stops asking for a host frame.
-  virtual void setTrustRamPingPong(bool on) = 0;
-  // Asked for, and ping-pong reads on.
-  virtual bool trustsRamPingPong() const = 0;
+  // The fault a glass test must be able to see: the driver leaves the previous-frame plane to the controller
+  // (FastBaseline::OldPlaneKept) even while ping-pong reads off, so nothing keeps that plane current. Never in a
+  // release build; a reset does not clear it.
+  virtual void setTrustEvenIfOff(bool on) = 0;
 
  protected:
   ~PlaneDiagnostics() = default;
@@ -173,8 +172,16 @@ class PanelDriver {
   //  - HostFrame: `prev` and nothing else; with prev == nullptr the driver takes a clean refresh of its own.
   //  - OldPlane: `prev` is loaded into the controller's previous-frame plane; with prev == nullptr the refresh diffs
   //    against that plane as it stands (and the driver then syncs it to the new frame).
-  enum class FastBaseline : uint8_t { Unstated, HostFrame, OldPlane };
+  //  - OldPlaneKept: as OldPlane, and the controller keeps that plane at the frame on the glass after every FAST by
+  //    itself (the SSD1677's RAM ping-pong, read back on and trusted): with prev == nullptr the driver writes only the
+  //    new frame and syncs nothing after the waveform, and a host keeps no frame of its own for the panel's sake. The
+  //    B/W plane then holds an older frame, so a refresh that writes part of it only must write all of it.
+  enum class FastBaseline : uint8_t { Unstated, HostFrame, OldPlane, OldPlaneKept };
   virtual FastBaseline fastBaseline() const { return FastBaseline::Unstated; }
+
+  // Whether a driver that could say OldPlaneKept does: on unless a host turns it off, and only while the controller's
+  // setting reads back on. Off, it says OldPlane, as before it was trusted. No effect on any other driver.
+  virtual void setTrustRamPingPong(bool on) { (void)on; }
 
   // This controller's plane diagnostics (see PlaneDiagnostics), or nullptr: always nullptr without
   // FREEINK_PLANE_DIAGNOSTICS.

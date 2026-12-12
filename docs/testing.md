@@ -188,7 +188,9 @@ the drivers included in each harness.
 
 The Pro suite also replays the X4's SSD1677 writes into a model of its two RAM
 planes and the glass (`replaySsd1677` in `test_pro.cpp`), with RAM ping-pong off
-and on. It counts every FAST that starts while RED is not the frame on the
+and on. Ping-pong swaps the two planes after every display-mode-2 update, as read
+back on an X4: RED then holds the frame just shown and BW the one before. It
+counts every FAST that starts while RED is not the frame on the
 glass, and checks the facade's `oldPlaneCurrent()` against the model at each
 step a test asks for it (`X4Rig::oldPlaneCurrent()`): where the facade says RED
 holds the frame, the model's RED must be the frame last sent. Every case keeps
@@ -201,12 +203,20 @@ where it seeds the plane, for each answer to `PanelDriver::fastBaseline()`. The 
 against a digest of the framebuffer; no runner builds it with the check off.
 The model leaves out gray tones, so it cannot judge a composed one-pass frame.
 
+Where ping-pong reads on, the driver leaves RED to the controller
+(`FastBaseline::OldPlaneKept`, `setTrustRamPingPong()`); the rig takes the trust as a
+parameter, and the cases written before it run with it off, as a host can still
+choose. `testTrustRamPingPong` runs the reader's paths with it on: a FAST writes
+only the new frame, with or without the secondary, the baseline holds on a panel
+that swaps the planes and breaks on one that does not, a plane the facade does not
+know current is loaded from the secondary once, and a window refresh sends the
+whole frame, since BW no longer holds the glass. A Witch Reader X4 on a camera stand
+showed the swap and a glass as clean as with the host's writes (2026-12-11).
+
 Each buffer model is built a second time with `FREEINK_PLANE_DIAGNOSTICS=1`, the
 development diagnostics behind `readControllerPlane()`, `setRamPingPong()` and
-`setTrustRamPingPong()`. These cases run the trust experiment through the model:
-with trust on, a FAST writes only the new frame, and the baseline holds where the
-panel copies BW into RED after each mode-2 update and breaks where it does not.
-Which of the two the X4 does, only a device can show. The X4's bit-banged reads
+`setTrustEvenIfOff()`, the fault a glass test must be able to show: the plane left
+to the controller while ping-pong reads off. The X4's bit-banged reads
 (`Ssd1677Driver::readStream()`) compile only for that board, so no host suite
 builds them.
 

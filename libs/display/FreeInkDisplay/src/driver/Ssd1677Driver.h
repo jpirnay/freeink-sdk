@@ -141,11 +141,13 @@ class Ssd1677Driver : public PanelDriver {
 
   void seedPreviousFrame(EpdBus& bus, const uint8_t* buf) override;
   bool oldPlaneFollowsRefresh() const override { return _ramPingPong; }
-  // RED is the previous-frame plane. Not Picco's waveforms: they diff against their own copy (_piccoOld) and leave
-  // RED unsynced after a FAST without `prev`.
+  // RED is the previous-frame plane, and with RAM ping-pong on the controller keeps it (keepsOldPlane()). Not Picco's
+  // waveforms: they diff against their own copy (_piccoOld) and leave RED unsynced after a FAST without `prev`.
   FastBaseline fastBaseline() const override {
-    return _cfg.piccoWaveforms ? FastBaseline::Unstated : FastBaseline::OldPlane;
+    if (_cfg.piccoWaveforms) return FastBaseline::Unstated;
+    return keepsOldPlane() ? FastBaseline::OldPlaneKept : FastBaseline::OldPlane;
   }
+  void setTrustRamPingPong(bool on) override { _trustRamPingPong = on; }
 
 #if FREEINK_PLANE_DIAGNOSTICS
   PlaneDiagnostics* planeDiagnostics() override { return &_diagnostics; }
@@ -213,24 +215,27 @@ class Ssd1677Driver : public PanelDriver {
   using ReadSink = void (*)(void* ctx, const uint8_t* bytes, uint16_t len);
   bool readStream(EpdBus& bus, uint8_t cmd, uint8_t dummy, uint32_t len, uint8_t halfPeriodUs, ReadSink sink,
                   void* ctx);
+  // The host leaves RED to the controller (FastBaseline::OldPlaneKept): ping-pong reads on, and nobody turned the
+  // trust off. Every FAST then writes BW only, and the controller swaps the planes after it, so RED holds the frame on
+  // the glass and BW the one before. Measured on a Witch Reader X4 on the camera stand (2026-12-11): RED was the frame
+  // just shown after 16 of 16 FASTs and after every reader path, and the glass was as clean as with the host's writes.
+  bool _trustRamPingPong = true;
 #if FREEINK_PLANE_DIAGNOSTICS
   class Diagnostics final : public PlaneDiagnostics {
    public:
     explicit Diagnostics(Ssd1677Driver& driver) : _driver(driver) {}
     bool readPlane(EpdBus& bus, bool previousFrame, Sink sink, void* ctx) override;
     bool setRamPingPong(EpdBus& bus, bool on) override;
-    void setTrustRamPingPong(bool on) override { _driver._trustRamPingPong = on; }
-    bool trustsRamPingPong() const override { return _driver.trustingPingPong(); }
+    void setTrustEvenIfOff(bool on) override { _driver._trustEvenIfOff = on; }
 
    private:
     Ssd1677Driver& _driver;
   };
   Diagnostics _diagnostics{*this};
-  bool _trustRamPingPong = false;
-  // The plane diagnostics' experiment (PlaneDiagnostics::setTrustRamPingPong): only while ping-pong reads on.
-  bool trustingPingPong() const { return _trustRamPingPong && _ramPingPong; }
+  bool _trustEvenIfOff = false;
+  bool keepsOldPlane() const { return _trustRamPingPong && (_ramPingPong || _trustEvenIfOff); }
 #else
-  static constexpr bool trustingPingPong() { return false; }
+  bool keepsOldPlane() const { return _trustRamPingPong && _ramPingPong; }
 #endif
   void setRamArea(EpdBus& bus, uint16_t x, uint16_t y, uint16_t w, uint16_t h);
   void writeRam(EpdBus& bus, uint8_t ramCmd, const uint8_t* data, uint32_t size);
