@@ -2439,6 +2439,76 @@ static void testScratchLendStatements() {
 }
 #endif
 
+// The overlay base (refactor step S6, invariant I4): restoreDisplayedFrame() gives the write buffer the frame on the
+// glass where the facade tracks it, and everywhere else says no and changes nothing, so the caller redraws. L2's
+// sequence is one of those: a lend returned without a word leaves the secondary holding the write buffer's frame,
+// which syncWriteBufferFromActive() still copies as the base.
+static void testRestoreDisplayedFrame() {
+  const auto before = frame(211), shown = frame(212), next = frame(213), drawn = frame(214);
+  X4Rig x4;
+  FreeInkDisplay& display = x4.display;
+  const auto writeBufferIs = [&display](const Bytes& f) {
+    return std::equal(f.begin(), f.end(), display.getFrameBuffer());
+  };
+  const auto restored = [&](const Bytes& f) {
+    const size_t writes = display._bus.writes.size();
+    return display.restoreDisplayedFrame() && writeBufferIs(f) && display._bus.writes.size() == writes;
+  };
+  // No: the write buffer keeps what the host drew last, and nothing goes to the panel.
+  const auto refused = [&]() {
+    x4.draw(drawn);
+    const size_t writes = display._bus.writes.size();
+    return !display.restoreDisplayedFrame() && writeBufferIs(drawn) && display._bus.writes.size() == writes;
+  };
+  assert(refused());  // nothing of ours on the glass yet
+  x4.push(before, FreeInkDisplay::HALF_REFRESH);
+  x4.push(shown, FreeInkDisplay::FAST_REFRESH);
+#ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
+  assert(refused());  // no second buffer to keep the frame in
+#else
+  assert(writeBufferIs(before));  // the swap left the frame before
+  assert(restored(shown));
+
+  // L2: Book Search's chapter parse lends without a word and returns.
+  borrowScratch(display, 0x11);
+  assert(refused());  // lent
+  assert(display.returnSecondaryBuffer());
+  assert(refused());
+  display.syncWriteBufferFromActive();
+  assert(writeBufferIs(drawn) && !writeBufferIs(shown));  // the old call's base: the return's seed, not the glass
+  x4.push(next, FreeInkDisplay::FAST_REFRESH);
+  assert(restored(next));
+
+  // Released, then back: nothing vouches for the realloc's seed until a push.
+  assert(display.releaseSecondaryBuffer());
+  assert(refused());
+  assert(display.reallocSecondaryBuffer());
+  assert(refused());
+  x4.push(shown, FreeInkDisplay::FAST_REFRESH);
+  assert(restored(shown));
+
+  // A keep-lend: the framebuffer stays the frame on the glass, but a draw into it would go unseen, so no while lent.
+  // The word at its end makes the secondary the frame again.
+  assert(display.lendScratch(FreeInkDisplay::LendKeeps::DisplayedFrame, nullptr) != nullptr);
+  assert(writeBufferIs(shown) && !display.restoreDisplayedFrame() && writeBufferIs(shown));
+  assert(display.endScratchLend(FreeInkDisplay::WriteBufferHolds::DisplayedFrame));
+  x4.draw(drawn);
+  assert(restored(shown));
+
+  // A text-AA pass leaves the page it painted over as the frame, as before.
+  x4.push(next, FreeInkDisplay::FAST_REFRESH);
+  x4.grayPass(next);
+  assert(restored(next));
+
+  // An inversion: the glass keeps the old polarity until the next push, and then the frame is the page as drawn.
+  display.setInverted(true);
+  assert(refused());
+  x4.push(shown, FreeInkDisplay::HALF_REFRESH);
+  assert(restored(shown));
+  display.setInverted(false);
+#endif
+}
+
 #ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
 // One buffer: an async FAST hands the driver its shadow as the previous frame, and the SSD1677 leaves RED holding that
 // frame; a blocking FAST after two async ones has no host frame and RED one frame behind. Ping-pong keeps RED current
@@ -3354,6 +3424,7 @@ int main(int argc, char** argv) {
   testAsyncFrame<Uc8179Driver>();
   testAsyncFrame<Uc8279X4Driver>();
   testDisplayedFrame();
+  testRestoreDisplayedFrame();
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
   testGrayEntriesReplaceDisplayedFrame();
   testGrayCleanupBaseline();

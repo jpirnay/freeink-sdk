@@ -517,7 +517,24 @@ class FreeInkDisplay {
   // displayBuffer() ends with swapBuffers(), so the write buffer would otherwise
   // hold the frame from two refreshes ago. Call this before patching a few regions
   // and re-displaying instead of fully re-rendering. No-op in single-buffer mode.
+  // Copies the secondary whether or not it still holds the frame on the glass;
+  // restoreDisplayedFrame() is the form that knows.
   void syncWriteBufferFromActive() const;
+
+  // The next draw is an overlay on what the panel shows (a popup, a notice, a
+  // screenshot's base): the write buffer takes the frame on the glass, as the
+  // host drew it, and the call returns true. Only from the frame the facade
+  // tracks as that one (displayedFrame()). Where it tracks none it changes
+  // nothing and returns false, and the caller redraws its frame instead of
+  // composing over whatever the write buffer holds: while the secondary is
+  // released or lent (even where the framebuffer still is the frame on the
+  // glass: a draw into it is not seen), after a lend's return or a realloc
+  // without a word, after an inversion until the next push, and always in
+  // single-buffer mode. Witch Reader #1067's L2 was the other way: a popup
+  // over Book Search's list composed over the list one update back, copied
+  // from a secondary that a lend's return had seeded from the write buffer.
+  // Touches no panel RAM.
+  bool restoreDisplayedFrame() const;
 
   // Release the framebuffer(s) — and the single-buffer async shadow — back to
   // the heap. After this call no display operations may be performed until
