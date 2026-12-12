@@ -541,6 +541,13 @@ void FreeInkDisplay::syncWriteBufferFromActive() const {
 #endif
 }
 
+bool FreeInkDisplay::restoreDisplayedFrame() const {
+  const uint8_t* const shown = displayedFrame();
+  if (!shown || !frameBuffer) return false;
+  if (shown != frameBuffer) memcpy(frameBuffer, shown, bufferSize);
+  return true;
+}
+
 uint8_t* FreeInkDisplay::allocFrameBufferStorage() const {
   // MEMFIX-PORT: runtime-sized framebuffer (~4-5 KB on X4); portable SDK change
   // Sized to the RUNTIME panel, not MAX_BUFFER_SIZE: the dual-panel C3 binary
