@@ -228,6 +228,10 @@ class FreeInkDisplay {
   // can skip overlap scaffolding (e.g. whole-plane grayscale buffers) when
   // there is nothing to overlap.
   bool supportsAsyncRefresh() const;
+  // Whether the active driver can return while its waveform runs at all: what supportsAsyncRefresh() answers
+  // whenever the output is not inverted. For a host deciding what to offer on this panel (a setting that only pays
+  // with an overlapping refresh), which must not change with Dark Mode. False before begin().
+  bool panelSupportsAsyncRefresh() const;
 
   // What the facade does with this panel, for hosts planning around it. Ask these
   // rather than isX3Mode(): each answers the one question a host has, and the

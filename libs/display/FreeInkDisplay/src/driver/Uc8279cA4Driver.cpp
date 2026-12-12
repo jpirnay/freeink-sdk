@@ -229,7 +229,34 @@ void Uc8279cA4Driver::refresh(EpdBus& bus, const uint8_t* bwBaseline, const bool
   // hardwareReset(), the four-gray paint and deepSleep() power a held panel off.
 }
 
+void Uc8279cA4Driver::startRefresh(EpdBus& bus) {
+  ensurePowerOn(bus);
+  bus.cmd(CMD_DISPLAY_REFRESH);
+  // BUSY takes a moment to assert. Seen here, BUSY back up is the whole answer at the finish: a finish that comes after
+  // the waveform's end then waits for nothing, where waitBusy() would first look for a BUSY to wait on.
+  constexpr unsigned long BUSY_ASSERT_MS = 100;
+  const unsigned long fired = millis();
+  bool running = bus.isBusy();
+  while (!running && millis() - fired < BUSY_ASSERT_MS) {
+    delay(1);
+    running = bus.isBusy();
+  }
+  _pendingSawBusy = running;
+  _refreshPending = true;
+}
+
+void Uc8279cA4Driver::finishPending(EpdBus& bus) {
+  if (!_refreshPending) return;
+  _refreshPending = false;
+  if (!_pendingSawBusy || bus.isBusy()) bus.waitBusy(" A4 refresh");
+  _lastRefreshMs = millis();
+  // The controller ignores DTM1 while the waveform runs (UC8179 datasheet p. 46, the closest public sibling), so the
+  // baseline goes out only now. From the driver's copy: the host's buffer may have been redrawn since the start.
+  writeFrame(bus, CMD_DTM1, _grayBase);
+}
+
 void Uc8279cA4Driver::begin(EpdBus& bus) {
+  finishPending(bus);
   _redriveAfterGray = false;
   _gray3HistoryValid = false;
   _gray3Session = false;
@@ -245,6 +272,7 @@ void Uc8279cA4Driver::begin(EpdBus& bus) {
 }
 
 void Uc8279cA4Driver::refreshVcom(EpdBus& bus) {
+  finishPending(bus);
   // The measurement needs a freshly initialized controller (after a gray paint
   // it reads 0x00), and leaves it in the state begin() does.
   _redriveAfterGray = false;
@@ -271,7 +299,27 @@ void Uc8279cA4Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* pre
   clearIdleHook();
 }
 
+bool Uc8279cA4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, const RefreshMode mode,
+                                   const bool turnOff) {
+  (void)prev;
+  (void)turnOff;
+  _overlayPass = true;
+  clearIdleHook();
+  return displayBwStart(bus, fb, mode);
+}
+
+void Uc8279cA4Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
+  (void)fb;  // the baseline is the driver's copy, taken at the start
+  finishPending(bus);
+}
+
 void Uc8279cA4Driver::displayBw(EpdBus& bus, const uint8_t* fb, const RefreshMode mode) {
+  displayBwStart(bus, fb, mode);
+  finishPending(bus);
+}
+
+bool Uc8279cA4Driver::displayBwStart(EpdBus& bus, const uint8_t* fb, const RefreshMode mode) {
+  finishPending(bus);
   // The Gray3 history, while valid, is what the panel shows.
   const bool afterGray3 = _gray3HistoryValid && _gray3Code;
   // Any B/W refresh replaces what a Gray3 transition would start from.
@@ -327,12 +375,19 @@ void Uc8279cA4Driver::displayBw(EpdBus& bus, const uint8_t* fb, const RefreshMod
     _firstRefreshPending = false;
   }
   writeFrame(bus, CMD_DTM2, fb);
-  refresh(bus, fb);
-  // The displayed B/W frame is the base any following overlay gray pass folds
-  // onto, however the caller started that pass.
-  if (!_grayBase) _grayBase = allocateGrayBuffer();
-  if (_grayBase && _grayBase != fb) memcpy(_grayBase, fb, static_cast<size_t>(_widthBytes) * _height);
   _redriveAfterGray = false;
+  // The displayed B/W frame is the base any following overlay gray pass folds
+  // onto, however the caller started that pass, and the baseline the finish
+  // writes to DTM1. Copied before the refresh, so the host may redraw fb.
+  if (!_grayBase) _grayBase = allocateGrayBuffer();
+  if (!_grayBase) {
+    // No copy to write the baseline from later: wait the refresh out and take it from fb now.
+    refresh(bus, fb);
+    return false;
+  }
+  if (_grayBase != fb) memcpy(_grayBase, fb, static_cast<size_t>(_widthBytes) * _height);
+  startRefresh(bus);
+  return true;
 }
 
 uint8_t* Uc8279cA4Driver::allocateGrayBuffer() {
@@ -344,6 +399,8 @@ uint8_t* Uc8279cA4Driver::allocateGrayBuffer() {
 
 void Uc8279cA4Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, const GrayscaleMode mode,
                                      const RefreshMode fallback, const bool turnOff) {
+  // _grayBase holds a pending refresh's baseline until its finish.
+  finishPending(bus);
   _overlayPass = mode == GrayscaleMode::Overlay;
   if (!_overlayPass) return;  // absolute planes carry every pixel: no base pass
   // Gray3 sends the base with its grays in one refresh: stash it undisplayed.
@@ -535,6 +592,7 @@ void Uc8279cA4Driver::showGray3(EpdBus& bus, const bool inverted, const bool two
 
 bool Uc8279cA4Driver::displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, const uint16_t x, const uint16_t y,
                                              const uint16_t w, const uint16_t h) {
+  finishPending(bus);
   if (!canUpdateGrayscaleWindow() || !fb) return false;
 
   // Gray3 code 00 holds the existing ink. Send hold codes everywhere
@@ -592,6 +650,7 @@ void Uc8279cA4Driver::displayGray(EpdBus& bus, const uint8_t* fb, const bool tur
   (void)fb;
   (void)lut;
   (void)factoryMode;
+  finishPending(bus);
   // The idle hook lasts for this call only: whichever way it returns (out of
   // memory, four-gray planes, or a Gray3 refresh that did not run it), a hook
   // left set would fire on some later, unrelated page turn.
@@ -682,6 +741,7 @@ void Uc8279cA4Driver::displayGray(EpdBus& bus, const uint8_t* fb, const bool tur
 
 void Uc8279cA4Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
   (void)bw;
+  finishPending(bus);
   // A stashed base whose gray pass never ran (out of memory, canceled) still has
   // to reach the panel. After a gray pass there is nothing to restore: the next
   // B/W refresh re-initializes the controller and re-drives every pixel.
@@ -696,6 +756,8 @@ void Uc8279cA4Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
 // The delay is timed here, from the last refresh, so callers can call this
 // whenever they are otherwise idle.
 void Uc8279cA4Driver::controllerIdle(EpdBus& bus) {
+  // A power-off during the waveform would cut it short; the delay below counts from its end.
+  finishPending(bus);
   constexpr unsigned long IDLE_POWER_OFF_MS = 500;
   if (!_screenOn || _basePending || millis() - _lastRefreshMs < IDLE_POWER_OFF_MS) return;
   bus.cmd(CMD_POWER_OFF);
@@ -704,6 +766,7 @@ void Uc8279cA4Driver::controllerIdle(EpdBus& bus) {
 }
 
 void Uc8279cA4Driver::deepSleep(EpdBus& bus) {
+  finishPending(bus);
   if (_screenOn) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" A4 power-off");
