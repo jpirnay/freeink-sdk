@@ -682,8 +682,13 @@ static void testFastBaselineModel() {
   piccoConfig.piccoWaveforms = true;
   Ssd1677Driver picco(piccoConfig);
   assert(picco.fastBaseline() == Model::Unstated);
-  // Ping-pong read back on: the controller keeps RED, and the driver says so unless a host turns the trust off.
+  // Ping-pong read back on: the host keeps RED until a FAST has shown the controller taking the frame (#1115), then
+  // the controller keeps it, and the driver says so unless a host turns the trust off. A failed check keeps the host's.
   plain._ramPingPong = true;
+  assert(plain.fastBaseline() == Model::OldPlane);
+  plain._pingPongCheck = Ssd1677Driver::PingPongCheck::Failed;
+  assert(plain.fastBaseline() == Model::OldPlane);
+  plain._pingPongCheck = Ssd1677Driver::PingPongCheck::Passed;
   assert(plain.fastBaseline() == Model::OldPlaneKept);
   plain.setTrustRamPingPong(false);
   assert(plain.fastBaseline() == Model::OldPlane);
@@ -1707,6 +1712,9 @@ struct X4Rig {
     display._driver = &driver;
     display.begin();
     driver._ramPingPong = pp;
+    // The host has no controller to read: the rig stands in for a unit whose check passed (an X4 runs it on its first
+    // FAST that changes a probed row).
+    if (pp) driver._pingPongCheck = Ssd1677Driver::PingPongCheck::Passed;
     driver.setTrustRamPingPong(trust);
     assert(display.fastRefreshNeedsHostFrame() == !(pp && trust));
   }
@@ -2665,9 +2673,12 @@ static void testTrustRamPingPong() {
   }
 #if FREEINK_PLANE_DIAGNOSTICS
   {  // The fault the camera test needs: trusted with ping-pong off, nothing keeps RED, and the second FAST diffs
-     // against the frame before.
+     // against the frame before. On an X4 the check catches it (#1115): switched on, the trust waits for a FAST to show
+     // the controller taking the frame. The host cannot read one, so the rig stands in for a check that passed.
     X4Rig x4(false, true);
     assert(x4.display.setTrustEvenIfOff(true));
+    assert(!x4.display.trustsRamPingPong() && x4.display.fastRefreshNeedsHostFrame());
+    x4.driver._pingPongCheck = Ssd1677Driver::PingPongCheck::Passed;
     assert(x4.display.trustsRamPingPong() && !x4.display.fastRefreshNeedsHostFrame());
     x4.push(before, FreeInkDisplay::HALF_REFRESH);
     x4.push(a, FreeInkDisplay::FAST_REFRESH);

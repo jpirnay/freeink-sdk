@@ -161,8 +161,8 @@ class PanelDriver {
 
   // Whether the controller copies each new frame into its previous-frame plane after a differential refresh (the
   // SSD1677's RAM ping-pong), so that plane holds the frame on the glass even when the refresh loaded it from
-  // `prev`. False unless the driver read the controller's setting back: the facade then takes the plane to hold
-  // `prev`, which is the safe answer.
+  // `prev`. False unless the driver read the controller's setting back and saw a refresh act on it (the SSD1677's
+  // check after its first FAST, Witch Reader #1115): the facade then takes the plane to hold `prev`, the safe answer.
   virtual bool oldPlaneFollowsRefresh() const { return false; }
 
   // What a FAST refresh diffs the new frame against, so what the facade must hand the driver for one (see

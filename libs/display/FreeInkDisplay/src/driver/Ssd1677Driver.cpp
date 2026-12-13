@@ -59,11 +59,14 @@ constexpr uint8_t CMD_WRITE_DISPLAY_OPTION = 0x37;  // 10 bytes: A..J (P 32/47)
 constexpr uint8_t DISPLAY_OPTION_LEN = 11;
 constexpr uint8_t OPTION_F = 6;                     // 0x37 byte F in the 0x2D reply
 constexpr uint8_t OPTION_F_RAM_PING_PONG = 0x40;    // F[6]: RAM ping-pong for display mode 2
-#if FREEINK_PLANE_DIAGNOSTICS
+#if FREEINK_PLANE_DIAGNOSTICS || FREEINK_DEVICE_X4
 constexpr uint8_t CMD_READ_RAM = 0x27;         // the first byte read is a dummy
 constexpr uint8_t CMD_READ_RAM_OPTION = 0x41;  // A[0]: 0 reads the BW RAM (0x24), 1 the RED RAM (0x26)
 #endif
 #if FREEINK_DEVICE_X4
+// The ping-pong check's row reads: SCL at 250 kHz, half the diagnostics' plane rate, about 3 ms a row of the X4.
+constexpr uint8_t PROBE_HALF_PERIOD_US = 2;
+
 // 0x37's record from a 0x2D read: A, then B..J (the read's second byte is the VCOM register, 0x2C, which 0x37 does
 // not carry), with ping-pong as asked and every other bit as read.
 void displayOptionRecord(const uint8_t* options, bool pingPong, uint8_t* record) {
@@ -472,6 +475,8 @@ void Ssd1677Driver::begin(EpdBus& bus) {
   _textAa.setHoldGray(BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic());
   bus.reset();
   initController(bus);
+  _pingPongCheck = PingPongCheck::Pending;  // a reset may have changed what the controller does
+  _probeCount = 0;
   enableRamPingPong(bus);
 #if FREEINK_DEVICE_PICCO
   if (_cfg.piccoWaveforms) {
@@ -920,6 +925,7 @@ bool Ssd1677Driver::displayOnePassStart(EpdBus& bus, const uint8_t* oldPlane, co
 
 void Ssd1677Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
   bus.waitRefreshComplete("refresh");
+  if (_pingPongCheck == PingPongCheck::Armed) finishPingPongCheck(bus);  // before _pendingFrameSync writes RED
   if (_piccoOld && fb) memcpy(_piccoOld, fb, _bufferSize);
   if (_pendingFrameSync && fb) {
     // The facade retains the displayed frame until finish (or supplies its
@@ -1085,7 +1091,10 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
       }
     }
 
+    if (mode == RefreshMode::Fast && pingPongReadsOn() && _pingPongCheck == PingPongCheck::Pending)
+      armPingPongCheck(bus, fb);
     refresh(bus, mode, turnOff, async, grayRecovery);
+    if (!async && _pingPongCheck == PingPongCheck::Armed) finishPingPongCheck(bus);  // async: displayFinish()
     _fullFromPrevious = false;
   }
 
@@ -1569,6 +1578,92 @@ void Ssd1677Driver::enableRamPingPong(EpdBus& bus) {
 #endif
 }
 
+#if FREEINK_DEVICE_X4
+namespace {
+uint32_t rowHash(const uint8_t* row, uint16_t len) {  // FNV-1a
+  uint32_t h = 2166136261u;
+  for (uint16_t i = 0; i < len; ++i) h = (h ^ row[i]) * 16777619u;
+  return h;
+}
+}  // namespace
+#endif
+
+// Probed rows: kProbeCandidates spread over the panel, the first kProbeRows of them where RED, as it stands before the
+// waveform, differs from the new frame. A row the frame leaves as it was cannot tell a swap from none. An unreadable
+// row fails the check: the trust rests on these reads.
+void Ssd1677Driver::armPingPongCheck(EpdBus& bus, const uint8_t* fb) {
+#if FREEINK_DEVICE_X4
+  _probeCount = 0;
+  uint8_t row[128];
+  if (!fb || _wb > sizeof(row) || _h < kProbeCandidates) return;
+  for (uint8_t i = 0; i < kProbeCandidates && _probeCount < kProbeRows; ++i) {
+    const uint16_t y = static_cast<uint16_t>((2u * i + 1u) * _h / (2u * kProbeCandidates));
+    if (!readRedRow(bus, y, row)) {
+      _pingPongCheck = PingPongCheck::Failed;
+      EPD_LOG("[%u] [EPD] SSD1677 RAM ping-pong check: RED row %u unreadable, the host keeps writing the old plane\n",
+              static_cast<unsigned>(millis()), static_cast<unsigned>(y));
+      break;
+    }
+    const uint8_t* next = fb + static_cast<uint32_t>(y) * _wb;
+    if (memcmp(row, next, _wb) != 0) {
+      _probeRow[_probeCount] = y;
+      _probeHash[_probeCount++] = rowHash(next, _wb);
+    }
+  }
+  setRamArea(bus, 0, 0, _w, _h);
+  if (_pingPongCheck == PingPongCheck::Pending && _probeCount > 0) _pingPongCheck = PingPongCheck::Armed;
+#else
+  (void)bus;
+  (void)fb;
+#endif
+}
+
+void Ssd1677Driver::finishPingPongCheck(EpdBus& bus) {
+#if FREEINK_DEVICE_X4
+  uint8_t row[128];
+  int16_t stale = -1;
+  for (uint8_t i = 0; i < _probeCount && stale < 0; ++i)
+    if (!readRedRow(bus, _probeRow[i], row) || rowHash(row, _wb) != _probeHash[i])
+      stale = static_cast<int16_t>(_probeRow[i]);
+  setRamArea(bus, 0, 0, _w, _h);
+  _pingPongCheck = stale < 0 ? PingPongCheck::Passed : PingPongCheck::Failed;
+  if (stale >= 0)
+    EPD_LOG("[%u] [EPD] SSD1677 RAM ping-pong check: RED row %d is not the frame just shown, the host keeps writing "
+            "the old plane\n",
+            static_cast<unsigned>(millis()), stale);
+  else
+    EPD_LOG("[%u] [EPD] SSD1677 RAM ping-pong check: RED took the frame (%u rows), the controller keeps the old "
+            "plane\n",
+            static_cast<unsigned>(millis()), static_cast<unsigned>(_probeCount));
+#else
+  (void)bus;
+#endif
+}
+
+// One row of RED in the host's byte order: a one-row window, then 0x41 and 0x27 as the diagnostics' plane read.
+bool Ssd1677Driver::readRedRow(EpdBus& bus, uint16_t y, uint8_t* out) {
+#if FREEINK_DEVICE_X4
+  setRamArea(bus, 0, y, _w, 1);
+  bus.cmd(CMD_READ_RAM_OPTION);
+  bus.data(0x01);
+  uint8_t* at = out;
+  const auto copy = [](void* ctx, const uint8_t* bytes, uint16_t n) {
+    uint8_t*& to = *static_cast<uint8_t**>(ctx);
+    memcpy(to, bytes, n);
+    to += n;
+  };
+  const bool read = readStream(bus, CMD_READ_RAM, 1, _wb, PROBE_HALF_PERIOD_US, copy, &at);
+  bus.cmd(CMD_READ_RAM_OPTION);
+  bus.data(0x00);
+  return read;
+#else
+  (void)bus;
+  (void)y;
+  (void)out;
+  return false;
+#endif
+}
+
 // Two 0x2D reads that agree, and not all 0xFF, which is what an SDA nobody drives reads.
 bool Ssd1677Driver::readDisplayOptions(EpdBus& bus, uint8_t* options) {
   uint8_t second[DISPLAY_OPTION_LEN] = {};
@@ -1692,6 +1787,7 @@ bool Ssd1677Driver::Diagnostics::setRamPingPong(EpdBus& bus, bool on) {
   uint8_t record[DISPLAY_OPTION_LEN - 1];
   displayOptionRecord(options, on, record);
   d._ramPingPong = false;
+  d._pingPongCheck = PingPongCheck::Pending;  // the host writes RED until a FAST shows the controller taking it
   bus.cmd(CMD_WRITE_DISPLAY_OPTION);
   bus.data(record, sizeof(record));
   const bool readBack = d.readDisplayOptions(bus, options);

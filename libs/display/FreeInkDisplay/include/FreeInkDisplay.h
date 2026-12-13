@@ -475,11 +475,13 @@ class FreeInkDisplay {
   // Writes the RAM ping-pong bit and reads it back: true when it now reads as asked. A reset (begin(), a wake) sets
   // it again as the panel's OTP and the driver have it.
   bool setRamPingPong(bool on);
-  // Whether ping-pong reads on (PanelDriver::oldPlaneFollowsRefresh()). Not a diagnostic: in every build.
+  // Whether ping-pong reads on and a FAST since the last reset showed the controller acting on it
+  // (PanelDriver::oldPlaneFollowsRefresh()). Not a diagnostic: in every build.
   bool ramPingPongOn() const;
   // Whether the controller keeps its previous-frame plane itself and the host leaves it to it
-  // (PanelDriver::FastBaseline::OldPlaneKept): on the X4's SSD1677 while RAM ping-pong reads on, unless a host turned
-  // the trust off. A FAST then writes only the new frame where the facade knows the plane is current (with or without
+  // (PanelDriver::FastBaseline::OldPlaneKept): on the X4's SSD1677 while RAM ping-pong reads on and a FAST since the
+  // last reset has shown the controller taking the frame into RED, unless a host turned the trust off. Until that FAST
+  // the answer is the host's frame (Witch Reader #1115). A FAST then writes only the new frame where the facade knows the plane is current (with or without
   // a secondary), nothing is synced after it, and fastRefreshNeedsHostFrame() is false, so a host treats the X4 as it
   // treats the X3. In every build. Off, the driver loads the plane from the host frame and syncs it
   // after a FAST, as before the X4's camera test (Witch Reader, 2026-12-11). Returns trustsRamPingPong(). Safe to

@@ -140,7 +140,7 @@ class Ssd1677Driver : public PanelDriver {
   void beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback, bool turnOff) override;
 
   void seedPreviousFrame(EpdBus& bus, const uint8_t* buf) override;
-  bool oldPlaneFollowsRefresh() const override { return _ramPingPong; }
+  bool oldPlaneFollowsRefresh() const override { return _ramPingPong && _pingPongCheck == PingPongCheck::Passed; }
   // RED is the previous-frame plane, and with RAM ping-pong on the controller keeps it (keepsOldPlane()). Not Picco's
   // waveforms: they diff against their own copy (_piccoOld) and leave RED unsynced after a FAST without `prev`.
   FastBaseline fastBaseline() const override {
@@ -221,28 +221,56 @@ class Ssd1677Driver : public PanelDriver {
   using ReadSink = void (*)(void* ctx, const uint8_t* bytes, uint16_t len);
   bool readStream(EpdBus& bus, uint8_t cmd, uint8_t dummy, uint32_t len, uint8_t halfPeriodUs, ReadSink sink,
                   void* ctx);
-  // The host leaves RED to the controller (FastBaseline::OldPlaneKept): ping-pong reads on, and nobody turned the
-  // trust off. Every FAST then writes BW only, and the controller swaps the planes after it, so RED holds the frame on
+  // The host leaves RED to the controller (FastBaseline::OldPlaneKept): ping-pong reads on, nobody turned the trust
+  // off, and since the last reset a FAST has shown the controller taking the frame (the check below). Every FAST then
+  // writes BW only, and the controller swaps the planes after it, so RED holds the frame on
   // the glass and BW the one before. Measured on a Witch Reader X4 on the camera stand (2026-12-11): RED was the frame
   // just shown after 16 of 16 FASTs and after every reader path, and the glass was as clean as with the host's writes.
   bool _trustRamPingPong = true;
+  // The read-back says what the register holds, not that the controller acts on it. Witch Reader #1115: an X4 on a
+  // kept-plane build showed every FAST after boot diffed against the boot screen (selection tiles went black and
+  // carried the boot screen's text, Settings tabs piled up): RED never took a frame. So after each begin() the host
+  // keeps writing the plane, as without ping-pong, until a FAST has shown the controller taking the frame into RED: a
+  // few RED rows are read before the waveform and again after it, before any write of the host's. The planes swap
+  // after a mode-2 refresh whether or not the host wrote RED, so the check watches the old path, with or without the
+  // trust. A FAST that changes no probed row leaves it to the next. Both answers wait for it: keepsOldPlane() and
+  // oldPlaneFollowsRefresh() (the facade's tracking after a FAST given `prev`, since #1075). X4 only (the reads are
+  // its bit-banged SDA): elsewhere it never passes.
+  enum class PingPongCheck : uint8_t { Pending, Armed, Passed, Failed };
+  PingPongCheck _pingPongCheck = PingPongCheck::Pending;
+  static constexpr uint8_t kProbeCandidates = 8;  // rows spread over the panel, read before the waveform
+  static constexpr uint8_t kProbeRows = 4;        // of those, the rows the new frame changes, read again after it
+  uint16_t _probeRow[kProbeRows] = {};
+  uint32_t _probeHash[kProbeRows] = {};  // the new frame's row: a lend may overwrite the frame before the finish
+  uint8_t _probeCount = 0;
+  // Before the waveform: picks the probed rows the frame changes, and arms the check if there is one.
+  void armPingPongCheck(EpdBus& bus, const uint8_t* fb);
+  // After the waveform, before the host writes either plane: passes if RED holds the new frame in every probed row.
+  void finishPingPongCheck(EpdBus& bus);
+  bool readRedRow(EpdBus& bus, uint16_t y, uint8_t* out);
 #if FREEINK_PLANE_DIAGNOSTICS
   class Diagnostics final : public PlaneDiagnostics {
    public:
     explicit Diagnostics(Ssd1677Driver& driver) : _driver(driver) {}
     bool readPlane(EpdBus& bus, bool previousFrame, Sink sink, void* ctx) override;
     bool setRamPingPong(EpdBus& bus, bool on) override;
-    void setTrustEvenIfOff(bool on) override { _driver._trustEvenIfOff = on; }
+    void setTrustEvenIfOff(bool on) override {
+      _driver._trustEvenIfOff = on;
+      _driver._pingPongCheck = PingPongCheck::Pending;  // what the controller does may have changed: check again
+    }
 
    private:
     Ssd1677Driver& _driver;
   };
   Diagnostics _diagnostics{*this};
   bool _trustEvenIfOff = false;
-  bool keepsOldPlane() const { return _trustRamPingPong && (_ramPingPong || _trustEvenIfOff); }
+  bool pingPongReadsOn() const { return _ramPingPong || _trustEvenIfOff; }
 #else
-  bool keepsOldPlane() const { return _trustRamPingPong && _ramPingPong; }
+  bool pingPongReadsOn() const { return _ramPingPong; }
 #endif
+  bool keepsOldPlane() const {
+    return _trustRamPingPong && pingPongReadsOn() && _pingPongCheck == PingPongCheck::Passed;
+  }
   void setRamArea(EpdBus& bus, uint16_t x, uint16_t y, uint16_t w, uint16_t h);
   void writeRam(EpdBus& bus, uint8_t ramCmd, const uint8_t* data, uint32_t size);
   // async: fire MASTER_ACTIVATION and return without waiting on BUSY.
