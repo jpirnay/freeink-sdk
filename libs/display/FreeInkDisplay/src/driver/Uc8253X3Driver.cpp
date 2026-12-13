@@ -37,12 +37,15 @@ constexpr uint8_t CMD_PARTIAL_IN = 0x91;
 constexpr uint8_t CMD_PARTIAL_OUT = 0x92;
 
 // One-pass text: a page and its gray in one refresh of 24 frames, measured with the firmware repo's
-// tools/murphy-gray-lab on an X3 (Test 9, 2026-11-07). Each pixel rests, goes white or black with FAST's
-// 18 frames, or turns gray: VSL 9, VSH 12, VSL 3. VSH 12 takes white to 9 % and the last VSL 3 lands
-// about 46 %; from black the first page lands up to 7 points darker. The X3's layout: groups of 6, a
-// level byte for four phases (phase 1 in bits 7:6), four frame counts, a repeat.
+// tools/murphy-gray-lab on an X3 (Test 9, 2026-11-07). Each pixel rests, goes black with FAST's 18 frames,
+// white with 24, or turns gray: VSL 9, VSH 12, VSL 3. VSH 12 takes white to 9 % and the last VSL 3 lands
+// about 46 %; from black the first page lands up to 7 points darker. White had FAST's 18 frames until
+// 2026-12-13: with 24, the paper where the next page had ink reads -2.96 against paper no page inked after
+// four turns forward and four back, -4.85 and -5.49 with 18 (camera on an X3, Odyssey prose). The refresh
+// runs 24 frames either way. The X3's layout: groups of 6, a level byte for four phases (phase 1 in bits
+// 7:6), four frame counts, a repeat.
 constexpr uint8_t kOnePassRest[42] = {0x00, 24, 0, 0, 0, 1};
-constexpr uint8_t kOnePassWhite[42] = {0x80, 18, 0, 0, 0, 1};
+constexpr uint8_t kOnePassWhite[42] = {0x80, 24, 0, 0, 0, 1};
 constexpr uint8_t kOnePassGray[42] = {0x98, 9, 12, 3, 0, 1};
 constexpr uint8_t kOnePassBlack[42] = {0x40, 18, 0, 0, 0, 1};
 constexpr Uc8253LutBank kOnePassBank = {kOnePassRest, kOnePassRest, kOnePassWhite, kOnePassGray, kOnePassBlack};
