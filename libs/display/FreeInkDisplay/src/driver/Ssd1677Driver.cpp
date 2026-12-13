@@ -868,6 +868,10 @@ bool Ssd1677Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* 
 
 bool Ssd1677Driver::supportsOnePassText() const { return BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4; }
 
+bool Ssd1677Driver::grayKeepsPanelVcom() const {
+  return BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4 && !_cfg.piccoWaveforms;
+}
+
 bool Ssd1677Driver::displayLabFrame(EpdBus& bus, const uint8_t* bw, const uint8_t* red, const uint8_t* lut) {
   _textAa.invalidate();
   _piccoAbsoluteRetained = false;
@@ -1382,6 +1386,8 @@ void Ssd1677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
     adjustedAa[22] |= 0x01;
     adjustedAa[32] |= 0x01;
     setCustomLut(bus, true, adjustedAa);
+  } else if (!factoryMode && selectedLut == _cfg.grayLut && grayKeepsPanelVcom()) {
+    loadLut(bus, selectedLut, -1, /*writeVcom=*/false);
   } else {
     setCustomLut(bus, true, selectedLut);
   }
@@ -1497,7 +1503,7 @@ void Ssd1677Driver::setCustomLut(EpdBus& bus, bool enabled, const unsigned char*
   loadLut(bus, data, -1);
 }
 
-void Ssd1677Driver::loadLut(EpdBus& bus, const unsigned char* data, const int silentRow) {
+void Ssd1677Driver::loadLut(EpdBus& bus, const unsigned char* data, const int silentRow, const bool writeVcom) {
 #if defined(SSD1677_PROBE_DEBUG) && SSD1677_PROBE_DEBUG
   EPD_LOG("[SSD1677] LUT vs0=%02x tp0=%02x vcom=%02x\n", data[0], data[50], data[109]);
 #endif
@@ -1514,8 +1520,10 @@ void Ssd1677Driver::loadLut(EpdBus& bus, const unsigned char* data, const int si
   bus.data(pgm_read_byte(&data[107]));
   bus.data(pgm_read_byte(&data[108]));
 
-  bus.cmd(CMD_WRITE_VCOM);  // VCOM
-  bus.data(pgm_read_byte(&data[109]));
+  if (writeVcom) {
+    bus.cmd(CMD_WRITE_VCOM);  // VCOM
+    bus.data(pgm_read_byte(&data[109]));
+  }
 
   _customLutActive = true;
 }
