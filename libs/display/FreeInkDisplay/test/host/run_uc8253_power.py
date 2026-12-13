@@ -48,6 +48,8 @@ public:
   unsigned powerOns=0, powerOffs=0, refreshes=0, dtm1Uploads=0;
   // Per refresh: bit 0 set when DTM2 (new) was all white, bit 1 when DTM1 (old) was.
   std::vector<uint8_t> planesAtRefresh;
+  // Per refresh: the VCOM table of the bank it ran with.
+  std::vector<std::vector<uint8_t>> bankAtRefresh;
   // The X3's controller leaves the frame it drew as the "old" plane when a refresh ends, which the driver relies
   // on instead of uploading DTM1 again (Uc8253X3Driver::displayFinish). Modelled at the wait that ends a refresh.
   bool refreshRunning=false;
@@ -55,7 +57,7 @@ public:
   static bool white(const std::vector<uint8_t>& p) { for (uint8_t b : p) if (b != 0xFF) return false; return !p.empty(); }
   void cmd(uint8_t c) {
     command=c; if(c == 4) ++powerOns; if(c == 2) ++powerOffs;
-    if(c == 0x12) { ++refreshes; refreshRunning=true; planesAtRefresh.push_back(uint8_t((white(newPlane) ? 1 : 0) | (white(oldPlane) ? 2 : 0))); }
+    if(c == 0x12) { ++refreshes; refreshRunning=true; planesAtRefresh.push_back(uint8_t((white(newPlane) ? 1 : 0) | (white(oldPlane) ? 2 : 0))); bankAtRefresh.push_back(lastBank); }
   }
   // cmdNoWait(): the command, its wait left to the next write (the production bus's settle()).
   unsigned noWaits=0;
@@ -223,7 +225,7 @@ int main() {
  // HALF, as before. lastBank holds the VCOM table of the bank the last refresh loaded.
  {
    const auto& cfg = freeink::uc8253X3DefaultConfig();
-   const std::vector<uint8_t> fastBank(cfg.fast.vcom, cfg.fast.vcom + 42), halfBank(cfg.half.vcom, cfg.half.vcom + 42);
+   const std::vector<uint8_t> fastBank(cfg.fast.vcom, cfg.fast.vcom + 42), halfBank(cfg.halfDiff->vcom, cfg.halfDiff->vcom + 42);
    freeink::Uc8253X3Driver x;
    freeink::EpdBus b;
    x.begin(b);
@@ -285,7 +287,7 @@ int main() {
  // down. The power-off is left running (cmdNoWait); the bus waits it out at its next write.
  {
    const auto& cfg = freeink::uc8253X3DefaultConfig();
-   const std::vector<uint8_t> fastBank(cfg.fast.vcom, cfg.fast.vcom + 42), halfBank(cfg.half.vcom, cfg.half.vcom + 42);
+   const std::vector<uint8_t> fastBank(cfg.fast.vcom, cfg.fast.vcom + 42), halfBank(cfg.halfDiff->vcom, cfg.halfDiff->vcom + 42);
    freeink::Uc8253X3Driver x;
    freeink::EpdBus b;
    x.begin(b);
@@ -325,7 +327,50 @@ int main() {
    x.beginPowerOn(b);
    assert(b.powerOns == ons);
  }
- std::cout << "PASS: UC8253 cold power-on, warm Full, power-off/wake, idle power-off keeps FAST, gray base scrubs after AA and one-pass, early power-on\\n";
+ // The UI HALF reads DTM1: the _half drive, then 10 frames only for the pixels that change, BW toward white and
+ // WB toward black (_half_diff). Dark covers left on Home after a _half stayed as gray outlines (X3, 2026-12-13).
+ // The _half loads with no frame in DTM1 keep the plain scrub, and so does a config without the bank.
+ {
+   const auto& cfg = freeink::uc8253X3DefaultConfig();
+   assert(cfg.halfDiff);
+   const freeink::Uc8253LutBank& diff = *cfg.halfDiff;
+   const uint8_t* const plain[] = {cfg.half.vcom, cfg.half.ww, cfg.half.bw, cfg.half.wb, cfg.half.bb};
+   const uint8_t* const extra[] = {diff.vcom, diff.ww, diff.bw, diff.wb, diff.bb};
+   const uint8_t levels[] = {0x00, 0x00, 0x80, 0x40, 0x00};  // ground, ground, VSL (white), VSH (black), ground
+   for (int i = 0; i < 5; ++i) {
+     assert(std::vector<uint8_t>(plain[i], plain[i] + 12) == std::vector<uint8_t>(extra[i], extra[i] + 12));
+     const std::vector<uint8_t> group = {levels[i], 10, 0, 0, 0, 1};
+     assert(std::vector<uint8_t>(extra[i] + 12, extra[i] + 18) == group);
+     for (int j = 18; j < 42; ++j) assert(extra[i][j] == 0 && plain[i][j - 6] == 0);
+   }
+   const std::vector<uint8_t> halfBank(cfg.half.vcom, cfg.half.vcom + 42), diffBank(diff.vcom, diff.vcom + 42);
+   freeink::Uc8253X3Driver x;
+   freeink::EpdBus b;
+   x.begin(b);
+   std::vector<uint8_t> page(792 / 8 * 528, 0xF0), next(792 / 8 * 528, 0x0F);
+   x.display(b, page.data(), nullptr, freeink::RefreshMode::Full, false);
+   x.display(b, next.data(), nullptr, freeink::RefreshMode::Half, false);
+   assert(b.lastBank == diffBank && b.oldPlane == next);
+   // An AA page, then an absolute gray base: its scrub to white keeps _half.
+   x.display(b, page.data(), nullptr, freeink::RefreshMode::Fast, false);
+   x.copyGrayscaleLsb(b, page.data());
+   x.copyGrayscaleMsb(b, page.data());
+   x.displayGray(b, page.data(), false, nullptr, false);
+   x.cleanupGrayscaleBuffers(b, page.data());
+   const auto before = b.refreshes;
+   x.beginGrayscale(b, page.data(), freeink::GrayscaleMode::Absolute, freeink::RefreshMode::Half, false);
+   assert(b.refreshes == before + 2 && b.planesAtRefresh[before] == 3 && b.bankAtRefresh[before] == halfBank);
+   // A board config without the bank: the HALF is the plain _half.
+   freeink::Uc8253X3Config without = cfg;
+   without.halfDiff = nullptr;
+   freeink::Uc8253X3Driver y(without);
+   freeink::EpdBus c;
+   y.begin(c);
+   y.display(c, page.data(), nullptr, freeink::RefreshMode::Full, false);
+   y.display(c, next.data(), nullptr, freeink::RefreshMode::Half, false);
+   assert(c.lastBank == halfBank);
+ }
+ std::cout << "PASS: UC8253 cold power-on, warm Full, power-off/wake, idle power-off keeps FAST, gray base scrubs after AA and one-pass, early power-on, UI HALF bank\\n";
 }
 """)
     exe = root / "test_uc8253_power"
