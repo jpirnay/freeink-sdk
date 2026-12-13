@@ -1593,6 +1593,12 @@ uint32_t rowHash(const uint8_t* row, uint16_t len) {  // FNV-1a
 // row fails the check: the trust rests on these reads.
 void Ssd1677Driver::armPingPongCheck(EpdBus& bus, const uint8_t* fb) {
 #if FREEINK_DEVICE_X4
+  // TEST BUILD ONLY (branch test/x4-host-old-plane, issue #1115): never trust the controller's RED. keepsOldPlane()
+  // and oldPlaneFollowsRefresh() stay false all boot, so the host writes the old plane everywhere.
+  _pingPongCheck = PingPongCheck::Failed;
+  EPD_LOG("[%u] [EPD] SSD1677 RAM ping-pong check: skipped in this test build, the host keeps writing the old plane\n",
+          static_cast<unsigned>(millis()));
+  if (_pingPongCheck == PingPongCheck::Failed) return;
   _probeCount = 0;
   uint8_t row[128];
   if (!fb || _wb > sizeof(row) || _h < kProbeCandidates) return;
