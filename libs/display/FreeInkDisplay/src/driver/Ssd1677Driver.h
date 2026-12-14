@@ -253,6 +253,13 @@ class Ssd1677Driver : public PanelDriver {
   // when turnOff was requested and by deepSleep(). `wait` false leaves it to
   // the bus's next write (EpdBus::cmdNoWait), still no sooner than settleMs.
   void powerOffController(EpdBus& bus, uint16_t settleMs = 200, bool wait = true);
+  // The power-off a turnOff refresh defers until its RAM work is done. `planesDiffer`: the refresh was a FAST that
+  // ping-pong swapped and nobody synced, so B/W holds an older frame than RED. Both planes then get `fb`, the frame on
+  // the glass, first. On a reporter's X4 with Witch Reader's Sunlight Fading Fix, which asks for the power-down after
+  // every refresh, the FASTs that left RED to the controller all compared against the start screen (Witch Reader
+  // #1115), while FASTs after a HALF, which powers down with both planes alike, are clean. With both planes alike,
+  // whatever the power-down does with the swap, RED is the glass.
+  void powerOffAfterRefresh(EpdBus& bus, const uint8_t* fb, bool planesDiffer);
   // The rails were down before this refresh: beginPowerOn() raising them does not
   // make a cold start a warm one.
   bool railsWereDown() const { return !_isScreenOn || _earlyPowerOn; }
@@ -279,6 +286,7 @@ class Ssd1677Driver : public PanelDriver {
   // Async 0xFC updates cannot issue the separate power-off activation until the
   // display waveform completes; displayFinish() consumes this flag.
   bool _pendingPowerOff = false;
+  bool _planesDifferAtPowerOff = false;  // displayFinish()'s `planesDiffer` for powerOffAfterRefresh()
   bool _fullFromPrevious = false;  // the refresh in progress is a FULL against RED's old frame
   // First paint after begin() (boot or deep-sleep wake) must be a full refresh to
   // clear whatever is physically on the panel (e.g. the black boot screen) and set

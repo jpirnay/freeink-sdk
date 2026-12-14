@@ -852,6 +852,15 @@ void Ssd1677Driver::powerOffController(EpdBus& bus, uint16_t settleMs, const boo
   bus.waitBusy(" display power-down");
 }
 
+void Ssd1677Driver::powerOffAfterRefresh(EpdBus& bus, const uint8_t* fb, const bool planesDiffer) {
+  if (planesDiffer && fb) {
+    setRamArea(bus, 0, 0, _w, _h);
+    writeRam(bus, CMD_WRITE_RAM_BW, fb, _bufferSize);
+    writeRam(bus, CMD_WRITE_RAM_RED, fb, _bufferSize);
+  }
+  powerOffController(bus, 200, /*wait=*/false);
+}
+
 void Ssd1677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
   displayImpl(bus, fb, prev, mode, turnOff, /*async=*/false);
 }
@@ -929,9 +938,11 @@ void Ssd1677Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
     writeRam(bus, CMD_WRITE_RAM_RED, fb, _bufferSize);
   }
   _pendingFrameSync = false;
+  const bool planesDiffer = _planesDifferAtPowerOff;
+  _planesDifferAtPowerOff = false;
   if (_pendingPowerOff) {
     _pendingPowerOff = false;
-    powerOffController(bus, 200, /*wait=*/false);
+    powerOffAfterRefresh(bus, fb, planesDiffer);
   }
 }
 
@@ -1094,8 +1105,9 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
   // BW/RED baseline instead of assuming BW survived the refresh unchanged.
   // The controller keeping RED, a FAST (display mode 2) leaves that to it: the planes swap, and RED is the new frame.
   const bool controllerSyncs = mode == RefreshMode::Fast && keepsOldPlane();
-  if ((prev == nullptr || _cfg.blackPulseClean || grayRecovery) && !async &&
-      (!_cfg.piccoWaveforms || grayRecovery) && !controllerSyncs) {
+  const bool hostSyncs = (prev == nullptr || _cfg.blackPulseClean || grayRecovery) && !async &&
+                         (!_cfg.piccoWaveforms || grayRecovery) && !controllerSyncs;
+  if (hostSyncs) {
     setRamArea(bus, 0, 0, _w, _h);
     writeRam(bus, CMD_WRITE_RAM_BW, fb, _bufferSize);
     writeRam(bus, CMD_WRITE_RAM_RED, fb, _bufferSize);
@@ -1109,9 +1121,11 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
   // intact until then.
   if (prev == nullptr && async && !_cfg.piccoWaveforms && !controllerSyncs) _pendingFrameSync = true;
   if (!async && _piccoOld) memcpy(_piccoOld, fb, _bufferSize);
+  const bool planesDiffer = _ramPingPong && mode == RefreshMode::Fast && !hostSyncs && !_pendingFrameSync;
+  _planesDifferAtPowerOff = async && planesDiffer;
   if (!async && _pendingPowerOff) {
     _pendingPowerOff = false;
-    powerOffController(bus, 200, /*wait=*/false);
+    powerOffAfterRefresh(bus, fb, planesDiffer);
   }
 }
 
@@ -1178,7 +1192,7 @@ void Ssd1677Driver::displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t*
   }
   if (_pendingPowerOff) {
     _pendingPowerOff = false;
-    powerOffController(bus, 200, /*wait=*/false);
+    powerOffAfterRefresh(bus, fb, _ramPingPong);  // outside the window the planes hold what the swap left
   }
 }
 
