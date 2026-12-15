@@ -409,7 +409,7 @@ class ComposingDriver : public Uc8279X4Driver {
   unsigned frames = 0;
 };
 
-// The X4's composed one-pass: page in BW, the old plane in RED, the exchanged X4 Pro table, one 0xCC
+// The X4 family's composed one-pass: page in BW, the old plane in RED, the exchanged X4 Pro table, one 0xCC
 // activation, then both planes become the page. A HALF keeps the B/W path.
 // A lab's frame (development builds): both planes and the LUT exactly as given, one 0xCC activation, and the
 // next display starts clean.
@@ -461,29 +461,44 @@ static void testX4GrayKeepsPanelVcom() {
 
 static void testSsdComposedOnePass() {
   const auto board = BoardConfig::ACTIVE.board;
-  BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4;
-  Ssd1677Driver d;
-  EpdBus bus;
-  d.begin(bus);
-  Bytes page(48000, 0xF0), mask(48000, 0x3C);
-  d.display(bus, page.data(), nullptr, RefreshMode::Full, false);
-  assert(d.supportsOnePassText() && d.composesOnePassText());
-  bus.clear();
-  assert(d.displayOnePassStart(bus, mask.data(), page.data(), RefreshMode::Fast, false));
-  assert(lastPlane(bus, 0x24) == page && lastPlane(bus, 0x26) == mask);
-  const Bytes& lut = lastPlane(bus, 0x32);
-  assert(lut.size() == 105 && lut[0] == 0x15 && lut[10] == 0x0A && lut[11] == 0xAA && lut[30] == 0x00 && lut[31] == 0x80);
-  assert(lastRegister(bus, 0x3C) == 0xC0);  // border parked for the external LUT
-  assert(lastRegister(bus, 0x22) == 0xCC);
-  d.displayFinish(bus, page.data());
-  assert(lastPlane(bus, 0x24) == page && lastPlane(bus, 0x26) == page);
-  bus.clear();
-  d.displayOnePassStart(bus, mask.data(), page.data(), RefreshMode::Half, false);
-  d.displayFinish(bus, page.data());
-  for (const auto& w : bus.writes) assert(w.command != 0x32);  // no one-pass table on a clean refresh
-  BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4Pro;
-  Ssd1677Driver pro;
-  assert(!pro.supportsOnePassText());
+  // The X4 Pro and the X4 Classic carry the same controller, config and panel class as the X4: the same frame.
+  for (const auto xteink :
+       {BoardConfig::Board::XteinkX4, BoardConfig::Board::XteinkX4Pro, BoardConfig::Board::XteinkX4Classic}) {
+    BoardConfig::ACTIVE.board = xteink;
+    Ssd1677Driver d;
+    EpdBus bus;
+    d.begin(bus);
+    Bytes page(48000, 0xF0), mask(48000, 0x3C);
+    d.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+    assert(d.supportsOnePassText() && d.composesOnePassText());
+    assert(!d.supportsGrayFrame());  // composed by the host, not a single push
+    // The reader's hint is on around every book page; it must not send the frame to upstream's combined base.
+    d.setReaderRefresh(true);
+    bus.clear();
+    assert(d.displayOnePassStart(bus, mask.data(), page.data(), RefreshMode::Fast, false));
+    assert(lastPlane(bus, 0x24) == page && lastPlane(bus, 0x26) == mask);
+    const Bytes& lut = lastPlane(bus, 0x32);
+    assert(lut.size() == 105 && lut[0] == 0x15 && lut[10] == 0x0A && lut[11] == 0xAA && lut[30] == 0x00 &&
+           lut[31] == 0x80);
+    assert(lastRegister(bus, 0x3C) == 0xC0);  // border parked for the external LUT
+    assert(lastRegister(bus, 0x22) == 0xCC);
+    d.displayFinish(bus, page.data());
+    assert(lastPlane(bus, 0x24) == page && lastPlane(bus, 0x26) == page);
+    // Leaving the reader: the next B/W frame is the FAST the host asked for, against that page. Only upstream's
+    // combined frame, which leaves its selectors in RED, turns it into a clean one.
+    d.setReaderRefresh(false);
+    const Bytes home(48000, 0x0F);
+    bus.clear();
+    d.display(bus, home.data(), page.data(), RefreshMode::Fast, false);
+    assert(lastRegister(bus, 0x21) == 0x00);  // RED compared, not bypassed
+    bus.clear();
+    d.displayOnePassStart(bus, mask.data(), page.data(), RefreshMode::Half, false);
+    d.displayFinish(bus, page.data());
+    for (const auto& w : bus.writes) assert(w.command != 0x32);  // no one-pass table on a clean refresh
+  }
+  BoardConfig::ACTIVE.board = BoardConfig::Board::Sticky;  // the controller alone does not offer it
+  Ssd1677Driver sticky;
+  assert(!sticky.supportsOnePassText() && !sticky.composesOnePassText());
   BoardConfig::ACTIVE.board = board;
 }
 
