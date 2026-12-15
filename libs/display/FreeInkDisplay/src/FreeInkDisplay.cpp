@@ -748,7 +748,7 @@ uint8_t* FreeInkDisplay::borrowSecondaryBufferDuringRefresh(size_t* size) {
   // The display that started the refresh swapped the frame being painted into
   // frameBufferActive, and the pending finish reads that frame alone, if anything:
   // the X3's controllers and the X4's UltraChip ones re-sync it into DTM1, the
-  // SSD1677 takes it only for a one-pass page's plane sync. Its start has taken
+  // SSD1677 takes it for the planes it still owes (Ssd1677Driver.h, displayFinish()). Its start has taken
   // `prev` already. frameBuffer holds an older frame, read by nothing: lend it,
   // and keep the painted frame as the single buffer. syncPendingAsync() then hands
   // the driver frameBuffer (frameBufferActive is null), which is the same frame,
@@ -888,6 +888,8 @@ void FreeInkDisplay::powerOffBetweenFrames() {
   DisplayPmLock pmLock;
   waitRefreshComplete();
   _driver->powerOffBetweenFrames(_bus);
+  // The X4's planes may have changed places (Ssd1677Driver::powerOffAfterRefresh()): the next FAST loads RED again.
+  if (_driver->oldPlaneFollowsRefresh()) _oldPlaneCurrent = false;
 }
 
 void FreeInkDisplay::beginPowerOn() {

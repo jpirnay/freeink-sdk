@@ -111,8 +111,9 @@ class Ssd1677Driver : public PanelDriver {
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   // Deferred refresh: displayStart() runs the full update (RAM writes,
   // MASTER_ACTIVATION) and returns while the waveform runs; displayFinish()
-  // sleeps out the remainder on the BUSY completion edge. No post-waveform
-  // host-frame work on X4 (RED handling is inside displayImpl's async path).
+  // sleeps out the remainder on the BUSY completion edge. It reads `fb`, the
+  // frame on the glass, where a plane is still owed it: a one-pass page, a FAST
+  // without a host `prev`, and a FAST whose power-off follows (powerOffAfterRefresh()).
   bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   void displayFinish(EpdBus& bus, const uint8_t* fb) override;
 
@@ -255,6 +256,13 @@ class Ssd1677Driver : public PanelDriver {
   // when turnOff was requested and by deepSleep(). `wait` false leaves it to
   // the bus's next write (EpdBus::cmdNoWait), still no sooner than settleMs.
   void powerOffController(EpdBus& bus, uint16_t settleMs = 200, bool wait = true);
+  // The power-off a turnOff refresh defers until its RAM work is done. `planesDiffer`: the refresh was a FAST that
+  // ping-pong swapped and nobody synced, so RED holds `fb`, the frame on the glass, and B/W an older one. The
+  // power-off puts the planes back in their first order: read back on an X4 (2026-12-15), they had changed places
+  // after 1, 3 and 5 FASTs since the last power-down and not after 2 or 4. One power-off a FAST, as Witch Reader's
+  // Sunlight Fading Fix asks for, then left RED the last HALF's frame, which every later FAST diffed against (#1115).
+  // So B/W gets `fb` first: both planes hold the glass, in either order.
+  void powerOffAfterRefresh(EpdBus& bus, const uint8_t* fb, bool planesDiffer);
   // The rails were down before this refresh: beginPowerOn() raising them does not
   // make a cold start a warm one.
   bool railsWereDown() const { return !_isScreenOn || _earlyPowerOn; }
@@ -281,6 +289,7 @@ class Ssd1677Driver : public PanelDriver {
   // Async 0xFC updates cannot issue the separate power-off activation until the
   // display waveform completes; displayFinish() consumes this flag.
   bool _pendingPowerOff = false;
+  bool _planesDifferAtPowerOff = false;  // displayFinish()'s `planesDiffer` for powerOffAfterRefresh()
   bool _fullFromPrevious = false;  // the refresh in progress is a FULL against RED's old frame
   // First paint after begin() (boot or deep-sleep wake) must be a full refresh to
   // clear whatever is physically on the panel (e.g. the black boot screen) and set
