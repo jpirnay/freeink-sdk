@@ -1632,6 +1632,95 @@ static void testOnePassFrame() {
   fakeHeapCapsFail = false;
 }
 
+// The UC8279 X4 through the same single push: the frame displayGray() sends for the combined base (stock's text
+// tables, X4ProTextAa's compose), entered with staged planes and finished in displayFinish().
+static void testUc8279X4OnePassFrame() {
+  const auto board = BoardConfig::ACTIVE.board;
+  const uint8_t variant = BoardConfig::ACTIVE.displayControllerVariant;
+  const bool qy = variant == 2 || variant == 3;
+  Uc8279X4Driver d;
+  EpdBus bus;
+  d.begin(bus);
+  Bytes base(48000, 0xff), lsb(48000, 0), msb(48000, 0);
+  base[0] = 0x7f;
+  lsb[0] = 0x40;
+  msb[0] = 0x20;
+  const auto stage = [&] {
+    d.copyGrayscaleLsb(bus, lsb.data());
+    d.copyGrayscaleMsb(bus, msb.data());
+  };
+  constexpr unsigned kRow = 120;  // the first visible gate
+  d.display(bus, base.data(), nullptr, RefreshMode::Full, false);
+  assert(d.supportsOnePassText());
+  BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4;
+  assert(!d.supportsOnePassText());  // the C3 X4 has no block for it
+  BoardConfig::ACTIVE.board = board;
+  assert(d._textAa.ready() && !d.supportsGrayFrame());  // begin() holds the block; the host switches it on
+  d.setOnePassText(true);
+  assert(d.supportsGrayFrame());
+
+  bus.clear();
+  stage();
+  assert(bus.writes.empty());  // staged for the frame, not uploaded
+  assert(d.displayGrayFrameStart(bus, base.data(), RefreshMode::Fast, false));
+  assert(writesOf(bus, 0x12) == 1 && bus.writes.back().command == 0x12);  // one waveform, left running
+  assert(d._pendingRefresh && d._textAa.onPanel() && !d._textAa.active());
+  assert(d._textAa.high()[0] == 0x1f && (d._textAa.low()[0] & 0xe0) == 0x60);  // black + both gray masks
+  assert(lastPlane(bus, 0x10)[kRow * 100] == d._textAa.low()[0]);
+  assert(lastPlane(bus, 0x13)[kRow * 100] == d._textAa.high()[0]);
+  const auto* bank = qy ? kX4ProTextUc8279 : kX4ProTextUc8279Zhx;
+  for (unsigned r = 0; r < 5; ++r) assert(lastPlane(bus, 0x20 + r) == Bytes(bank + r * 49, bank + r * 49 + 49));
+  assert(writesOf(bus, 0x01) == (qy ? 1u : 0u));  // the text voltage block, once
+
+  bus.clear();
+  d.displayFinish(bus, base.data());
+  assert(!d._pendingRefresh && writesOf(bus, 0x12) == 0);
+  assert(lastPlane(bus, 0x10) == lastPlane(bus, 0x13));  // the next diff starts from the B/W frame
+  assert(lastPlane(bus, 0x10)[kRow * 100] == d._textAa.high()[0]);
+  assert(lastRegister(bus, 0x30) == d._cfg.pll);
+  assert(d._oldPlaneValid && !d._needFullClear && d._redriveAfterGray && d._grayRefreshedOnce);
+
+  stage();
+  bus.clear();
+  d.displayGrayFrame(bus, base.data(), RefreshMode::Fast, true);
+  assert(!d._pendingRefresh && !d._isScreenOn && writesOf(bus, 0x01) == 0);
+  assert(d._textAa.high()[1] == 0xff && d._textAa.low()[1] == 0);  // unchanged white holds
+
+  // A B/W frame between staging and the page turn ends the history, not the planes: in a book page's
+  // non-flashing transition, and in the Half that leaves the reader.
+  for (const bool reader : {true, false}) {
+    d.setReaderRefresh(reader);
+    stage();
+    d.display(bus, base.data(), nullptr, RefreshMode::Fast, false);
+    assert(!d._textAa.onPanel());
+    assert(d.displayGrayFrameStart(bus, base.data(), RefreshMode::Fast, false));
+    d.displayFinish(bus, base.data());
+    assert(d._textAa.onPanel());
+  }
+  d.setReaderRefresh(false);
+
+  // A clean refresh goes first and keeps the planes too.
+  stage();
+  bus.clear();
+  assert(d.displayGrayFrameStart(bus, base.data(), RefreshMode::Half, false));
+  assert(writesOf(bus, 0x12) == 2);
+  d.displayFinish(bus, base.data());
+
+  // Planes that never completed still get the page up, in B/W.
+  d.copyGrayscaleLsb(bus, lsb.data());
+  bus.clear();
+  assert(!d.displayGrayFrameStart(bus, base.data(), RefreshMode::Fast, false));
+  assert(writesOf(bus, 0x12) == 1 && !d._pendingRefresh && !d._textAa.onPanel());
+
+  // Outside a book page the planes go to the controller as they always did.
+  d.setOnePassText(false);
+  assert(!d.supportsGrayFrame());
+  bus.clear();
+  d.copyGrayscaleLsb(bus, lsb.data());
+  assert(writesOf(bus, 0x10) == 1);
+  free(d._grayBase);
+}
+
 // The recorded writes replayed into a model of the SSD1677: its two RAM planes and the glass.
 //  - A display update (a CTRL1 write, then the activation) drives a pixel to its BW bit where it bypasses RED (HALF,
 //    FULL) or where the two planes differ (FAST); where they agree, the glass keeps what it shows. Activations with
@@ -3493,6 +3582,7 @@ int main(int argc, char** argv) {
     for (uint8_t variant : {0x02, 0x03, 0x67, 0x68, 0x69}) {
       BoardConfig::ACTIVE.displayControllerVariant = variant;
       testOnePassText<Uc8279X4Driver>();
+      testUc8279X4OnePassFrame();
     }
   }
   BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4Pro;
