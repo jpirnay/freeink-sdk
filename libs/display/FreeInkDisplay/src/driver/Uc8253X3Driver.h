@@ -7,7 +7,8 @@
 //
 // Three-tier differential refresh, all single-phase 1-bpp:
 //   FAST -> `_fast` turbo LUTs (DTM1 holds prev frame, diffs against it)
-//   HALF -> `_half` scrub LUTs (WW==BW, WB==BB: drive to target ignoring DTM1)
+//   HALF -> `_half_diff`: the `_half` scrub (WW==BW, WB==BB: every pixel driven to target), then 10
+//           frames more for the pixels DTM1 says change
 //   FULL -> `_full` OEM bank from a white DTM1 baseline + post-full settle pass
 // Grayscale uses the base-dependent `_gc` nudge by default. Direct absolute
 // passes select the full four-gray bank and activate only after both planes
@@ -38,6 +39,9 @@ struct Uc8253X3Config {
   uint8_t lutLen;          // bytes per LUT sent to the controller (42)
   const Uc8253LutBank *directGray =
       nullptr; // optional direct grayscale waveform
+  // Optional UI HALF that reads DTM1 (CDI 0xA9): the half drive plus extra frames for the pixels that change.
+  // Null: the HALF uses `half`.
+  const Uc8253LutBank *halfDiff = nullptr;
 };
 
 const Uc8253X3Config& uc8253X3DefaultConfig();
@@ -162,8 +166,9 @@ private:
   // outline on the cover; a reader page -> _half scrub did not.
   //
   // Cleared only by a waveform that drives every pixel from a known state:
-  // _full (from white), _half (WW==BW, WB==BB), scrubToWhite() (the revert's
-  // and the gray base's). NOT cleared by _fast (differential) or by a RAM restore.
+  // _full (from white), _half (WW==BW, WB==BB), _half_diff (_half plus frames for the
+  // pixels that change), scrubToWhite() (the revert's and the gray base's).
+  // NOT cleared by _fast (differential) or by a RAM restore.
   bool _grayOnGlass = false;
 
   // Refresh split state: what displayStart() decided, replayed by displayFinish()

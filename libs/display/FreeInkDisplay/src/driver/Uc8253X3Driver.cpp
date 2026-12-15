@@ -52,6 +52,8 @@ constexpr Uc8253LutBank kOnePassBank = {kOnePassRest, kOnePassRest, kOnePassWhit
 }  // namespace
 
 const Uc8253X3Config& uc8253X3DefaultConfig() {
+  static constexpr Uc8253LutBank halfDiff = {lut_x3_vcom_half_diff, lut_x3_ww_half_diff, lut_x3_bw_half_diff,
+                                             lut_x3_wb_half_diff, lut_x3_bb_half_diff};
   static constexpr Uc8253LutBank directGray = {
       kUltraChipDirectGray[0], kUltraChipDirectGray[4], kUltraChipDirectGray[2],
       kUltraChipDirectGray[3], kUltraChipDirectGray[1]};
@@ -65,6 +67,7 @@ const Uc8253X3Config& uc8253X3DefaultConfig() {
        lut_x3_bb_aa_pre_bw_mid},
       42,  // controller accepts 42 bytes of each 43-byte array
       &directGray,
+      &halfDiff,
   };
   return cfg;
 }
@@ -239,9 +242,10 @@ bool Uc8253X3Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*
       (!fastMode && !halfMode) || !_redRamSynced || _initialFullSyncsRemaining > 0 || forcedFullSync;
   const bool doHalfSync = halfMode && !doFullSync;
   _grayState.lastBaseWasPartial = !doFullSync;
-  // Both _full (from a white DTM1) and _half (WW==BW, WB==BB) drive every pixel to its
-  // target regardless of what is on the glass; _fast diffs against DTM1 and gives an
-  // unchanged-white pixel only the gentle WW cell, which leaves grey where it finds it.
+  // _full (from a white DTM1), _half (WW==BW, WB==BB) and _half_diff (the _half drive, then more for
+  // the pixels that change) drive every pixel to its target regardless of what is on the glass; _fast
+  // diffs against DTM1 and gives an unchanged-white pixel only the gentle WW cell, which leaves grey
+  // where it finds it.
   if (doFullSync || doHalfSync) _grayOnGlass = false;
 
   if (leavingDirectGray && doFullSync) {
@@ -261,8 +265,9 @@ bool Uc8253X3Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*
     bus.cmd(CMD_DATA_STOP);
     bus.sendPlaneFlipped(CMD_DTM2, fb, _h, _wb);
   } else if (doHalfSync) {
-    // _half scrub: WW==BW, WB==BB -> drive every pixel to target ignoring DTM1.
-    loadBankCdi(bus, 0xA9, 0x07, _cfg.half);
+    // DTM1 holds the frame on the glass here (_redRamSynced), which _half_diff reads for its extra frames on
+    // the pixels that change. The other _half loads (the recovery target above, scrubToWhite) have no such DTM1.
+    loadBankCdi(bus, 0xA9, 0x07, _cfg.halfDiff ? *_cfg.halfDiff : _cfg.half);
     bus.sendPlaneFlipped(CMD_DTM2, fb, _h, _wb);
   } else {
     // _fast turbo differential; DTM1 retains the previous frame.
