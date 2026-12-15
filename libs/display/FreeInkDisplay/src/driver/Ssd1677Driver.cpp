@@ -874,7 +874,10 @@ bool Ssd1677Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* 
   return true;
 }
 
-bool Ssd1677Driver::supportsOnePassText() const { return BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4; }
+bool Ssd1677Driver::supportsOnePassText() const {
+  return BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4 ||
+         BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic();
+}
 
 bool Ssd1677Driver::grayKeepsPanelVcom() const {
   return BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4 && !_cfg.piccoWaveforms;

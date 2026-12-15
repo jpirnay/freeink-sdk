@@ -117,8 +117,10 @@ class Ssd1677Driver : public PanelDriver {
   bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   void displayFinish(EpdBus& bus, const uint8_t* fb) override;
 
-  // One-pass text, composed by the host (PanelDriver::composesOnePassText()). The X4 only, so far: the
-  // waveform is the X4 Pro's, and the X4 is the SSD1677 board it has been looked at on.
+  // One-pass text, composed by the host (PanelDriver::composesOnePassText()), on the Xteink boards with this
+  // controller. They share its config and panel class, and the waveform is the X4 Pro's own (kX4ProTextSsd1677). The X4
+  // is the one it has been looked at on; no X4 Pro or X4 Classic with an SSD1677 was at hand. Upstream's hosts reach
+  // the same table through the combined base (beginGrayscale()), which keeps a page's planes in PSRAM.
   bool supportsOnePassText() const override;
   bool composesOnePassText() const override { return supportsOnePassText(); }
   bool displayLabFrame(EpdBus& bus, const uint8_t* bw, const uint8_t* red, const uint8_t* lut) override;
