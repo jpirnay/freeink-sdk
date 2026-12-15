@@ -124,11 +124,32 @@ class Uc8279X4Driver : public PanelDriver {
   // scrub because it arrives through display()/displayStart, not this entry.
   void displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff) override;
 
+#if defined(BOARD_HAS_PSRAM)
+  // --- One-pass text AA as a single push (PanelDriver::setOnePassText()), as the UC8179 sibling takes it ---
+  // The frame is the one displayGray() sends for a combined base: X4ProTextAa's compose and stock's UC8279 text
+  // tables. Only the entry differs: the host stages the planes, then sends the page. Needs PSRAM, so the C3 X4,
+  // which links this driver too, does not carry it.
+  bool supportsOnePassText() const override;
+  void setOnePassText(bool on) override;
+  bool supportsGrayFrame() const override { return _onePassText && _textAa.ready(); }
+  bool displayGrayFrameStart(EpdBus& bus, const uint8_t* fb, RefreshMode mode, bool turnOff) override;
+  void displayGrayFrame(EpdBus& bus, const uint8_t* fb, RefreshMode mode, bool turnOff) override;
+#endif
+
  private:
   X4ProTextAa _textAa;
   bool _readerRefresh = false;
   // The one-pass text voltage block (ids 0x02/0x03) is in the controller.
   bool _textVoltsSet = false;
+  bool _onePassText = false;
+  bool _pendingTextFrame = false;
+  // The text frame both entries send: compose the staged planes over the page, upload stock's text tables and
+  // start the refresh. False, with nothing sent, when the planes do not compose.
+  bool startTextFrame(EpdBus& bus);
+  // Waits the text frame out. False when it did not finish: the panel then needs a clean refresh.
+  bool endTextFrame(EpdBus& bus);
+  // Whether copyGrayscale*() keep a plane for the text frame instead of uploading it.
+  bool stagesTextPlanes() const;
   void initController(EpdBus& bus);
   void startBwRefresh(EpdBus& bus, bool fast);
   // Stream a framebuffer into a RAM plane: 0xFF padding for gates before the
