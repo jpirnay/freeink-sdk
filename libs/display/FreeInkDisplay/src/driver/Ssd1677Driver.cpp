@@ -856,7 +856,6 @@ void Ssd1677Driver::powerOffAfterRefresh(EpdBus& bus, const uint8_t* fb, const b
   if (planesDiffer && fb) {
     setRamArea(bus, 0, 0, _w, _h);
     writeRam(bus, CMD_WRITE_RAM_BW, fb, _bufferSize);
-    writeRam(bus, CMD_WRITE_RAM_RED, fb, _bufferSize);
   }
   powerOffController(bus, 200, /*wait=*/false);
 }
@@ -1192,7 +1191,7 @@ void Ssd1677Driver::displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t*
   }
   if (_pendingPowerOff) {
     _pendingPowerOff = false;
-    powerOffAfterRefresh(bus, fb, _ramPingPong);  // outside the window the planes hold what the swap left
+    powerOffController(bus, 200, /*wait=*/false);
   }
 }
 

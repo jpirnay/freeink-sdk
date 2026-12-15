@@ -111,8 +111,9 @@ class Ssd1677Driver : public PanelDriver {
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   // Deferred refresh: displayStart() runs the full update (RAM writes,
   // MASTER_ACTIVATION) and returns while the waveform runs; displayFinish()
-  // sleeps out the remainder on the BUSY completion edge. No post-waveform
-  // host-frame work on X4 (RED handling is inside displayImpl's async path).
+  // sleeps out the remainder on the BUSY completion edge. It reads `fb`, the
+  // frame on the glass, where a plane is still owed it: a one-pass page, a FAST
+  // without a host `prev`, and a FAST whose power-off follows (powerOffAfterRefresh()).
   bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   void displayFinish(EpdBus& bus, const uint8_t* fb) override;
 
@@ -254,11 +255,11 @@ class Ssd1677Driver : public PanelDriver {
   // the bus's next write (EpdBus::cmdNoWait), still no sooner than settleMs.
   void powerOffController(EpdBus& bus, uint16_t settleMs = 200, bool wait = true);
   // The power-off a turnOff refresh defers until its RAM work is done. `planesDiffer`: the refresh was a FAST that
-  // ping-pong swapped and nobody synced, so B/W holds an older frame than RED. Both planes then get `fb`, the frame on
-  // the glass, first. On a reporter's X4 with Witch Reader's Sunlight Fading Fix, which asks for the power-down after
-  // every refresh, the FASTs that left RED to the controller all compared against the start screen (Witch Reader
-  // #1115), while FASTs after a HALF, which powers down with both planes alike, are clean. With both planes alike,
-  // whatever the power-down does with the swap, RED is the glass.
+  // ping-pong swapped and nobody synced, so RED holds `fb`, the frame on the glass, and B/W an older one. The
+  // power-off puts the planes back in their first order: read back on an X4 (2026-12-15), they had changed places
+  // after 1, 3 and 5 FASTs since the last power-down and not after 2 or 4. One power-off a FAST, as Witch Reader's
+  // Sunlight Fading Fix asks for, then left RED the last HALF's frame, which every later FAST diffed against (#1115).
+  // So B/W gets `fb` first: both planes hold the glass, in either order.
   void powerOffAfterRefresh(EpdBus& bus, const uint8_t* fb, bool planesDiffer);
   // The rails were down before this refresh: beginPowerOn() raising them does not
   // make a cold start a warm one.

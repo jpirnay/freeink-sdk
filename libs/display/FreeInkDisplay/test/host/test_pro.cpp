@@ -1652,11 +1652,11 @@ struct Ssd1677Replay {
   bool lastDifferential = false;
 };
 
-// `powerDownUndoesSwap`: a power-down (0x22 with a disable bit, by a refresh's own sequence or by powerOffController())
-// puts the planes back as they were before the swaps since the last one. That is what a reporter's X4 showed with a
-// power-down after every refresh (Witch Reader #1115: every FAST compared against the start screen), while FASTs after
-// a HALF, which powers down with both planes alike, stayed clean on the stand. The sheet says nothing about it.
-static Ssd1677Replay replaySsd1677(const EpdBus& bus, bool pingPong, bool powerDownUndoesSwap = false) {
+// A power-down on its own (powerOffController()'s 0x22=0x03) puts the planes back in their first order. Read back on a
+// Witch Reader X4 (2026-12-15, #1115): after 1, 3 or 5 FASTs BW and RED changed places at the power-off, after 2 or 4
+// they did not. A HALF, which powers down in its own sequence, restarts the count (a FULL is taken to do the same; both
+// write the planes alike), and a FAST that does (0xFF) kept its swap. The sheet says nothing about any of it.
+static Ssd1677Replay replaySsd1677(const EpdBus& bus, bool pingPong) {
   Ssd1677Replay r;
   Bytes bw(48000, 0xFF);
   r.red.assign(48000, 0xFF);
@@ -1665,7 +1665,7 @@ static Ssd1677Replay replaySsd1677(const EpdBus& bus, bool pingPong, bool powerD
   int ctrl1 = -1, ctrl2 = -1;
   bool swapped = false;  // an odd number of swaps since the last power-down
   const auto powerDown = [&] {
-    if (powerDownUndoesSwap && swapped) std::swap(r.red, bw);
+    if (swapped) std::swap(r.red, bw);
     swapped = false;
   };
   for (const auto& w : bus.writes) {
@@ -1689,8 +1689,9 @@ static Ssd1677Replay replaySsd1677(const EpdBus& bus, bool pingPong, bool powerD
       if (pingPong && ctrl2 >= 0 && (ctrl2 & 0x08)) {
         std::swap(r.red, bw);
         swapped = !swapped;
+      } else if (ctrl2 >= 0 && (ctrl2 & 0x03)) {
+        powerDown();
       }
-      if (ctrl2 >= 0 && (ctrl2 & 0x03)) powerDown();
       ctrl1 = -1;
     } else if (w.command == 0x20 && ctrl2 >= 0 && (ctrl2 & 0x03)) {
       powerDown();  // powerOffController()'s 0x22=0x03
@@ -1743,13 +1744,13 @@ struct X4Rig {
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
   // A text-AA pass over `page` that completes, as GfxRenderer runs it: the planes drawn in the write buffer, then the
   // cleanup.
-  void grayPass(const Bytes& page) {
+  void grayPass(const Bytes& page, bool turnOff = false) {
     uint8_t* fb = display.getFrameBuffer();
     for (size_t i = 0; i < page.size(); ++i) fb[i] = uint8_t(~page[i] & 0x55);
     display.copyGrayscaleLsbBuffers(fb);
     for (size_t i = 0; i < page.size(); ++i) fb[i] = uint8_t(~page[i] & 0xAA);
     display.copyGrayscaleMsbBuffers(fb);
-    display.displayGrayBuffer(false);
+    display.displayGrayBuffer(turnOff);
     display.cleanupGrayscaleWithPreviousBuffer();
   }
 #endif
@@ -2694,10 +2695,9 @@ static void testTrustRamPingPong() {
 }
 
 // Witch Reader's Sunlight Fading Fix powers the panel down after every refresh. On the X4 that is a power-off after
-// the FAST (0xFC keeps the rails up), when ping-pong has left B/W holding an older frame than RED. The driver gives
-// both planes the frame on the glass first, so a panel that undoes the swap at the power-down (the replay's
-// `powerDownUndoesSwap`, Witch Reader #1115) keeps the baseline; without that every later FAST compared against the
-// plane nobody wrote since the HALF.
+// the FAST (0xFC keeps the rails up), when ping-pong has left B/W holding an older frame than RED, and it puts the
+// planes back in their first order (replaySsd1677()). The driver gives B/W the frame on the glass first; without that
+// every later FAST compared against the plane nobody wrote since the HALF (Witch Reader #1115).
 static void testPowerDownAfterKeptFast() {
   const auto before = frame(181), a = frame(182), b = frame(183), c = frame(184), d = frame(185), e = frame(186);
   for (bool trust : {true, false}) {
@@ -2707,21 +2707,42 @@ static void testPowerDownAfterKeptFast() {
     x4.push(a, FreeInkDisplay::FAST_REFRESH);
     unsigned planes = planesWritten(bus);
     x4.push(b, FreeInkDisplay::FAST_REFRESH, /*turnOff=*/true);
-    if (trust) assert(planesWritten(bus) == planes + 3);  // the new frame, then both planes before the power-down
+    if (trust) assert(planesWritten(bus) == planes + 2);  // the new frame, then B/W again before the power-down
     x4.push(c, FreeInkDisplay::FAST_REFRESH, true);
     x4.pushAsync(d, true);
     x4.push(e, FreeInkDisplay::FAST_REFRESH, true);
     assert(x4.display.fastRefreshNeedsHostFrame() == !trust);
-    const Ssd1677Replay r = replaySsd1677(bus, true, /*powerDownUndoesSwap=*/true);
+    const Ssd1677Replay r = x4.replay();
     assert(r.lastDifferential);
     expectBaseline(r, e, false);
     // Without the power-down again: the controller keeps RED from the planes it was left, one plane a FAST.
     planes = planesWritten(bus);
     x4.push(a, FreeInkDisplay::FAST_REFRESH);
     if (trust) assert(planesWritten(bus) == planes + 1);
-    expectBaseline(replaySsd1677(bus, true, true), a, false);
+    expectBaseline(x4.replay(), a, false);
   }
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
+  for (bool trust : {true, false}) {
+    // A lend between two such FASTs: the plane is taken to follow the refresh, so the lend loads nothing (release
+    // 2.57's case, where a book or a footnote was left). A two-pass gray page, and a power-off the host asks for
+    // between two frames with the rails still up.
+    X4Rig x4(true, trust);
+    x4.push(before, FreeInkDisplay::HALF_REFRESH);
+    x4.push(a, FreeInkDisplay::FAST_REFRESH, true);
+    borrowScratch(x4.display, 0x44);
+    x4.push(b, FreeInkDisplay::FAST_REFRESH, true);
+    x4.display.returnSecondaryBuffer();
+    x4.push(c, FreeInkDisplay::FAST_REFRESH, true);
+    expectBaseline(x4.replay(), c, false);
+    x4.push(d, FreeInkDisplay::FAST_REFRESH, true);
+    x4.grayPass(d, true);
+    x4.push(e, FreeInkDisplay::FAST_REFRESH, true);
+    x4.push(a, FreeInkDisplay::FAST_REFRESH);
+    expectBaseline(x4.replay(), a, false);
+    x4.display.powerOffBetweenFrames();
+    x4.push(b, FreeInkDisplay::FAST_REFRESH);
+    expectBaseline(x4.replay(), b, false);
+  }
   {  // Released secondary: the FASTs have no host frame either way.
     X4Rig x4(true, true);
     EpdBus& bus = x4.display._bus;
@@ -2730,7 +2751,7 @@ static void testPowerDownAfterKeptFast() {
     x4.push(a, FreeInkDisplay::FAST_REFRESH, true);
     x4.pushAsync(b, true);
     x4.push(c, FreeInkDisplay::FAST_REFRESH, true);
-    expectBaseline(replaySsd1677(bus, true, true), c, false);
+    expectBaseline(x4.replay(), c, false);
     assert(x4.display.reallocSecondaryBuffer());
   }
 #endif

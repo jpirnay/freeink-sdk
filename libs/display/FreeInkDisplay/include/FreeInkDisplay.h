@@ -305,9 +305,11 @@ class FreeInkDisplay {
   // performs the full update (RAM writes, MASTER_ACTIVATION, buffer swap) but
   // returns while the waveform runs; finishDisplayAsync() sleeps until it
   // completes (busy-wait power/slice hooks active) and clears the pending
-  // state. Between the calls the caller may do CPU/RAM-only work — the write
-  // framebuffer is free (the swap already happened, the controller scans its
-  // own RAM) — but must issue no display/bus operation; same-task contract as
+  // state. Between the calls the caller may do CPU/RAM-only work — with both
+  // buffers held, the write framebuffer is free (the swap already happened);
+  // with the secondary lent or released the one buffer is the frame being shown,
+  // which the finish may still read, so it must not be drawn into before that —
+  // but must issue no display/bus operation; same-task contract as
   // triggerDisplay()/completeDisplay(). Every blocking display call self-heals
   // by waiting out an unfinished async refresh first (syncPendingAsync()).
   //
@@ -619,7 +621,7 @@ class FreeInkDisplay {
   // borrowSecondaryBuffer() for a host that works while the refresh it just
   // started is still painting. A pending refresh's finish reads only the frame it
   // displays, if anything (the X3's and the X4's UltraChip controllers re-sync
-  // DTM1 from it; the SSD1677 reads nothing after its start but a one-pass page),
+  // DTM1 from it; the SSD1677 writes it to a plane it still owes the frame),
   // so the block lent is the one the host would have drawn into next, and the
   // displayed frame becomes the single framebuffer: nothing waits for the
   // waveform. getFrameBuffer() then returns another pointer, and the caller owes
