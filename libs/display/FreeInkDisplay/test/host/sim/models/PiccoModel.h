@@ -131,7 +131,7 @@ class PiccoSsd1677Model : public Ssd1677Model {
     char note[128];
     if (!_lutFromRegister) {
       // A-PICCO-1.
-      ++unknownWaveforms;
+      assume("A-PICCO-1 (YRD/OPM OTP modes)");
       std::snprintf(note, sizeof note, "0x21=%02X 0x22=%02X OTP mode %d", _ctrl1, _ctrl2, _otpMode2 ? 2 : 1);
       if (_otpMode2 && !redBypassed)
         differential(old, next, note);
@@ -159,7 +159,7 @@ class PiccoSsd1677Model : public Ssd1677Model {
       } else if (diffShape && !redBypassed) {
         differential(old, next, note);
       } else {
-        if (!ranked) ++unknownWaveforms;
+        if (!ranked) assume("A-PICCO-3 (a table at another frame rate leaves tones)");
         applyRows(act, old, next, note);
       }
     }

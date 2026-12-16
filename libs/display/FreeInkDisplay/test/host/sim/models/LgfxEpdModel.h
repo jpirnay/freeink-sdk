@@ -48,6 +48,17 @@ class LgfxEpdModel : public PanelModel {
   int lastRail = 0;
   int lastToned = 0;      // pixels the last refresh left on a tone
   int lastNotLanded = 0;  // requested for black or white, ended elsewhere
+  // Self-tests: the stand-in holds the glass (Panel_EPD's pixel positions), so a fault goes there as well as into the
+  // harness's copy. A pixel at rest moves to the other rail.
+  void corruptGlass(size_t from, size_t n) override {
+    PanelModel::corruptGlass(from, n);
+    if (!lastPos_) return;
+    for (size_t i = from; i < from + n && i < glass.size(); ++i)
+      for (int bit = 0; bit < 8; ++bit) {
+        uint8_t& pos = (*lastPos_)[i * 8 + bit];  // width == widthBytes * 8: byte i, bit b is pixel i * 8 + b
+        if (pos == 0 || pos == lastRail) pos = uint8_t(lastRail - pos);
+      }
+  }
 
  private:
   static const char* modeName(int mode) {
@@ -67,6 +78,7 @@ class LgfxEpdModel : public PanelModel {
     ++refreshes;
     planeWrites += r.writesSince;
     lastRail = r.rail;
+    lastPos_ = const_cast<std::vector<uint8_t>*>(r.posAfter);
     const int rail = r.rail;
     const bool whole = r.x == 0 && r.y == 0 && r.w >= width && r.h >= height;
     int inRect = 0, requested = 0, mismatch = 0, leftWrong = 0, grayLeft = 0, toned = 0, notLanded = 0;
@@ -135,6 +147,8 @@ class LgfxEpdModel : public PanelModel {
     e.note = buf;
     events.push_back(std::move(e));
   }
+ private:
+  std::vector<uint8_t>* lastPos_ = nullptr;
 };
 
 }  // namespace sim

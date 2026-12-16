@@ -79,8 +79,16 @@ class PanelModel {
   unsigned planeWrites = 0;           // full-plane RAM writes: the bus cost
   unsigned unknownWaveforms = 0;      // activations the model had to guess the waveform of
   std::vector<std::string> warnings;  // each distinct thing the model did not understand, once
+  // Each named assumption a verdict rested on, once: a waveform the model reads by a rule its notes state and no unit
+  // at hand has checked (A-PICCO-1). Not a failure, unlike the two above: the run lists them with the board.
+  std::vector<std::string> assumed;
 
   size_t planeBytes() const { return size_t(widthBytes) * height; }
+  // Self-tests only: `n` bytes of the glass from byte `from` change behind the driver's back, as if the panel showed
+  // something other than what the controller and the host think. A model that keeps the glass elsewhere overrides it.
+  virtual void corruptGlass(size_t from, size_t n) {
+    for (size_t i = from; i < from + n && i < glass.size(); ++i) glass[i] = uint8_t(glass[i] ^ ~grayMask[i]);
+  }
 
  protected:
   void init(int w, int h) {
@@ -94,6 +102,11 @@ class PanelModel {
     for (const auto& w : warnings)
       if (w == what) return;
     warnings.push_back(what);
+  }
+  void assume(const std::string& what) {
+    for (const auto& a : assumed)
+      if (a == what) return;
+    assumed.push_back(what);
   }
   // The physics, in one place. `area` (may be null = everything) limits the refresh to a window.
   RefreshEvent& driveClean(const Bytes& next, const Bytes* area, std::string note) {
