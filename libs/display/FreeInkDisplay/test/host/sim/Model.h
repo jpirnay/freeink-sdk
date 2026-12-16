@@ -191,10 +191,18 @@ struct RegisterBoard {
   explicit RegisterBoard(BoardFactory f) { boardRegistry().push_back(std::move(f)); }
 };
 
+// The buffers a driver keeps for its singleton's life, freed before a rebuild. KeptBuffers.h lists them per driver; a
+// driver with none needs no entry.
+template <class D>
+struct KeptBuffers {
+  static void release(D&) {}
+};
+
 // The drivers are function-local singletons whose state outlives a facade (xxxDriver() in each driver .cpp). A case
 // starts from a cold driver: rebuilt in place, with the constructor arguments the caller saved from the old one.
 template <class D, class... A>
 void rebuildDriver(D& singleton, A&&... args) {
+  KeptBuffers<D>::release(singleton);
   singleton.~D();
   new (&singleton) D(std::forward<A>(args)...);
 }

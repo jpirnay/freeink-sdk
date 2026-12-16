@@ -121,6 +121,7 @@ class Build:
         self.flags = ["-std=c++17", "-O1", "-g", "-w", *SANITIZERS, "-DARDUINO=1",
                       f"-DSIM_FLAVOUR_{flavour.upper()}=1", *defines, *features(root),
                       "-I" + str(SIM / "stubs"), "-I" + str(root), "-I" + str(root / "include"), "-I" + str(SIM),
+                      *[f"-DSIM_DRIVER_{driver.upper()}=1" for driver in drivers],
                       "-I" + str(root / "src")]
         if single:
             self.flags.append("-DEINK_DISPLAY_SINGLE_BUFFER_MODE=1")

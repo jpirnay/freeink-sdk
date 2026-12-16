@@ -32,6 +32,7 @@
 #define private public
 #define protected public
 #include "FreeInkDisplay.h"
+#include "KeptBuffers.h"
 #include "src/driver/PanelDriver.h"
 #undef private
 #undef protected
