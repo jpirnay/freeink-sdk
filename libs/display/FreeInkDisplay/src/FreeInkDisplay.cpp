@@ -1225,6 +1225,8 @@ uint8_t* FreeInkDisplay::beginOnePassMask() {
 #endif
 }
 
+int FreeInkDisplay::selectTextWaveform(const int index) { return _driver ? _driver->selectTextWaveform(index) : -1; }
+
 bool FreeInkDisplay::setLabRegisters(const uint8_t* records, size_t len) {
   return _driver != nullptr && _driver->setLabRegisters(records, len);
 }

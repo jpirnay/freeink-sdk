@@ -31,6 +31,43 @@ constexpr uint8_t kRestTextUc8179[210] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00,
 };
+
+// The same 18 frames with other levels: a row is the level bytes of its two groups.
+struct RestTextRows {
+  uint8_t white[2], gray[2], black[2];
+};
+
+struct RestTextTable {
+  uint8_t bytes[210];
+};
+
+constexpr RestTextTable restTextTable(const RestTextRows& rows) {
+  RestTextTable t{};
+  for (unsigned i = 0; i < sizeof(t.bytes); ++i) t.bytes[i] = kRestTextUc8179[i];
+  for (unsigned group = 0; group < 2; ++group) {
+    t.bytes[1 * 42 + group * 6] = rows.white[group];
+    t.bytes[3 * 42 + group * 6] = rows.gray[group];
+    t.bytes[4 * 42 + group * 6] = rows.black[group];
+  }
+  return t;
+}
+
+// TEST BRANCH: balanced tables, to be filmed against kRestTextUc8179 (Uc8179Driver::selectTextWaveform()).
+// A pixel at its target rests, so its drives to white and to black alternate: with equal doses they cancel without
+// a record of the charge. kRestTextUc8179 takes 16 frames to white and 12 to black, and its gray nets 6 toward white.
+// The lab's wedge (2026-11-14) has black saturated from 12 frames on, so 16 change no tone.
+//
+// Black and white balanced, gray as it is: white 16, black 16, gray -6.
+constexpr RestTextTable kBwBalancedTextUc8179 = restTextTable({{0xAA, 0xA0}, {0xA4, 0x08}, {0x55, 0x50}});
+// Gray balanced too: black 14, then white 4, net +10. Most grays come from white and go back to white (16), so the row
+// has to lean toward black; +10 brought the mean over 300 simulated text pages from -240 frames to about 0. Its tone is
+// an estimate from the wedge (4 white frames from black: 69 % of white, against 65 % now), not measured.
+constexpr RestTextTable kBalancedTextUc8179 = restTextTable({{0xAA, 0xA0}, {0x55, 0x68}, {0x55, 0x50}});
+
+// selectTextWaveform()'s order.
+constexpr const uint8_t* const kRestTextTables[] = {kRestTextUc8179, kBwBalancedTextUc8179.bytes,
+                                                    kBalancedTextUc8179.bytes};
+constexpr int kRestTextTableCount = sizeof(kRestTextTables) / sizeof(kRestTextTables[0]);
 }  // namespace
 #endif
 #endif
@@ -879,6 +916,17 @@ void Uc8179Driver::setOnePassText(const bool on) {
   _onePassText = on;
 }
 
+int Uc8179Driver::selectTextWaveform(const int index) {
+#if FREEINK_UC8179_TEXT_REST
+  if (!supportsOnePassText() || index >= kRestTextTableCount) return -1;
+  if (index >= 0) _textWaveform = static_cast<uint8_t>(index);
+  return _textWaveform;
+#else
+  (void)index;
+  return -1;
+#endif
+}
+
 // Branch fix-display-updates sends the frame from displayGray() and blocks on the waveform.
 // Here it goes through the single-push hook, and the charge bookkeeping runs in the waveform
 // window: it only reads the composed planes, and staging drains this refresh first.
@@ -912,7 +960,7 @@ bool Uc8179Driver::displayGrayFrameStart(EpdBus& bus, const uint8_t* fb, const R
   for (unsigned i = 0; i < 5; ++i) {
     bus.cmd(0x20 + i);
 #if FREEINK_UC8179_TEXT_REST
-    bus.data(kRestTextUc8179 + i * GRAY_LUT_LEN, GRAY_LUT_LEN);
+    bus.data(kRestTextTables[_textWaveform] + i * GRAY_LUT_LEN, GRAY_LUT_LEN);
 #else
     bus.data(kX4ProTextUc8179 + i * GRAY_LUT_LEN, GRAY_LUT_LEN);
 #endif

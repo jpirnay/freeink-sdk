@@ -1379,23 +1379,34 @@ static void testRestTextFrame() {
   bus.clear();
   assert(d.displayGrayFrameStart(bus, base.data(), RefreshMode::Half, false));
   assert(codesAt(0) == std::make_pair(uint8_t(0x9f), uint8_t(0x60)) && codesAt(1) == std::make_pair(uint8_t(0xff), uint8_t(0)));
-  // Net drive per code, frames times polarity: to white -16, rest 0, gray -6 (white 8, black 4, white 2), to
-  // black +12; 18 frames in every row.
-  auto polarity = [](unsigned level) { return level == 1 ? 1 : level == 2 ? -1 : 0; };
-  const int dose[] = {-16, 0, -6, 12};
-  for (unsigned row = 1; row <= 4; ++row) {
-    const Bytes& table = lastPlane(bus, uint8_t(0x20 + row));
-    assert(table.size() == 42);
-    int net = 0, frames = 0;
-    for (unsigned group = 0; group < 7; ++group)
-      for (unsigned phase = 0; phase < 4; ++phase) {
-        const int n = table[group * 6 + 1 + phase] * table[group * 6 + 5];
-        net += polarity((table[group * 6] >> (6 - phase * 2)) & 3) * n;
-        frames += n;
-      }
-    assert(net == dose[row - 1] && frames == 18);
-  }
   d.displayFinish(bus, base.data());
+
+  // Net drive per code, frames times polarity, 18 frames in every row of every table: to white, rest, gray, to black.
+  // Table 0 is the lab's (gray white 8, black 4, white 2); 1 gives black the white row's dose; 2 makes gray black 14,
+  // white 4 as well. A page takes the table in force when it goes out, and the choice outlives a B/W frame.
+  auto polarity = [](unsigned level) { return level == 1 ? 1 : level == 2 ? -1 : 0; };
+  const int doses[3][4] = {{-16, 0, -6, 12}, {-16, 0, -6, 16}, {-16, 0, 10, 16}};
+  assert(d.selectTextWaveform(-1) == 2);
+  assert(d.selectTextWaveform(3) == -1 && d.selectTextWaveform(-1) == 2);
+  for (int waveform : {1, 0, 2}) {
+    assert(d.selectTextWaveform(waveform) == waveform && d.selectTextWaveform(-1) == waveform);
+    stage();
+    bus.clear();
+    assert(d.displayGrayFrameStart(bus, base.data(), RefreshMode::Half, false));
+    for (unsigned row = 0; row <= 4; ++row) {
+      const Bytes& table = lastPlane(bus, uint8_t(0x20 + row));
+      assert(table.size() == 42);
+      int net = 0, frames = 0;
+      for (unsigned group = 0; group < 7; ++group)
+        for (unsigned phase = 0; phase < 4; ++phase) {
+          const int n = table[group * 6 + 1 + phase] * table[group * 6 + 5];
+          net += polarity((table[group * 6] >> (6 - phase * 2)) & 3) * n;
+          frames += n;
+        }
+      assert(net == (row ? doses[waveform][row - 1] : 0) && frames == 18);
+    }
+    d.displayFinish(bus, base.data());
+  }
 
   // The same page again: every pixel rests, its gray too.
   stage();

@@ -139,6 +139,7 @@ class Uc8179Driver : public PanelDriver {
   // --- One-pass text AA: see X4ProTextAa.h and PanelDriver::setOnePassText() ---
   bool supportsOnePassText() const override;
   void setOnePassText(bool on) override;
+  int selectTextWaveform(int index) override;
   bool supportsGrayFrame() const override { return _onePassText && _textAa.ready(); }
   bool displayGrayFrameStart(EpdBus& bus, const uint8_t* fb, RefreshMode mode, bool turnOff) override;
   void displayGrayFrame(EpdBus& bus, const uint8_t* fb, RefreshMode mode, bool turnOff) override;
@@ -237,6 +238,7 @@ class Uc8179Driver : public PanelDriver {
   void finishTextFrame(EpdBus& bus);
 #if FREEINK_UC8179_TEXT_REST
   RestTextAa _textAa;
+  uint8_t _textWaveform = 2;  // TEST BRANCH: the balanced table; 0 is the one witchhunt runs
 #else
   X4ProTextAa _textAa;
 #endif

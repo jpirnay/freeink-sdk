@@ -289,6 +289,13 @@ class PanelDriver {
   // it will send through displayGrayFrame() and clears it for anything else.
   virtual bool supportsOnePassText() const { return false; }
   virtual void setOnePassText(bool on) { (void)on; }
+  // TEST BRANCH, development builds only: which of the driver's one-pass text waveforms the next text page takes, so
+  // that one build can film them against each other. Returns the one in force; -1 for an index it does not have, or
+  // where the driver has no choice. A negative `index` only asks.
+  virtual int selectTextWaveform(int index) {
+    (void)index;
+    return -1;
+  }
   // True while the host presents book pages; drivers with a reading waveform use it (the Picco's
   // SSD1677 and SSD2677 panels). Upstream's meaning: it does not switch one-pass text on, so a
   // host may set it around every book page whether one-pass text is on or not.
