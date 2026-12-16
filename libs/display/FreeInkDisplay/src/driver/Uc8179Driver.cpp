@@ -59,10 +59,12 @@ constexpr RestTextTable restTextTable(const RestTextRows& rows) {
 //
 // Black and white balanced, gray as it is: white 16, black 16, gray -6.
 constexpr RestTextTable kBwBalancedTextUc8179 = restTextTable({{0xAA, 0xA0}, {0xA4, 0x08}, {0x55, 0x50}});
-// Gray balanced too: black 14, then white 4, net +10. Most grays come from white and go back to white (16), so the row
-// has to lean toward black; +10 brought the mean over 300 simulated text pages from -240 frames to about 0. Its tone is
-// an estimate from the wedge (4 white frames from black: 69 % of white, against 65 % now), not measured.
-constexpr RestTextTable kBalancedTextUc8179 = restTextTable({{0xAA, 0xA0}, {0x55, 0x68}, {0x55, 0x50}});
+// A gray that leans toward black too: white 4, black 10, white 4, net +2. Most grays come from white and go back to
+// white (16 frames), so a gray that nets toward white adds to the drift. Over 300 simulated text pages the mean drive on
+// paper that text has crossed is -68 frames, against -243 with kRestTextUc8179 and -144 with the table above. On one
+// X4 Pro (lab, 2026-12-16) this gray reads 82 / 78 % of white from white / from black, today's 76 / 71 %. Black 14 and
+// white 4 (net +10) balanced better, 5 frames over the same pages, but read 79 / 59 %: too dark where a letter was.
+constexpr RestTextTable kBalancedTextUc8179 = restTextTable({{0xAA, 0xA0}, {0x95, 0x68}, {0x55, 0x50}});
 
 // selectTextWaveform()'s order.
 constexpr const uint8_t* const kRestTextTables[] = {kRestTextUc8179, kBwBalancedTextUc8179.bytes,

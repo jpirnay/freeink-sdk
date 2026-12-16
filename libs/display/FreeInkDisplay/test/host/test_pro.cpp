@@ -1382,10 +1382,10 @@ static void testRestTextFrame() {
   d.displayFinish(bus, base.data());
 
   // Net drive per code, frames times polarity, 18 frames in every row of every table: to white, rest, gray, to black.
-  // Table 0 is the lab's (gray white 8, black 4, white 2); 1 gives black the white row's dose; 2 makes gray black 14,
-  // white 4 as well. A page takes the table in force when it goes out, and the choice outlives a B/W frame.
+  // Table 0 is the lab's (gray white 8, black 4, white 2); 1 gives black the white row's dose; 2 makes gray white 4,
+  // black 10, white 4 as well. A page takes the table in force when it goes out, and the choice outlives a B/W frame.
   auto polarity = [](unsigned level) { return level == 1 ? 1 : level == 2 ? -1 : 0; };
-  const int doses[3][4] = {{-16, 0, -6, 12}, {-16, 0, -6, 16}, {-16, 0, 10, 16}};
+  const int doses[3][4] = {{-16, 0, -6, 12}, {-16, 0, -6, 16}, {-16, 0, 2, 16}};
   assert(d.selectTextWaveform(-1) == 2);
   assert(d.selectTextWaveform(3) == -1 && d.selectTextWaveform(-1) == 2);
   for (int waveform : {1, 0, 2}) {
