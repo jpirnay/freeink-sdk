@@ -6,9 +6,11 @@
 //  Push    the answer is yes: the entry returns true and the panel ran a refresh.
 //  Report  an entry with no question to ask first: true when, and only when, the panel ran a refresh; false is a
 //          Refuse.
-// Each check runs on a fresh device brought to a state: B/W pages, a gray overlay on the glass, an absolute gray image
-// on the glass, inverted output. A state the board cannot reach is skipped. The CAPS lines print every answer in each
-// state, and run_sim.py compares them with capabilities.txt, so a change that loses a capability shows in review.
+// The checks run in each state a board reaches: B/W pages, a gray overlay on the glass, an absolute gray image on the
+// glass, inverted output. They share one device per state, and a check that changed anything (a bus write, a refresh,
+// the glass, a claim, an allocation refused, a failure) gets the next check a fresh one: a refusal that passes left
+// the device as it found it. The CAPS lines print every answer in each state, and run_sim.py compares them with
+// capabilities.txt, so a change that loses a capability shows in review.
 // A deviation that is deliberate goes in allowances() with its reason: it prints "allowed", not FAIL. None today.
 //
 // The past fixes it would have caught: f7efc61b (a gray pass the Murphy could not show replaced the page; today's
@@ -16,6 +18,7 @@
 // (displayGray8Canvas reported a push it could not make), 6602a31d (a zero window went to the controller), 70102f0c
 // (the Sticky lost absolute grayscale: capabilities.txt). Acceptance: README "The capability contract".
 #pragma once
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -95,8 +98,10 @@ class Contract {
     if (before.tracked && !after.tracked) e.lost += " displayedFrame()";
     if (before.oldPlane && !after.oldPlane) e.lost += " oldPlaneCurrent()";
     if (before.shadow && !after.shadow) e.lost += " the shadow";
+    if (e.busWrites || e.refreshes || e.glassChanged || !e.lost.empty()) dirty = true;
     return e;
   }
+  bool dirty = false;  // a call changed the device: the next check takes a fresh one
 
   // The rule `x` holds for `e`, or what broke it. `returns`: the entry has a result to judge.
   static std::string judge(const Effect& e, Expect x, bool returns = true) {
@@ -273,6 +278,7 @@ class Contract {
       return s.d.displayGray16Image(levels.data(), freeink::FreeInkDisplay::HALF_REFRESH, false);
     });
     fakeHeapCapsFail = false;
+    dirty |= noMemory;
     if (noMemory) return {"gray16-no-memory", outcome(e), judge(e, Expect::Report)};
     return {"gray16", yesNo(says), judge(e, says ? Expect::Push : Expect::Refuse)};
   }
@@ -286,6 +292,7 @@ class Contract {
       canvas = s.d.borrowGray8Canvas(&stride);
       return canvas != nullptr;
     });
+    dirty |= canvas != nullptr || noMemory;  // a canvas lent, or allocations refused
     if (noMemory && !canvas) return {};
     const std::string check = noMemory ? "gray8-canvas-no-memory" : "gray8-canvas";
     if (says != (canvas != nullptr))
@@ -376,19 +383,30 @@ class Contract {
   Runner& r;
 };
 
-// One check on a fresh device in `st`; false where the board cannot reach the state.
-template <class F>
-bool onFreshDevice(const BoardFactory& make, State st, F&& check, std::vector<ContractLine>& out) {
-  auto board = make();
-  board->prepare();
-  Sim s(*board);
-  Runner r(s);
-  Contract c(s, r);
-  if (!c.reach(st)) return false;
-  ContractLine line = check(c);
-  if (!line.check.empty()) out.push_back(std::move(line));
-  return true;
-}
+// A device brought to a state.
+struct Device {
+  std::unique_ptr<Board> board;
+  std::unique_ptr<Sim> sim;
+  std::unique_ptr<Runner> runner;
+  std::unique_ptr<Contract> contract;
+  bool reached = false;
+  Device(const BoardFactory& make, State st) : board(make()) {
+    board->prepare();
+    sim = std::make_unique<Sim>(*board);
+    runner = std::make_unique<Runner>(*sim);
+    contract = std::make_unique<Contract>(*sim, *runner);
+    reached = contract->reach(st);
+  }
+};
+
+// What the state's first device answered, so a check that cannot apply is skipped without a device.
+struct Answers {
+  bool gray16, canvas, overlay;
+};
+struct Check {
+  bool (*applies)(const Answers&);
+  std::function<ContractLine(Contract&)> run;
+};
 
 struct BoardContract {
   std::vector<std::pair<State, std::string>> answers;  // CAPS, per state reached
@@ -397,38 +415,44 @@ struct BoardContract {
 inline BoardContract runContract(const BoardFactory& make) {
   using freeink::GrayscaleMode;
   using C = Contract;
-  const std::vector<std::function<ContractLine(C&)>> checks = {
-      [](C& c) { return c.descriptors(); },
-      [](C& c) { return c.grayscaleWindow(); },
-      [](C& c) { return c.grayscaleWindowBad(); },
-      [](C& c) { return c.retainedOverlay(false); },
-      [](C& c) { return c.retainedOverlay(true); },
-      [](C& c) { return c.retainedOverlayBad(); },
-      [](C& c) { return c.windowBad(); },
-      [](C& c) { return c.gray16(false); },
-      [](C& c) { return c.gray16(true); },
-      [](C& c) { return c.gray8Canvas(false); },
-      [](C& c) { return c.gray8Canvas(true); },
-      [](C& c) { return c.onePassMask(); },
-      [](C& c) { return c.grayscaleBase(GrayscaleMode::Overlay); },
-      [](C& c) { return c.grayscaleBase(GrayscaleMode::Absolute); },
-      [](C& c) { return c.grayPassRefused(); },
-      [](C& c) { return c.labFrame(); },
+  auto always = [](const Answers&) { return true; };
+  // The ones that refuse on most boards first: they leave the device for the next.
+  const std::vector<Check> checks = {
+      {always, [](C& c) { return c.descriptors(); }},
+      {always, [](C& c) { return c.grayscaleWindowBad(); }},
+      {always, [](C& c) { return c.retainedOverlayBad(); }},
+      {always, [](C& c) { return c.windowBad(); }},
+      {always, [](C& c) { return c.grayscaleWindow(); }},
+      {always, [](C& c) { return c.gray16(false); }},
+      {always, [](C& c) { return c.gray8Canvas(false); }},
+      {[](const Answers& a) { return a.gray16; }, [](C& c) { return c.gray16(true); }},
+      {[](const Answers& a) { return a.canvas; }, [](C& c) { return c.gray8Canvas(true); }},
+      {[](const Answers& a) { return !a.overlay; }, [](C& c) { return c.grayPassRefused(); }},
+      {always, [](C& c) { return c.retainedOverlay(false); }},
+      {always, [](C& c) { return c.retainedOverlay(true); }},
+      {always, [](C& c) { return c.onePassMask(); }},
+      {always, [](C& c) { return c.grayscaleBase(GrayscaleMode::Overlay); }},
+      {always, [](C& c) { return c.grayscaleBase(GrayscaleMode::Absolute); }},
+      {always, [](C& c) { return c.labFrame(); }},
   };
   BoardContract result;
   for (State st : kStates) {
-    std::string answers;
-    std::vector<ContractLine> none;
-    auto ask = [&answers](C& c) {
-      answers = c.answers();
-      return ContractLine{};
-    };
-    if (!onFreshDevice(make, st, ask, none)) continue;
-    result.answers.push_back({st, answers});
-    for (const auto& check : checks) {
-      std::vector<ContractLine> out;
-      onFreshDevice(make, st, check, out);
-      for (auto& line : out) result.lines.push_back({st, std::move(line)});
+    auto device = std::make_unique<Device>(make, st);
+    if (!device->reached) continue;
+    freeink::FreeInkDisplay& d = device->sim->d;
+    const Answers answers{d.supportsGray16Image(), d.grayLevels() > 4,
+                          d.grayscaleCapabilities(GrayscaleMode::Overlay).supported()};
+    result.answers.push_back({st, device->contract->answers()});
+    for (const Check& check : checks) {
+      if (!check.applies(answers)) continue;
+      if (device->contract->dirty) {
+        device.reset();  // one driver singleton at a time
+        device = std::make_unique<Device>(make, st);
+      }
+      ContractLine line = check.run(*device->contract);
+      if (line.check.empty()) continue;
+      if (!line.problem.empty()) device->contract->dirty = true;
+      result.lines.push_back({st, std::move(line)});
     }
   }
   return result;

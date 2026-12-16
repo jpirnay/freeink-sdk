@@ -80,8 +80,11 @@ seeding, inversion, `requestResync`, `powerOffBetweenFrames`, and idle calls.
 ## The capability contract
 
 What a driver answers about itself has to match what the facade entry that answer gates then does (`Contract.h`).
-Each check runs on a fresh device in each state the board reaches: B/W pages, a gray overlay on the glass, an absolute
-gray image on the glass, inverted output. The rules:
+The checks run in each state the board reaches: B/W pages, a gray overlay on the glass, an absolute gray image on the
+glass, inverted output. They share one device per state; a check that changed anything (a bus write, a refresh, the
+glass, a claim, a canvas lent, allocations refused, a failure) hands the next check a fresh device. A refusal that
+passes changed nothing, so the sharing costs no isolation, and it keeps the contract to a few seconds of the run. The
+rules:
 
 | Rule | Holds when |
 |---|---|
