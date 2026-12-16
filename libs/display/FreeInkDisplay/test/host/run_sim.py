@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""The display simulator: the facade and every panel driver a firmware env links, over models of the controllers'
+planes and the glass, checked after every call (sim/README.md).
+
+usage: run_sim.py [--sdk ROOT] [--tag NAME] [--flavour a,b] [--buffers dual,single] [--no-costs] [--bless]
+                  [--build-only] [--verbose] [-- arguments for the simulator]
+
+--sdk       the SDK tree whose display library is built (default: this one). The simulator's own files always come
+            from this tree, so an older tree can be run against today's checks: the acceptance runs on the parents of
+            the fixes it catches.
+--tag       names the build folder under .cache/display-sim/ (default: "tip"; give another tree its own).
+--flavour   the firmware envs to build (default: all). A flavour is the -D set one env compiles the display library
+            with and the drivers BoardConfig.h links for it.
+--buffers   dual, single or both (default): single defines EINK_DISPLAY_SINGLE_BUFFER_MODE.
+--no-costs  do not compare the hand cases' refresh costs with sim/costs.txt (implied by --sdk and by simulator
+            arguments that change which cases run).
+--bless     write the costs of this run into sim/costs.txt instead of comparing.
+--verbose   print every line the simulator printed, not only its failures.
+
+Everything after "--" goes to the simulator: --walks N, --seed S, --board SUBSTR, --replay SEQ, --trace CASE, ...
+SANITIZERS: unset builds with ASan and UBSan; empty builds without (MinGW, where they do not link).
+"""
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import argparse
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[4]
+SIM = HERE / "sim"
+LIB = "libs/display/FreeInkDisplay"
+T5S3 = "libs/hardware/BoardT5S3"
+COSTS = SIM / "costs.txt"
+PSRAM = "-DBOARD_HAS_PSRAM=1"
+X4_FAMILY = ("Ssd1677", "Uc8179", "Uc8279X4")
+# Per env: the defines its platformio.sample.ini section compiles the library with, and the drivers it links.
+FLAVOURS = {
+    "c3": (["-DFREEINK_DEVICE_X4=1", "-DFREEINK_DEVICE_X3=1", "-DFREEINK_X4_OVERCLOCK_SPI"],
+           X4_FAMILY + ("Uc8253X3", "Uc8279")),
+    "x4pro": (["-DFREEINK_DEVICE_X4PRO=1", PSRAM], X4_FAMILY),
+    "x4c": (["-DFREEINK_DEVICE_X4CLASSIC=1", PSRAM], X4_FAMILY),
+    "picco": (["-DFREEINK_DEVICE_PICCO=1", PSRAM], ("Ssd1677", "Ssd2677")),
+    "sticky": (["-DFREEINK_DEVICE_STICKY=1", PSRAM], ("Ssd1677", "Ssd2677")),
+    "murphy": (["-DFREEINK_DEVICE_MURPHY=1", "-DFREEINK_MURPHY_GRAY=1", PSRAM], ("Uc8253Murphy",)),
+    "eego_a4": (["-DFREEINK_DEVICE_EEGO_A4=1", PSRAM], ("Uc8279cA4",)),
+    "lilygo": (["-DFREEINK_DEVICE_LILYGO=1", "-DFREEINK_LGFX_EPD_CONFIG=lilygoT5S3LgfxConfig", PSRAM],
+               ("LgfxEpd",)),
+}
+SANITIZERS = os.environ.get("SANITIZERS", "-fsanitize=address,undefined").split()
+
+
+def sdk_files(sdk: Path):
+    """(source, path under the build root) for every SDK file the simulator compiles."""
+    lib = sdk / LIB
+    for folder in ("src/driver", "src/lut"):
+        for item in sorted((lib / folder).glob("*")):
+            if item.is_file():
+                yield item, Path(folder) / item.name
+    for item in sorted((lib / "include").glob("*.h")):
+        yield item, Path("include") / item.name
+    yield lib / "src/FreeInkDisplay.cpp", Path("src/FreeInkDisplay.cpp")
+    # The T5S3's waveform tables (stubs/lilygo_extra.cpp compiles them); the header goes beside the library's.
+    yield sdk / T5S3 / "include/ED047TC2Waveform.h", Path("include/ED047TC2Waveform.h")
+    yield sdk / T5S3 / "src/ED047TC2Waveform.cpp", Path("t5s3/ED047TC2Waveform.cpp")
+
+
+def sync_file(source: Path, target: Path) -> None:
+    data = source.read_bytes()
+    if target.exists() and target.read_bytes() == data:
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+
+
+def stage(sdk: Path, root: Path) -> None:
+    """Copies the SDK's files under root, so the recording bus can stand in src/bus/. Only what changed is written, and
+    a staged file the SDK no longer has is removed: the objects' stamps (compile_object) decide what is rebuilt."""
+    if not (sdk / LIB / "src/FreeInkDisplay.cpp").exists():
+        sys.exit(f"run_sim.py: no {LIB} under {sdk}")
+    wanted = {root / rel: source for source, rel in sdk_files(sdk) if source.exists()}
+    wanted[root / "src/bus/EpdBus.h"] = SIM / "stubs/EpdBus.h"
+    for folder in ("include", "src", "t5s3"):
+        if (root / folder).exists():
+            for item in (root / folder).rglob("*"):
+                if item.is_file() and item not in wanted:
+                    item.unlink()
+    for target, source in wanted.items():
+        sync_file(source, target)
+
+
+def features(root: Path) -> list:
+    """What the facade under test offers, read from its header (sim/Sim.h)."""
+    header = (root / "include/FreeInkDisplay.h").read_text(errors="replace")
+    return [f"-DSIM_HAS_SCRATCH_LEND={int('lendScratch(' in header)}",
+            f"-DSIM_HAS_RESTORE_DISPLAYED_FRAME={int('restoreDisplayedFrame(' in header)}"]
+
+
+def headers_digest(*folders: Path) -> str:
+    h = hashlib.sha1()
+    for folder in folders:
+        if folder.exists():
+            for item in sorted(folder.rglob("*")):
+                if item.is_file() and item.suffix in (".h", ".hpp"):
+                    h.update(str(item.relative_to(folder)).encode())
+                    h.update(item.read_bytes())
+    return h.hexdigest()
+
+
+class Build:
+    def __init__(self, root: Path, flavour: str, single: bool):
+        defines, drivers = FLAVOURS[flavour]
+        self.flavour, self.single = flavour, single
+        self.buffers = "single" if single else "dual"
+        self.name = f"{flavour}/{self.buffers}"
+        self.out = root / f"obj-{flavour}-{self.buffers}"
+        self.flags = ["-std=c++17", "-O1", "-g", "-w", *SANITIZERS, "-DARDUINO=1",
+                      f"-DSIM_FLAVOUR_{flavour.upper()}=1", *defines, *features(root),
+                      "-I" + str(SIM / "stubs"), "-I" + str(root), "-I" + str(root / "include"), "-I" + str(SIM),
+                      "-I" + str(root / "src")]
+        if single:
+            self.flags.append("-DEINK_DISPLAY_SINGLE_BUFFER_MODE=1")
+        self.sources = [root / "src/FreeInkDisplay.cpp"] + [root / f"src/driver/{d}Driver.cpp" for d in drivers]
+        extra = SIM / "stubs" / f"{flavour}_extra.cpp"
+        if extra.exists():
+            self.sources.append(extra)
+        # The library's objects read the stubs and the staged SDK; main.cpp reads the models and boards too.
+        self.lib_headers = headers_digest(SIM / "stubs", root / "include", root / "src", root / "t5s3")
+        self.sim_headers = self.lib_headers + headers_digest(SIM)
+        self.exe = self.out / ("sim" + (".exe" if os.name == "nt" else ""))
+
+
+def compile_object(cxx: str, build: Build, source: Path, headers: str = "") -> str:
+    """Compiles one source unless its stamp says nothing it reads has changed. Returns an error text, or ""."""
+    build.out.mkdir(parents=True, exist_ok=True)
+    obj = build.out / (source.stem + ".o")
+    stamp = obj.with_suffix(".stamp")
+    headers = headers or build.lib_headers
+    digest = hashlib.sha1((cxx + " ".join(build.flags) + headers).encode() + source.read_bytes()).hexdigest()
+    if obj.exists() and stamp.exists() and stamp.read_text() == digest:
+        return ""
+    done = subprocess.run([cxx, *build.flags, "-c", str(source), "-o", str(obj)], stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True, errors="replace")
+    if done.returncode:
+        return f"{build.name}: {source.name} does not compile\n{done.stdout}"
+    stamp.write_text(digest)
+    return ""
+
+
+def link(cxx: str, build: Build) -> str:
+    objects = [str(build.out / (s.stem + ".o")) for s in build.sources]
+    obj = build.out / "main.o"
+    error = compile_object(cxx, build, SIM / "main.cpp", build.sim_headers)
+    if error:
+        return error
+    done = subprocess.run([cxx, *build.flags, str(obj), *objects, "-o", str(build.exe)], stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True, errors="replace")
+    return f"{build.name}: link failed\n{done.stdout}" if done.returncode else ""
+
+
+def run(build: Build, rest: list):
+    done = subprocess.run([str(build.exe), *rest], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                          errors="replace")
+    return done.returncode, done.stdout
+
+
+FAILURE = re.compile(r"^(CASE .*\| FAIL \||SELFTEST .*\| MISSED \||WALK .*\| failed [1-9]|SHRUNK |REPLAY .*\| FAIL)")
+
+
+def costs_of(builds_output) -> dict:
+    """flavour | buffers | board | case -> "refreshes | planes N", from the simulator's COST lines."""
+    costs = {}
+    for build, output in builds_output:
+        for line in output.splitlines():
+            if line.startswith("COST "):
+                buffers, board, case, refreshes, planes = [p.strip() for p in line[5:].split("|")]
+                costs[f"{build.flavour} | {buffers} | {board} | {case}"] = f"{refreshes} | {planes}"
+    return costs
+
+
+def read_costs() -> dict:
+    costs = {}
+    if COSTS.exists():
+        for line in COSTS.read_text().splitlines():
+            if line.strip() and not line.startswith("#"):
+                parts = [p.strip() for p in line.split("|")]
+                costs[" | ".join(parts[:4])] = " | ".join(parts[4:])
+    return costs
+
+
+def write_costs(costs: dict) -> None:
+    lines = ["# What each hand case costs the panel, per flavour, buffer mode and board: the refreshes it ran, in order",
+             "# (d differential, c clean, g gray, o other; W windowed) and the full-plane RAM writes. A change here is",
+             "# a FAST that became a HALF, or a plane written twice: review it, then",
+             "#   python libs/display/FreeInkDisplay/test/host/run_sim.py --bless",
+             "# flavour | buffers | board | case | refreshes | planes"]
+    lines += [f"{key} | {value}" for key, value in sorted(costs.items())]
+    with open(COSTS, "w", encoding="utf-8", newline="\n") as out:  # the same bytes from every host
+        out.write("\n".join(lines) + "\n")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--sdk", default=str(ROOT))
+    parser.add_argument("--tag", default="tip")
+    parser.add_argument("--flavour", default=",".join(FLAVOURS))
+    parser.add_argument("--buffers", default="dual,single")
+    parser.add_argument("--no-costs", action="store_true")
+    parser.add_argument("--bless", action="store_true")
+    parser.add_argument("--build-only", action="store_true")
+    parser.add_argument("--verbose", action="store_true")
+    parser.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
+    parser.add_argument("rest", nargs="*")
+    args = parser.parse_args()
+    flavours = [f for f in args.flavour.split(",") if f]
+    unknown = [f for f in flavours if f not in FLAVOURS]
+    if unknown:
+        parser.error(f"unknown flavour(s) {', '.join(unknown)}; known: {', '.join(FLAVOURS)}")
+    modes = [m for m in args.buffers.split(",") if m]
+    if any(m not in ("dual", "single") for m in modes):
+        parser.error("--buffers takes dual, single or both")
+    sdk = Path(args.sdk).resolve()
+    selective = {"--board", "--no-cases", "--replay", "--trace"} & set(args.rest)
+    compare = not (args.no_costs or selective or sdk != ROOT or args.build_only)
+    if args.bless and (selective or sdk != ROOT):
+        parser.error("--bless takes a full run of this tree")
+
+    root = ROOT / ".cache" / "display-sim" / args.tag
+    stage(sdk, root)
+    cxx = os.environ.get("CXX", "c++")
+    builds = [Build(root, f, m == "single") for f in flavours for m in modes]
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        errors = [e for e in pool.map(lambda job: compile_object(cxx, *job),
+                                      [(b, s) for b in builds for s in b.sources]) if e]
+        if not errors:
+            errors = [e for e in pool.map(lambda b: link(cxx, b), builds) if e]
+        if errors:
+            print("".join(errors))
+            print("display sim: build failed")
+            return 1
+        if args.build_only:
+            print(f"display sim: {len(builds)} builds")
+            return 0
+        results = list(pool.map(lambda b: (b, *run(b, args.rest)), builds))
+
+    failed, costs_differ = 0, False
+    for build, code, output in results:
+        lines = output.splitlines()
+        boards = sum(1 for line in lines if line.startswith("BOARD "))
+        bad = [line for line in lines if FAILURE.match(line)]
+        status = "ok" if code == 0 else "FAIL"
+        print(f"{build.name}: {status} ({boards} boards)")
+        for line in lines if args.verbose else bad:
+            print("  " + line)
+        if code != 0 and not bad:
+            print("  " + "\n  ".join(lines[-15:]))
+        failed += code != 0
+
+    if args.bless:
+        write_costs(costs_of([(b, o) for b, _, o in results]))
+        print(f"display sim: costs written to {COSTS.relative_to(ROOT)}")
+    elif compare:
+        got = costs_of([(b, o) for b, _, o in results])
+        ran = {f"{b.flavour} | {b.buffers} |" for b in builds}
+        want = {k: v for k, v in read_costs().items() if any(k.startswith(r) for r in ran)}
+        changed = [(k, want.get(k, "(not in costs.txt)"), got.get(k, "(not run)"))
+                   for k in sorted(set(want) | set(got)) if want.get(k) != got.get(k)]
+        if changed:
+            print(f"refresh costs differ from {COSTS.relative_to(ROOT)} ({len(changed)} cases):")
+            for key, before, now in changed[:40]:
+                print(f"  {key}: {before}  ->  {now}")
+            print("  review the change, then: python libs/display/FreeInkDisplay/test/host/run_sim.py --bless")
+            costs_differ = True
+
+    if failed or costs_differ:
+        what = [f"{failed} of {len(builds)} builds failed"] if failed else []
+        what += ["refresh costs differ"] if costs_differ else []
+        print("display sim: " + ", ".join(what))
+        return 1
+    print(f"display sim: all {len(builds)} builds passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

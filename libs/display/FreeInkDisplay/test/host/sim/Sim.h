@@ -1,0 +1,490 @@
+// Display simulator: one booted device. A Board, the real FreeInkDisplay facade over the real driver, and the board's
+// panel model fed from the recording bus. Every facade call goes through a method here, which feeds the model what
+// the driver sent and runs the checks.
+//
+// Ported from Witch Reader's tools/display-sim (its Sim.h), without the app's layer: that one restates the app's
+// HalDisplay and GfxRenderer call sites; this one calls the facade, so it states the SDK's contract.
+//
+// The checks (README "The checks"):
+//  C1 Glass       after a push, the glass is the frame the host pushed (when inverted: its complement). Pixels on a
+//                 gray tone are not judged; C5 counts them.
+//  C2 Baseline    at a differential refresh, the plane the controller diffs against is what the glass shows.
+//  C3 Write buf.  after restoreDisplayedFrame() returned true, or syncWriteBufferFromActive() copied the frame
+//                 displayedFrame() named, the write buffer is the frame on the glass; lendScratch(WriteBuffer) leaves
+//                 the write buffer as it was.
+//  C4 Record      whenever displayedFrame() is not null, that buffer is the frame on the glass.
+//  I6 Idle        a call that changes neither a host buffer nor the glass leaves displayedFrame() and
+//                 oldPlaneCurrent() as they were.
+//  UNVERIFIED     the model met a refresh or command it cannot interpret: no verdict is possible, so it fails too.
+//  C5 Gray left   (soft) after a B/W push, no pixel rests on a gray tone. Reported, never a failure.
+#pragma once
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "Model.h"
+
+#define private public
+#define protected public
+#include "FreeInkDisplay.h"
+#include "src/driver/PanelDriver.h"
+#undef private
+#undef protected
+
+#ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
+#define SIM_DUAL 1
+#else
+#define SIM_DUAL 0
+#endif
+// What the facade under test has: run_sim.py probes the header, so the simulator also builds an older SDK (the
+// acceptance runs on the parents of the fixes it is meant to catch).
+#ifndef SIM_HAS_SCRATCH_LEND
+#define SIM_HAS_SCRATCH_LEND 1
+#endif
+#ifndef SIM_HAS_RESTORE_DISPLAYED_FRAME
+#define SIM_HAS_RESTORE_DISPLAYED_FRAME 1
+#endif
+
+namespace sim {
+
+enum class Mode { Fast, Half, Full };
+inline freeink::FreeInkDisplay::RefreshMode toSdk(Mode m) {
+  return m == Mode::Fast   ? freeink::FreeInkDisplay::FAST_REFRESH
+         : m == Mode::Half ? freeink::FreeInkDisplay::HALF_REFRESH
+                           : freeink::FreeInkDisplay::FULL_REFRESH;
+}
+
+struct Violation {
+  enum class Kind { Glass, Baseline, WriteBuffer, Record, Idle, Unverified, GrayLeft };
+  Kind kind;
+  int pixels;
+  int step;
+  std::string where;
+};
+inline const char* name(Violation::Kind k) {
+  switch (k) {
+    case Violation::Kind::Glass:
+      return "C1 glass";
+    case Violation::Kind::Baseline:
+      return "C2 baseline";
+    case Violation::Kind::WriteBuffer:
+      return "C3 write buffer";
+    case Violation::Kind::Record:
+      return "C4 displayed-frame record";
+    case Violation::Kind::Idle:
+      return "I6 idle call forgot the frame";
+    case Violation::Kind::Unverified:
+      return "UNVERIFIED";
+    case Violation::Kind::GrayLeft:
+      return "C5 gray left";
+  }
+  return "?";
+}
+
+// A page of "text": deterministic from its seed, with enough ink that a stale baseline shows.
+inline Bytes textPage(int w, int h, unsigned seed) {
+  const int wb = w / 8;
+  Bytes b(size_t(wb) * h, 0xFF);
+  auto ink = [&](int x, int y) {
+    if (x >= 0 && x < w && y >= 0 && y < h) b[size_t(y) * wb + x / 8] &= uint8_t(~(0x80 >> (x % 8)));
+  };
+  std::mt19937 r(seed * 2654435761u + 17);
+  const int top = 12 + int(r() % 10), bottom = h - 12 - int(r() % (h / 3));
+  for (int y = top; y + 16 <= bottom; y += 26) {
+    for (int x = 20; x < w - 20;) {
+      const int ww = 15 + int(r() % 70);
+      if (x + ww > w - 20) break;
+      for (int gx = x; gx < x + ww; gx += 5 + int(r() % 3)) {
+        const int t = y + 16 - (10 + int(r() % 6));
+        for (int yy = t; yy < y + 16; ++yy)
+          for (int k = 0; k < 2 && gx + k < x + ww; ++k) ink(gx + k, yy);
+        const int by = y + 6 + int(r() % 8);
+        for (int k = 0; k < 4 && gx + k < x + ww; ++k) ink(gx + k, by);
+      }
+      x += ww + 10;
+    }
+  }
+  return b;
+}
+
+class Sim {
+ public:
+  Board& board;
+  PanelModel& m;
+  freeink::FreeInkDisplay d{12, 11, 13, 18, 14, 6};
+  int W = 0, H = 0, WB = 0;
+  size_t N = 0;
+
+  // What the host last pushed, as it drew it, and the polarity it went out in.
+  Bytes shown;
+  bool shownInverted = false;
+  bool shownKnown = false;
+
+  std::vector<Violation> violations;
+  int step = 0;
+  struct Stats {
+    unsigned fastAsked = 0, differential = 0, clean = 0, gray = 0, planeWrites = 0;
+    std::string refreshes;  // what the panel ran, in order: d differential, c clean, g gray, o other; W = windowed
+  } stats;
+  // Self-tests only: changes what the driver sent before the model sees it.
+  std::function<void(std::vector<freeink::EpdBus::Write>&)> tamper;
+  bool trace = false;
+  bool turnOff = false;  // every refresh asks for the panel's power-down (turnOffScreen)
+
+  explicit Sim(Board& b) : board(b), m(b.model()) {
+    for (int i = 0; i < 64; ++i) fakeLevels[i] = 1, fakeModes[i] = 0;
+    fakePanelCommand = -1;
+    fakeMillis = 0;
+    // A register read answers from the panel as it stands after every write the driver has sent, as on the device:
+    // enableRamPingPong() reads back its own 0x37 write inside begin().
+    boardRead_ = simRegisterRead;
+    if (boardRead_)
+      simRegisterRead = [this](uint8_t command, int index) {
+        feedPending();
+        return boardRead_(command, index);
+      };
+    board.select(d);
+    d.begin();
+    W = d.displayWidth;
+    H = d.displayHeight;
+    WB = d.displayWidthBytes;
+    N = d.bufferSize;
+    if (!(int(N) == WB * H && m.planeBytes() == N)) {
+      std::printf("geometry: facade %dx%d wb %d n %u, model %u, driver %s\n", W, H, WB, unsigned(N),
+                  unsigned(m.planeBytes()), d._driver ? d._driver->controllerName() : "none");
+      std::abort();
+    }
+    settle("begin", false);
+    violations.clear();  // nothing is on the glass yet
+  }
+  ~Sim() {
+    simRegisterRead = boardRead_;
+    d.releaseBuffers();
+  }
+
+  // ---------------------------------------------------------------- the write buffer
+  Bytes page(unsigned seed) const { return textPage(W, H, seed); }
+  uint8_t* fb() { return d.getFrameBuffer(); }
+  // A refresh in flight may still read the one buffer that holds its frame; the host finishes it before drawing
+  // there. Single-buffer: the frame the pending refresh was given (displayAsyncImpl's shadow-free contract, and
+  // triggerDisplay()). Dual-buffer: while the secondary is lent or released, "the one buffer is the frame being
+  // shown, which the finish may still read" (FreeInkDisplay.h, triggerDisplayAsync).
+  void beforeDrawing() {
+    if (!d.isRefreshPending()) return;
+#if SIM_DUAL
+    if (d.frameBufferActive == nullptr) finishAsync();
+#else
+    if (d._pendingSingleBufferFrame == d.frameBuffer) finishAsync();
+#endif
+  }
+  void draw(const Bytes& p) {
+    beforeDrawing();
+    if (fb()) std::memcpy(fb(), p.data(), N);
+  }
+  void clear(uint8_t v = 0xFF) {
+    beforeDrawing();
+    d.clearScreen(v);
+  }
+  Bytes writeBuffer() { return fb() ? Bytes(fb(), fb() + N) : Bytes(); }
+  // A small box an overlay draws: black frame, white inside.
+  void drawBox(unsigned seed) {
+    if (!fb()) return;
+    beforeDrawing();
+    const int bx = 8 * (2 + int(seed % 5)), by = 40 + int(seed % 7) * 12, bw = 8 * 14, bh = 36;
+    for (int y = by; y < by + bh && y < H; ++y)
+      for (int x = bx; x < bx + bw && x < W; ++x) {
+        const bool edge = y < by + 3 || y >= by + bh - 3 || x < bx + 3 || x >= bx + bw - 3;
+        uint8_t& c = fb()[size_t(y) * WB + x / 8];
+        const uint8_t bit = uint8_t(0x80 >> (x % 8));
+        c = edge ? uint8_t(c & ~bit) : uint8_t(c | bit);
+      }
+  }
+
+  // ---------------------------------------------------------------- pushes
+  void displayBuffer(Mode mode, const char* where = "displayBuffer") {
+    if (!fb()) return;
+    noteShown(mode);
+    d.displayBuffer(toSdk(mode), turnOff);
+    settle(where, true);
+  }
+  void triggerAsync(Mode mode, const char* where = "triggerDisplayAsync") {
+    if (!fb()) return;
+    noteShown(mode);
+    d.triggerDisplayAsync(toSdk(mode), turnOff);
+    settle(where, true);
+  }
+  void finishAsync() {
+    d.finishDisplayAsync();
+    settle("finishDisplayAsync", false);
+  }
+  void triggerBlocking(Mode mode) {
+    if (!fb()) return;
+    noteShown(mode);
+    d.triggerDisplay(toSdk(mode), turnOff);
+    settle("triggerDisplay", true);
+  }
+  void completeDisplay() {
+    d.completeDisplay();
+    settle("completeDisplay", false);
+  }
+
+  // ---------------------------------------------------------------- gray passes
+  bool grayOverlaySupported() { return d.grayscaleCapabilities().supported(); }
+  // The planes a page's anti-aliased text gives: ink beside paper is a gray edge. MSB marks both shades, LSB the
+  // dark one, in buffers cleared to 0x00.
+  void grayPlanes(const Bytes& p, Bytes& lsb, Bytes& msb) const {
+    lsb.assign(N, 0x00);
+    msb.assign(N, 0x00);
+    for (int y = 0; y < H; ++y)
+      for (int xb = 0; xb < WB; ++xb) {
+        const size_t i = size_t(y) * WB + xb;
+        const uint8_t inkBits = uint8_t(~p[i]);
+        const uint8_t edge = uint8_t(((p[i] << 1) | (p[i] >> 1)) & inkBits);
+        msb[i] = edge;
+        lsb[i] = uint8_t(edge & ((y & 1) ? 0xAA : 0x55));
+      }
+  }
+  // The overlay pass on the frame shown: the planes go up through the write buffer, then the cleanup restores the
+  // B/W planes from the previous frame. abortAt: 0 = to the end, 1 = before the LSB copy, 2 = before the MSB copy.
+  void grayPassSequential(int abortAt) {
+    if (!fb() || !shownKnown) return;
+    Bytes lsb, msb;
+    grayPlanes(shown, lsb, msb);
+    clear(0x00);
+    draw(lsb);
+    if (abortAt == 1) return abandonGray();
+    d.copyGrayscaleLsbBuffers(fb());
+    settle("copyGrayscaleLsbBuffers", false);
+    if (!fb()) return;
+    clear(0x00);
+    draw(msb);
+    if (abortAt == 2) return abandonGray();
+    d.copyGrayscaleMsbBuffers(fb());
+    settle("copyGrayscaleMsbBuffers", false);
+    d.displayGrayBuffer(turnOff);
+    settle("displayGrayBuffer", false);
+    cleanupWithPrevious();
+    checkGlass("gray pass", false);
+  }
+  void abandonGray() {
+    cleanupWithPrevious();
+    checkGlass("gray pass abandoned", false);
+  }
+  void cleanupWithPrevious() {
+#if SIM_DUAL
+    d.cleanupGrayscaleWithPreviousBuffer();
+#else
+    d.cleanupGrayscaleBuffers(nullptr);
+#endif
+    settle("cleanupGrayscaleWithPreviousBuffer", false);
+  }
+  // The pass that names its baseline: the frame is drawn again into the write buffer and handed to the cleanup.
+  void grayPassOverFrame(bool abort) {
+    if (!fb() || !shownKnown) return;
+    Bytes lsb, msb;
+    grayPlanes(shown, lsb, msb);
+    bool planeSent = false;
+    clear(0x00);
+    draw(lsb);
+    if (!abort) {
+      d.copyGrayscaleLsbBuffers(fb());
+      planeSent = true;
+      clear(0x00);
+      draw(msb);
+      d.copyGrayscaleMsbBuffers(fb());
+      d.displayGrayBuffer(turnOff);
+      settle("displayGrayBuffer", false);
+    }
+    draw(shown);
+    if (planeSent) d.cleanupGrayscaleBuffers(fb());
+    settle("cleanupGrayscaleBuffers(frame)", false);
+    checkGlass("gray pass over frame", false);
+  }
+  // Page and gray in one refresh: the page in the write buffer, its gray in the mask. False where the driver refuses
+  // the mask; the caller then pushes the two-pass way.
+  bool onePassPage(const Bytes& p, Mode mode) {
+    if (!fb()) return false;
+    draw(p);
+    uint8_t* mask = d.beginOnePassMask();
+    settle("beginOnePassMask", false);
+    if (!mask) return false;
+    Bytes lsb, msb;
+    grayPlanes(p, lsb, msb);
+    for (size_t i = 0; i < N; ++i) mask[i] |= msb[i];
+    shown = p;
+    shownInverted = d.isInverted();
+    shownKnown = true;
+    if (mode == Mode::Fast) ++stats.fastAsked;
+    d.displayOnePassFrame(toSdk(mode), turnOff);
+    settle("displayOnePassFrame", false);
+    checkGlass("displayOnePassFrame", false);
+    return true;
+  }
+  // The single-push gray page: the planes, then one waveform.
+  void grayFramePage(const Bytes& p, Mode mode, bool async) {
+    if (!fb()) return;
+    draw(p);
+    Bytes lsb, msb;
+    grayPlanes(p, lsb, msb);
+    shown = p;
+    shownInverted = d.isInverted();
+    shownKnown = true;
+    if (mode == Mode::Fast) ++stats.fastAsked;
+    d.copyGrayscaleLsbBuffers(lsb.data());
+    d.copyGrayscaleMsbBuffers(msb.data());
+    if (async)
+      d.triggerGrayscaleFrame(toSdk(mode), turnOff);
+    else
+      d.displayGrayscaleFrame(toSdk(mode), turnOff);
+    settle("grayscaleFrame", false);
+    checkGlass("grayscaleFrame", false);
+  }
+
+  // ---------------------------------------------------------------- the frame on the glass, for the host
+  // restoreDisplayedFrame(): true is a promise that the write buffer now holds the frame on the glass (C3).
+  bool restoreDisplayedFrame(const char* where) {
+#if SIM_HAS_RESTORE_DISPLAYED_FRAME
+    const bool restored = d.restoreDisplayedFrame();
+#else
+    const bool restored = false;
+#endif
+    settle("restoreDisplayedFrame", false);
+    if (restored) checkWriteBufferIsShown(where);
+    return restored;
+  }
+  // syncWriteBufferFromActive(): where a secondary is there it copies it, and the copy has to be the frame on the
+  // glass (C3). Without one it is a no-op and the host redraws.
+  void syncWriteBufferFromActive(const char* where) {
+#if SIM_DUAL
+    const bool copies = d.hasSecondaryBuffer() && d.displayedFrame() != nullptr;
+#else
+    const bool copies = false;
+#endif
+    d.syncWriteBufferFromActive();
+    settle("syncWriteBufferFromActive", false);
+    if (copies) checkWriteBufferIsShown(where);
+  }
+  // The host's own copy of the frame on the glass, drawn again: what a caller does where the facade says no.
+  void redrawShown() {
+    if (shownKnown) draw(shown);
+  }
+
+  // ---------------------------------------------------------------- the checks
+  void flag(Violation::Kind k, int pixels, const std::string& where) {
+    violations.push_back({k, pixels, step, where});
+    if (trace) std::printf("      ! %s: %d px at step %d (%s)\n", name(k), pixels, step, where.c_str());
+  }
+  bool failed() const {
+    for (const auto& v : violations)
+      if (v.kind != Violation::Kind::GrayLeft) return true;
+    return false;
+  }
+  void feedPending() {
+    auto& bus = d._bus;
+    if (tamper && !bus.writes.empty()) tamper(bus.writes);
+    for (const auto& w : bus.writes) m.feed(w);
+    bus.writes.clear();
+  }
+  // Feeds the model what the driver sent since the last call, judges the refreshes it ran, then the glass.
+  void settle(const char* where, bool pushedBw) {
+    feedPending();
+    for (const auto& e : m.events) {
+      if (trace)
+        std::printf("      . %-34s %s%s base!=glass %d left %d gray %d  %s\n", where,
+                    e.kind == RefreshEvent::Kind::Clean          ? "clean"
+                    : e.kind == RefreshEvent::Kind::Differential ? "diff "
+                    : e.kind == RefreshEvent::Kind::Gray         ? "gray "
+                                                                 : "other",
+                    e.windowed ? " win" : "", e.baselineMismatch, e.leftWrong, e.grayLeft, e.note.c_str());
+      stats.refreshes += e.kind == RefreshEvent::Kind::Clean          ? 'c'
+                         : e.kind == RefreshEvent::Kind::Differential ? 'd'
+                         : e.kind == RefreshEvent::Kind::Gray         ? 'g'
+                                                                      : 'o';
+      if (e.windowed) stats.refreshes += 'W';
+      switch (e.kind) {
+        case RefreshEvent::Kind::Clean:
+          ++stats.clean;
+          break;
+        case RefreshEvent::Kind::Differential:
+          ++stats.differential;
+          if (e.baselineMismatch)
+            flag(Violation::Kind::Baseline, e.baselineMismatch, std::string(where) + " [" + e.note + "]");
+          break;
+        case RefreshEvent::Kind::Gray:
+          ++stats.gray;
+          break;
+        case RefreshEvent::Kind::Other:
+          break;
+      }
+    }
+    m.events.clear();
+    stats.planeWrites = m.planeWrites;
+    // UNVERIFIED: a refresh whose waveform the model had to guess, or anything it did not understand. Each distinct
+    // warning is raised once per model, so it fails the run where it first appears.
+    if (m.unknownWaveforms != unknownSeen_) {
+      flag(Violation::Kind::Unverified, int(m.unknownWaveforms - unknownSeen_),
+           std::string(where) + ": a refresh with a waveform the model does not know");
+      unknownSeen_ = m.unknownWaveforms;
+    }
+    for (; warningsSeen_ < m.warnings.size(); ++warningsSeen_)
+      flag(Violation::Kind::Unverified, 0, std::string(where) + ": " + m.warnings[warningsSeen_]);
+    if (pushedBw) checkGlass(where, true);
+    checkRecord(where);
+  }
+  void checkGlass(const char* where, bool bwPush) {
+    if (!shownKnown) return;
+    int wrong = 0, gray = 0;
+    for (size_t i = 0; i < N; ++i) {
+      const uint8_t expect = shownInverted ? uint8_t(~shown[i]) : shown[i];
+      wrong += popcount8(uint8_t((m.glass[i] ^ expect) & ~m.grayMask[i]));
+      gray += popcount8(m.grayMask[i]);
+    }
+    if (wrong) flag(Violation::Kind::Glass, wrong, where);
+    if (bwPush && gray) flag(Violation::Kind::GrayLeft, gray, where);
+  }
+  void checkRecord(const char* where) {
+    const uint8_t* rec = d.displayedFrame();
+    if (!rec || !shownKnown) return;
+    int wrong = 0;
+    for (size_t i = 0; i < N; ++i) wrong += popcount8(uint8_t(rec[i] ^ shown[i]));
+    if (wrong) flag(Violation::Kind::Record, wrong, where);
+  }
+  void checkWriteBufferIsShown(const char* where) {
+    if (!shownKnown || !fb()) return;
+    const int wrong = countDiff(writeBuffer(), shown);
+    if (wrong) flag(Violation::Kind::WriteBuffer, wrong, where);
+  }
+  // I6: what a call that changes no buffer and no glass must not lose. A gain is not judged here: a claim the facade
+  // cannot back shows as C2 or C4.
+  struct Knowledge {
+    bool tracked, oldPlaneCurrent;
+  };
+  Knowledge knowledge() const { return {d.displayedFrame() != nullptr, d.oldPlaneCurrent()}; }
+  void checkIdle(const Knowledge& before, const char* call) {
+    const Knowledge after = knowledge();
+    const bool lostFrame = before.tracked && !after.tracked;
+    const bool lostPlane = before.oldPlaneCurrent && !after.oldPlaneCurrent;
+    if (lostFrame || lostPlane)
+      flag(Violation::Kind::Idle, 0,
+           std::string(call) + (lostFrame ? ": displayedFrame() went null" : "") +
+               (lostPlane ? ": oldPlaneCurrent() went false" : ""));
+  }
+
+ private:
+  void noteShown(Mode mode) {
+    shown = writeBuffer();
+    shownInverted = d.isInverted();
+    shownKnown = true;
+    if (mode == Mode::Fast) ++stats.fastAsked;
+  }
+  std::function<uint8_t(uint8_t, int)> boardRead_;  // the board's register answer, wrapped while this Sim lives
+  unsigned unknownSeen_ = 0;
+  size_t warningsSeen_ = 0;
+};
+
+}  // namespace sim
