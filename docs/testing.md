@@ -299,6 +299,27 @@ builds them.
 For the board-profile and display-probe regression test, follow the
 [XteinkDetect host instructions](../libs/hardware/XteinkDetect/test/host/README.md).
 
+### The display simulator
+
+```sh
+python3 libs/display/FreeInkDisplay/test/host/run_sim.py
+```
+
+The facade and the drivers of each firmware env (`c3`, `x4pro`, `x4c`, `picco`,
+`sticky`, `murphy`, `eego_a4`, `lilygo`), dual and single buffer, over models of
+every controller's planes and of the glass. After each call it checks that the
+glass is the frame pushed, that a differential refresh diffs against what the
+glass shows, that `displayedFrame()` and a `restoreDisplayedFrame()` that says
+yes are that frame, and that an idle call forgets nothing. It runs hand cases
+(the #1067 crossings L1 to L4, and one case per contract a host leans on), 50
+seeded random walks per board, each failure shrunk to a replay line, and a
+self-test per check per board. The hand cases' refreshes and plane writes are
+compared with `sim/costs.txt`, so a FAST that turns into a HALF fails the run
+until someone reviews and blesses it. A model that cannot interpret a refresh
+fails the run (UNVERIFIED) rather than guess.
+[sim/README.md](../libs/display/FreeInkDisplay/test/host/sim/README.md) has the
+checks, the operations, the models' evidence and what it does not cover.
+
 ## Validation limits
 
 Host suites cover only the code and configurations each harness compiles. Run

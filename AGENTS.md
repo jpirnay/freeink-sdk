@@ -12,7 +12,11 @@ before calling any of them done.
   picks the suites that compile `BoardConfig.h` when you edit it). A new runner
   needs an entry in `tools/test/suites.toml`. A public header that starts using a
   framework call needs its declaration in `tools/test/stubs/`, or the build
-  matrix fails.
+  matrix fails. A display change runs the display simulator
+  (`FreeInkDisplay:sim`): a shrunk walk is a replay line to triage against
+  `FreeInkDisplay.h`, an UNVERIFIED case means the model needs teaching (never
+  silence it), and a change in `sim/costs.txt` is a refresh that got dearer or
+  cheaper, which the PR says and `run_sim.py --bless` records.
 
 ## Flash size: unused features must cost nothing
 
