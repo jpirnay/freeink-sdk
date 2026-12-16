@@ -28,7 +28,8 @@ and are rebuilt per object when what that object reads changes. A first build ta
 no sanitizers), a run with nothing to build about 26 s, and a run after one edited driver or the facade about 35 s.
 
 Arguments after `--` go to the simulator: `--walks N` (default 50), `--len L` (14), `--seed S` (1067), `--board SUBSTR`,
-`--no-cases`, `--power-down` (every walk starts with `PowerDownOn`), `--trace CASE`, `--replay SEQ`, `--shrinks N`.
+`--no-cases` (no self-tests and hand cases), `--no-contract` (no capability contract), `--power-down` (every walk starts
+with `PowerDownOn`), `--trace CASE`, `--replay SEQ`, `--shrinks N`. `--no-cases --walks 0` runs the contract alone.
 `run_sim.py --verbose` prints every line, not only failures.
 
 ## The checks
@@ -77,6 +78,58 @@ seeding, inversion, `requestResync`, `powerOffBetweenFrames`, and idle calls.
   that became a HALF, or a plane written twice: the glass is right and the turn is slower, which C1 and C2 cannot see.
   The run fails on a difference; review it, then `run_sim.py --bless`.
 
+## The capability contract
+
+What a driver answers about itself has to match what the facade entry that answer gates then does (`Contract.h`).
+The checks run in each state the board reaches: B/W pages, a gray overlay on the glass, an absolute gray image on the
+glass, inverted output. They share one device per state; a check that changed anything (a bus write, a refresh, the
+glass, a claim, a canvas lent, allocations refused, a failure) hands the next check a fresh device. A refusal that
+passes changed nothing, so the sharing costs no isolation, and it keeps the contract to a few seconds of the run. The
+rules:
+
+| Rule | Holds when |
+|---|---|
+| Refuse | the answer is no, or the rectangle is empty or leaves the panel: the entry returns false (or null), sends nothing on the bus, runs no refresh, leaves the glass as it was and drops none of `displayedFrame()`, `oldPlaneCurrent()` and the single-buffer shadow |
+| Push | the answer is yes: the entry returns true and the panel ran a refresh |
+| Report | an entry with no question to ask first: it returned true when, and only when, the panel ran a refresh |
+
+| Check | Entry | Rule |
+|---|---|---|
+| `descriptors` | `grayscaleCapabilities()`, driver and facade, every mode | an unsupported mode returns the default descriptor (`docs/grayscale-capabilities.md`) |
+| `grayscale-window` | `displayGrayscaleWindow()` | Push or Refuse by `canUpdateGrayscaleWindow()` |
+| `grayscale-window-bad`, `retained-overlay-bad`, `window-bad` | the three window entries with six bad rectangles | Refuse |
+| `retained-overlay`, `retained-restore` | `displayRetainedGrayscaleOverlay()` | Report |
+| `gray16` | `displayGray16Image()` | Push or Refuse by `supportsGray16Image()` |
+| `gray8-canvas` | `borrowGray8Canvas()`, `displayGray8Canvas()` | a canvas lent where `grayLevels()` is above 4 and only there; the loan sends nothing; then Push or Refuse |
+| `gray16-no-memory`, `gray8-canvas-no-memory` | the same with every PSRAM allocation refused | Report (`2ec95814`) |
+| `one-pass-mask` | `beginOnePassMask()`, `displayOnePassFrame()` | null is allowed (the frame on screen not known) and is a Refuse; a mask ends in a refresh |
+| `base-overlay`, `base-absolute` | `displayGrayscaleBase(mode)` and the pass it opens, after B/W pages and inverted (a host cleans a gray image up first) | Push or Refuse by `grayscaleCapabilities(mode)`; a Combined base refreshes at `displayGrayBuffer()` |
+| `gray-pass-refused` | a host's overlay pass where the answer is no | no refresh, the glass keeps its page (`f7efc61b`) |
+| `lab-frame` | `displayLabFrame()`, after B/W pages and inverted | Report |
+
+A line per check, `CONTRACT <board> | <state> | <check> | ok/FAIL/allowed | <answer> | <what broke>`. A deviation
+that is deliberate goes in `allowances()` with its reason and prints `allowed`; there is none.
+
+**Capabilities** (`capabilities.txt`): every answer the facade gives, per flavour, buffer mode, board and state. A
+change gains or loses a capability there, which no other check sees: the Sticky lost the absolute grayscale PR #40
+had enabled, and `70102f0c` restored it so that hosts could select absolute cover and sleep images again. The run
+fails on a difference; review it, then `run_sim.py --bless`.
+
+Coverage today: only the EEGO A4 answers yes to `canUpdateGrayscaleWindow()` (after a gray overlay), and no board
+reaches `displayRetainedGrayscaleOverlay()`'s push in these states, so those two are judged on the refusal side
+almost everywhere.
+
+**Acceptance** (2026-12-16, every flavour, dual buffer). On `witchhunt` `ece77f93` the contract failed on all 16
+builds: `window-bad` everywhere (the facade forgot the frame, and every driver but the SSD1677 ran a whole-panel
+FAST), and `gray8-canvas`, `gray16-no-memory` and `lab-frame` where the driver refused (the facade dropped its claims
+before asking). `b38dc254` and `4acebbc8` fix those. With the fixes, each of these put back on a scratch copy fails:
+
+| Put back | Fails |
+|---|---|
+| `2ec95814`: the UC8179 ignores a refused 16-level push | `gray8-canvas-no-memory` on `x4pro-uc8179`, three states |
+| `70102f0c`: the Sticky's SSD1677 config without absolute grayscale | `capabilities.txt`, both Sticky boards |
+| the facade's `grayAllowed()` gate in `displayGrayBuffer()` removed | `gray-pass-refused` on six X4 Pro and Sticky boards |
+
 ## Acceptance
 
 Run on the parents of the fixes it is meant to catch (`--sdk` pointed at `git archive <commit>^`), 2026-12-16,
@@ -115,6 +168,8 @@ for every device. A profile the stub gets wrong goes unseen here.
 - Black, white and "on a tone": no gray levels, waveform quality, DC balance, temperature (except the T5S3's bank),
   VCOM, busy timing, or power sequencing. OTP waveform contents are in no sheet; what they do comes from the drivers'
   records and the device checks in the notes.
-- Not in the operations: window refreshes (`displayWindow`, `displayGrayscaleWindow`), the 16-level and gray8 canvas
-  paths, deep sleep and `begin()` again (the models do not lose RAM at a reset), accent planes, a failed allocation.
+- Not in the operations (the walks): window refreshes (`displayWindow`, `displayGrayscaleWindow`), the 16-level and
+  gray8 canvas paths, deep sleep and `begin()` again (the models do not lose RAM at a reset), accent planes, a failed
+  allocation. The capability contract calls the window and canvas entries and refuses allocations, once each per
+  state; it judges what they send and return, not the glass they leave.
 - Every refresh completes before the next call, except through the calls meant to overlap one.

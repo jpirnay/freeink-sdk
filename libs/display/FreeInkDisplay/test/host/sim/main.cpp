@@ -1,16 +1,18 @@
 // Display simulator: the runner. For every board of this flavour: the self-tests (each check must catch a fault
-// injected behind the facade), the hand-written cases with their refresh cost, and seeded random walks with a shrunk
-// sequence per distinct failure.
+// injected behind the facade), the hand-written cases with their refresh cost, the capability contract (Contract.h),
+// and seeded random walks with a shrunk sequence per distinct failure.
 //
-// usage: sim [--board SUBSTR] [--walks N] [--len L] [--seed S] [--no-cases] [--power-down] [--trace CASE]
-//            [--replay Op[:arg],Op,...]
-// Output: one line per result, "BOARD|SELFTEST|CASE|COST|WALK|SHRUNK|REPLAY ...", for run_sim.py and for grep.
+// usage: sim [--board SUBSTR] [--walks N] [--len L] [--seed S] [--no-cases] [--no-contract] [--power-down]
+//            [--trace CASE] [--replay Op[:arg],Op,...]
+// Output: one line per result, "BOARD|SELFTEST|CASE|COST|CAPS|CONTRACT|WALK|SHRUNK|REPLAY ...", for run_sim.py and
+// for grep.
 // Exit status 1 when a case or a walk fails, or a self-test misses its fault; 2 on a usage error.
 #include <cstdlib>
 #include <cstring>
 #include <map>
 #include <set>
 
+#include "Contract.h"
 #include "Ops.h"
 #include "boards/All.h"
 using namespace sim;
@@ -258,7 +260,7 @@ int main(int argc, char** argv) {
   std::string onlyBoard, traceCase, replay;
   int walks = 50, length = 14, maxShrinks = 10;
   unsigned seed = 1067;
-  bool cases = true, powerDown = false;
+  bool cases = true, contractChecks = true, powerDown = false;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     auto next = [&] {
@@ -280,6 +282,8 @@ int main(int argc, char** argv) {
       maxShrinks = std::atoi(next().c_str());
     else if (a == "--no-cases")
       cases = false;
+    else if (a == "--no-contract")
+      contractChecks = false;
     else if (a == "--power-down")
       powerDown = true;
     else if (a == "--trace")
@@ -355,6 +359,20 @@ int main(int argc, char** argv) {
         std::printf("COST %s | %s | %s | %s | planes %u\n", buffers, id.c_str(), c.id,
                     o.stats.refreshes.empty() ? "-" : o.stats.refreshes.c_str(), o.stats.planeWrites);
         failures += o.failed;
+      }
+    }
+    if (contractChecks) {
+      // T3: what the driver answers against what its entry then does. The answers go to capabilities.txt.
+      const BoardContract contract = runContract(make);
+      for (const auto& [state, answers] : contract.answers)
+        std::printf("CAPS %s | %s | %s | %s\n", buffers, id.c_str(), name(state), answers.c_str());
+      for (const auto& [state, line] : contract.lines) {
+        const Allowance* a = line.problem.empty() ? nullptr : allowed(id, state, line.check);
+        std::printf("CONTRACT %s | %s | %s | %s | %s | %s\n", id.c_str(), name(state), line.check.c_str(),
+                    line.problem.empty() ? "ok" : a ? "allowed" : "FAIL", line.says.c_str(),
+                    line.problem.empty() ? "-" : a ? (line.problem + " (allowed: " + a->reason + ")").c_str()
+                                                   : line.problem.c_str());
+        failures += !line.problem.empty() && !a;
       }
     }
     if (walks > 0) {

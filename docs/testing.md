@@ -317,7 +317,12 @@ seeded random walks per board, each failure shrunk to a replay line, and a
 self-test per check per board. The hand cases' refreshes and plane writes are
 compared with `sim/costs.txt`, so a FAST that turns into a HALF fails the run
 until someone reviews and blesses it. A model that cannot interpret a refresh
-fails the run (UNVERIFIED) rather than guess. The simulator rebuilds each driver
+fails the run (UNVERIFIED) rather than guess. The capability contract checks,
+on every board, that what a driver answers about itself matches what the facade
+entry it gates then does: a no (or a rectangle off the panel) sends nothing and
+forgets nothing, a yes ends in a refresh, a reported result is the truth. Every
+answer is compared with `sim/capabilities.txt`, so a lost capability fails the
+run the same way. The simulator rebuilds each driver
 singleton before every run, so it frees the buffers a driver keeps for life
 first (`sim/KeptBuffers.h`): a LeakSanitizer report from a driver's allocation
 means a new kept buffer to list there.
