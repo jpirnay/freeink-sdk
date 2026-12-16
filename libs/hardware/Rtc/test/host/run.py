@@ -4,6 +4,10 @@ from pathlib import Path
 import os
 import subprocess
 import tempfile
+
+# Unset: ASan and UBSan. Empty where they do not link (MinGW): SANITIZERS= python <this script>
+SANITIZERS = os.environ.get("SANITIZERS", "-fsanitize=address,undefined").split()
+
 here = Path(__file__).resolve().parent
 rtc = here.parents[1]
 hardware = rtc.parent
@@ -12,7 +16,7 @@ with tempfile.TemporaryDirectory(prefix="rtc-timer-") as temporary:
     for enabled in (1, 0):
         exe = Path(temporary) / str(enabled)
         args = [os.environ.get("CXX", "c++"), "-std=c++20", "-O0", "-Wall", "-Wextra",
-                "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                *SANITIZERS, "-fno-omit-frame-pointer",
                 "-DFREEINK_DEVICE_PAPERMONO=1", f"-DFREEINK_CAP_RTC={enabled}"]
         for include in (here/"stubs", shared, rtc/"include", hardware/"BoardConfig/include"):
             args += ["-I", str(include)]
