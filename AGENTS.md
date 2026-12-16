@@ -10,7 +10,9 @@ before calling any of them done.
 - **Host tests**: [docs/testing.md](docs/testing.md). Run the suites your change
   can affect, `python3 tools/test/run.py --changed-since origin/witchhunt` (it
   picks the suites that compile `BoardConfig.h` when you edit it). A new runner
-  needs an entry in `tools/test/suites.toml`.
+  needs an entry in `tools/test/suites.toml`. A public header that starts using a
+  framework call needs its declaration in `tools/test/stubs/`, or the build
+  matrix fails.
 
 ## Flash size: unused features must cost nothing
 

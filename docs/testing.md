@@ -21,7 +21,9 @@ Logs go to `.cache/host-tests/logs/`. Where ccache is installed (Linux, macOS), 
 through it. Where ASan/UBSan do not link (MinGW), the runners get `SANITIZERS=` and build without them.
 
 `--changed-since REF` picks a suite when the change, committed since `REF` or in the working tree, touches
-its library or a library its runner names (see `--list`). A change to `tools/test/` picks every suite.
+its library, a library its runner names (see `--list`), or a file its `watches` patterns match. A change to
+`tools/test/` picks every suite. Each suite gets `REF` in `HOST_TESTS_CHANGED_SINCE` and may narrow itself to
+the change, as the build matrix does.
 
 On Windows, run it from Git Bash with MSYS2's UCRT64 `bin` on `PATH`. Six suites skip there, each with its
 reason: FreeInkBook, CatalogList, Rtc and BleKeyboardHost need a POSIX host; ProgressiveJpeg needs `cjpeg`,
@@ -33,13 +35,50 @@ CI (`.github/workflows/host-tests.yml`) runs every suite on Ubuntu on every pull
 
 Time limits, in `suites.toml`: the whole run should take at most 5 minutes in CI, and one suite at most a
 minute. Over either, run.py warns, and CI shows a warning. They keep the suites you touched under a minute
-locally (on an 8-core Windows machine: font 23 s, display 38 s, hardware 43 s, network 14 s; everything
-98 s). Compiling is nearly all of a suite's time: build independent variants in parallel, as `run_pro.py`
+locally (on a Windows machine with 4 cores, 8 threads: font 23 s, display 38 s, hardware 43 s, network
+14 s; everything 98 s, before the build matrix joined). Compiling is nearly all of a suite's time: build independent variants in parallel, as `run_pro.py`
 and the FreeInkFont runners do (`jobs.sh`).
 
 A new runner (`libs/<area>/<Library>/test/host/run*.sh` or `run*.py`) needs an entry in `suites.toml` with
 the line it prints on success; `run.py --check`, the first CI step, fails without one. A runner that adds
 sanitizers reads them from `SANITIZERS`, with its own flags as the default when the variable is unset.
+
+## Public headers: the build matrix
+
+```sh
+python3 tools/test/build_matrix.py                                  # every check, with c++
+python3 tools/test/build_matrix.py device cap                       # some kinds
+python3 tools/test/build_matrix.py --cxx clang++ --stdlib libc++    # as CI's second pass
+python3 tools/test/build_matrix.py --list                           # the compiles, without running them
+```
+
+`tools/test/build_matrix.py` compiles the public headers (`libs/*/*/include/**`) with `-fsyntax-only
+-Wall -Wextra -Werror` in the configurations a consumer can pick:
+
+- **alone**: each header as the only include of a file, for the X4. A header that uses `int32_t` without
+  `<cstdint>`, or a class from a header it does not include, fails here.
+- **device**: all headers together, once per `FREEINK_DEVICE_*` flag `BoardConfig.h` knows.
+- **env**: the configuration-dependent headers with the `-D` flags of each env in `platformio.sample.ini`.
+- **cap**: the configuration-dependent headers for the X4 and the X4 Pro, with each `FREEINK_CAP_*` forced
+  away from that device's default.
+
+Each compile gets what an Arduino-ESP32 build of its device passes: `ESP_PLATFORM`, `ARDUINO_ARCH_ESP32`,
+the `CONFIG_IDF_TARGET_*` of the device's MCU family (read from `BoardConfig.h`) and the sample ini's `[base]`
+flags. The framework comes from declaration stubs in `tools/test/stubs/`, with the signatures of
+arduino-esp32 3.3, ESP-IDF 5.5 and SdFat 2.3. A header that starts using a framework call the stubs do not
+declare fails until you add the declaration, copied from the framework's own header. Three lists in the
+script name the headers it treats differently, each with its reason: `EXCLUDED` (needs the consumer's code
+or the epdiy submodule), `DEVICE_ONLY` (only some devices may include it) and `ALONE_ONLY` (never in one
+file with the rest).
+
+It cannot see link errors: a declaration whose definition is compiled out (the frontlight `park()` of
+0f152912) only fails when a firmware links. Driver sources under `src/` and the ESP-IDF CMake files are not
+in it either.
+
+It runs as the `tools:build-matrix` suite, picked by `--changed-since` whenever a public header or the
+sample ini changes; then, with `--changed-since`, the alone check takes only the changed headers and those
+that include them. CI runs it whole, then again with clang and libc++. On the Windows machine above, the
+whole matrix takes about a minute; with `--changed-since`, 33 s plus the headers your change can break.
 
 ## Serial transport
 
