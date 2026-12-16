@@ -5,7 +5,9 @@
   python3 tools/test/run.py FreeInkDisplay network  by suite id, library or area (the folder under libs/)
   python3 tools/test/run.py --changed-since origin/witchhunt
                                                     the suites a change can affect: its library changed, or a
-                                                    library its runner names, or tools/test itself
+                                                    library its runner names, or a file its `watches` match, or
+                                                    tools/test itself. Each suite gets the ref in
+                                                    HOST_TESTS_CHANGED_SINCE and may narrow itself to the change.
   python3 tools/test/run.py --list                  the suites, what they need and which libraries they build
   python3 tools/test/run.py --check                 every runner is listed, and every listed runner exists
 
@@ -21,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import fnmatch
 import importlib.util
 import json
 import os
@@ -60,6 +63,7 @@ class Suite:
     area: str
     lib: str
     deps: set[str] = field(default_factory=set)
+    watches: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -86,7 +90,7 @@ def load_manifest() -> tuple[dict, list[Suite]]:
         deps = {name for name in libraries if name != lib and re.search(rf"\b{re.escape(name)}\b", text)}
         suites.append(Suite(id=entry["id"], cmd=cmd, expect=entry.get("expect", ""), needs=list(entry.get("needs", [])),
                             note=entry.get("note", ""), timeout=int(entry.get("timeout", settings.get("timeout_seconds", 600))),
-                            area=area, lib=lib, deps=deps))
+                            area=area, lib=lib, deps=deps, watches=list(entry.get("watches", []))))
     return settings, suites
 
 
@@ -130,8 +134,8 @@ def missing_needs(suite: Suite) -> list[str]:
     return missing
 
 
-def changed_libraries(ref: str) -> set[str] | None:
-    """Libraries (and top-level folders) the branch and the working tree change; None: every suite."""
+def changed_files(ref: str) -> set[str] | None:
+    """The files the branch and the working tree change; None: every suite."""
     def git(*args: str) -> list[str]:
         out = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
         if out.returncode != 0:
@@ -143,11 +147,18 @@ def changed_libraries(ref: str) -> set[str] | None:
     files |= set(git("ls-files", "--others", "--exclude-standard"))
     if any(f.startswith(SELECT_ALL) for f in files):
         return None
+    return files
+
+
+def affected(suite: Suite, files: set[str]) -> bool:
+    """The change reaches the suite: its library or one its runner names (the top-level folder outside libs/),
+    or a file one of its `watches` patterns matches."""
     touched = set()
     for f in files:
         parts = f.split("/")
         touched.add(parts[2] if parts[0] == "libs" and len(parts) > 2 else parts[0])
-    return touched
+    return suite.lib in touched or bool(suite.deps & touched) or \
+        any(fnmatch.fnmatchcase(f, pattern) for f in files for pattern in suite.watches)
 
 
 def select(suites: list[Suite], names: list[str]) -> list[Suite]:
@@ -325,9 +336,9 @@ def main() -> int:
 
     chosen = select(suites, args.names)
     if args.changed_since:
-        touched = changed_libraries(args.changed_since)
-        if touched is not None:
-            chosen = [s for s in chosen if s.lib in touched or s.deps & touched]
+        files = changed_files(args.changed_since)
+        if files is not None:
+            chosen = [s for s in chosen if affected(s, files)]
 
     if args.list:
         for s in chosen:
@@ -340,6 +351,8 @@ def main() -> int:
         return 0
 
     env = dict(os.environ)
+    if args.changed_since:
+        env["HOST_TESTS_CHANGED_SINCE"] = args.changed_since
     header = []
     shim = None if args.no_ccache else ccache_shim()
     if shim:
