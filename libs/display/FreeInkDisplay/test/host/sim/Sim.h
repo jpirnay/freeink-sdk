@@ -272,6 +272,27 @@ class Sim {
     cleanupWithPrevious();
     checkGlass("gray pass", false);
   }
+  // The same pass with the planes sent a band at a time (writeGrayscalePlaneStrip()), where the board takes strips:
+  // what a host short of memory does with its gray text.
+  void grayPassStrips() {
+    if (!fb() || !shownKnown || !d.supportsStripGrayscale()) return;
+    Bytes lsb, msb;
+    grayPlanes(shown, lsb, msb);
+    constexpr int kBand = 64;
+    for (int plane = 0; plane < 2; ++plane) {
+      const Bytes& rows = plane ? msb : lsb;
+      for (int y = 0; y < H; y += kBand) {
+        d.writeGrayscalePlaneStrip(
+            plane ? freeink::FreeInkDisplay::GRAY_PLANE_MSB : freeink::FreeInkDisplay::GRAY_PLANE_LSB,
+            rows.data() + size_t(y) * WB, uint16_t(y), uint16_t(std::min(kBand, H - y)));
+        settle("writeGrayscalePlaneStrip", false);
+      }
+    }
+    d.displayGrayBuffer(turnOff);
+    settle("displayGrayBuffer", false);
+    cleanupWithPrevious();
+    checkGlass("gray pass in strips", false);
+  }
   void abandonGray() {
     cleanupWithPrevious();
     checkGlass("gray pass abandoned", false);
@@ -373,6 +394,17 @@ class Sim {
   // The host's own copy of the frame on the glass, drawn again: what a caller does where the facade says no.
   void redrawShown() {
     if (shownKnown) draw(shown);
+  }
+  // The panel to deep sleep and back as a device wakes: begin() again, which resets the controller. The glass keeps
+  // the frame; the host redraws it and pushes HALF, as after a boot (nothing it knew of the panel survives).
+  void sleepAndWake() {
+    d.deepSleep();
+    settle("deepSleep", false);
+    d.begin();
+    settle("begin after deep sleep", false);
+    if (!shownKnown) return;
+    draw(shown);
+    displayBuffer(Mode::Half, "first push after the wake");
   }
 
   // ---------------------------------------------------------------- the checks

@@ -103,6 +103,8 @@ std::vector<NamedSeq> handCases() {
        {{K::PageFast, 1}, {K::PageFast, 2}, {K::IdleCalls, 0}, {K::LendKeep, 0}, {K::PageFast, 3}}},
       {"release-all", "releaseBuffers and back, a turn", {{K::PageFast, 1}, {K::ReleaseAll, 2}, {K::PageFast, 3}}},
       {"build-lend", "lendBuildStorage and back, a turn", {{K::PageFast, 1}, {K::BuildLend, 2}, {K::PageFast, 3}}},
+      {"sleep-wake", "deep sleep and a wake, a turn", {{K::PageFast, 1}, {K::SleepWake, 0}, {K::PageFast, 2}}},
+      {"gray-strips", "a gray pass sent in strips, a turn", {{K::PageFast, 1}, {K::GrayStrips, 0}, {K::PageFast, 2}}},
       {"split",
        "triggerDisplay/completeDisplay pages, an overlay, a deferred turn",
        {{K::PageSplit, 1}, {K::PageSplit, 2}, {K::Overlay, 3}, {K::PageFastDeferred, 4}, {K::PageFast, 5}}},

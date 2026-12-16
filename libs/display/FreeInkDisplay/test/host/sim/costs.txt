@@ -20,6 +20,7 @@ c3 | dual | x3-uc8253 | dark-lend | cddcdddd | planes 13
 c3 | dual | x3-uc8253 | during-refresh | cdddddd | planes 12
 c3 | dual | x3-uc8253 | fade-lend | cdddddgdd | planes 17
 c3 | dual | x3-uc8253 | fade-menu | cdddddd | planes 12
+c3 | dual | x3-uc8253 | gray-strips | cdddgd | planes 12
 c3 | dual | x3-uc8253 | idle | cddddd | planes 11
 c3 | dual | x3-uc8253 | lend-keep | cdddddgd | planes 16
 c3 | dual | x3-uc8253 | lend-keep-pushes | cddddddd | planes 13
@@ -30,6 +31,7 @@ c3 | dual | x3-uc8253 | release | cddddd | planes 11
 c3 | dual | x3-uc8253 | release-all | cddddd | planes 11
 c3 | dual | x3-uc8253 | release-unseeded | cdddddd | planes 12
 c3 | dual | x3-uc8253 | resync | cdddcddcdddd | planes 23
+c3 | dual | x3-uc8253 | sleep-wake | cdddcddd | planes 18
 c3 | dual | x3-uc8253 | split | cddddddd | planes 13
 c3 | dual | x3-uc8279 | L1-abort-lsb | ccdcd | planes 12
 c3 | dual | x3-uc8279 | L1-abort-msb | ccdcd | planes 13
@@ -48,6 +50,7 @@ c3 | dual | x3-uc8279 | dark-lend | ccdddd | planes 13
 c3 | dual | x3-uc8279 | during-refresh | ccddd | planes 11
 c3 | dual | x3-uc8279 | fade-lend | ccddgdd | planes 17
 c3 | dual | x3-uc8279 | fade-menu | ccddd | planes 11
+c3 | dual | x3-uc8279 | gray-strips | ccgd | planes 9
 c3 | dual | x3-uc8279 | idle | ccdd | planes 9
 c3 | dual | x3-uc8279 | lend-keep | ccddgd | planes 15
 c3 | dual | x3-uc8279 | lend-keep-pushes | ccdddd | planes 13
@@ -58,6 +61,7 @@ c3 | dual | x3-uc8279 | release | ccdd | planes 9
 c3 | dual | x3-uc8279 | release-all | ccdd | planes 9
 c3 | dual | x3-uc8279 | release-unseeded | ccddd | planes 11
 c3 | dual | x3-uc8279 | resync | ccccd | planes 11
+c3 | dual | x3-uc8279 | sleep-wake | cccc | planes 10
 c3 | dual | x3-uc8279 | split | ccdddd | planes 13
 c3 | dual | x4-ssd1677-pp-off | L1-abort-lsb | cddcd | planes 11
 c3 | dual | x4-ssd1677-pp-off | L1-abort-msb | cddcd | planes 12
@@ -76,6 +80,7 @@ c3 | dual | x4-ssd1677-pp-off | dark-lend | ccdddd | planes 14
 c3 | dual | x4-ssd1677-pp-off | during-refresh | cddcd | planes 13
 c3 | dual | x4-ssd1677-pp-off | fade-lend | cdddgdd | planes 18
 c3 | dual | x4-ssd1677-pp-off | fade-menu | cdddd | planes 10
+c3 | dual | x4-ssd1677-pp-off | gray-strips | cdgd | planes 7
 c3 | dual | x4-ssd1677-pp-off | idle | cddd | planes 9
 c3 | dual | x4-ssd1677-pp-off | lend-keep | cdddgd | planes 14
 c3 | dual | x4-ssd1677-pp-off | lend-keep-pushes | cddddd | planes 15
@@ -86,6 +91,7 @@ c3 | dual | x4-ssd1677-pp-off | release | cddd | planes 11
 c3 | dual | x4-ssd1677-pp-off | release-all | cdcd | planes 8
 c3 | dual | x4-ssd1677-pp-off | release-unseeded | cdddd | planes 14
 c3 | dual | x4-ssd1677-pp-off | resync | cdccd | planes 10
+c3 | dual | x4-ssd1677-pp-off | sleep-wake | cdcd | planes 8
 c3 | dual | x4-ssd1677-pp-off | split | cddddd | planes 12
 c3 | dual | x4-ssd1677-pp-otp | L1-abort-lsb | cddcd | planes 7
 c3 | dual | x4-ssd1677-pp-otp | L1-abort-msb | cddcd | planes 8
@@ -104,6 +110,7 @@ c3 | dual | x4-ssd1677-pp-otp | dark-lend | ccdddd | planes 8
 c3 | dual | x4-ssd1677-pp-otp | during-refresh | cdddd | planes 6
 c3 | dual | x4-ssd1677-pp-otp | fade-lend | cdddgdd | planes 15
 c3 | dual | x4-ssd1677-pp-otp | fade-menu | cdddd | planes 10
+c3 | dual | x4-ssd1677-pp-otp | gray-strips | cdgd | planes 5
 c3 | dual | x4-ssd1677-pp-otp | idle | cddd | planes 5
 c3 | dual | x4-ssd1677-pp-otp | lend-keep | cdddgd | planes 9
 c3 | dual | x4-ssd1677-pp-otp | lend-keep-pushes | cddddd | planes 7
@@ -114,6 +121,7 @@ c3 | dual | x4-ssd1677-pp-otp | release | cddd | planes 5
 c3 | dual | x4-ssd1677-pp-otp | release-all | cddd | planes 5
 c3 | dual | x4-ssd1677-pp-otp | release-unseeded | cdddd | planes 6
 c3 | dual | x4-ssd1677-pp-otp | resync | cdccd | planes 10
+c3 | dual | x4-ssd1677-pp-otp | sleep-wake | cdcd | planes 6
 c3 | dual | x4-ssd1677-pp-otp | split | cddddd | planes 7
 c3 | dual | x4-ssd1677-pp-set | L1-abort-lsb | cddcd | planes 7
 c3 | dual | x4-ssd1677-pp-set | L1-abort-msb | cddcd | planes 8
@@ -132,6 +140,7 @@ c3 | dual | x4-ssd1677-pp-set | dark-lend | ccdddd | planes 8
 c3 | dual | x4-ssd1677-pp-set | during-refresh | cdddd | planes 6
 c3 | dual | x4-ssd1677-pp-set | fade-lend | cdddgdd | planes 15
 c3 | dual | x4-ssd1677-pp-set | fade-menu | cdddd | planes 10
+c3 | dual | x4-ssd1677-pp-set | gray-strips | cdgd | planes 5
 c3 | dual | x4-ssd1677-pp-set | idle | cddd | planes 5
 c3 | dual | x4-ssd1677-pp-set | lend-keep | cdddgd | planes 9
 c3 | dual | x4-ssd1677-pp-set | lend-keep-pushes | cddddd | planes 7
@@ -142,6 +151,7 @@ c3 | dual | x4-ssd1677-pp-set | release | cddd | planes 5
 c3 | dual | x4-ssd1677-pp-set | release-all | cddd | planes 5
 c3 | dual | x4-ssd1677-pp-set | release-unseeded | cdddd | planes 6
 c3 | dual | x4-ssd1677-pp-set | resync | cdccd | planes 10
+c3 | dual | x4-ssd1677-pp-set | sleep-wake | cdcd | planes 6
 c3 | dual | x4-ssd1677-pp-set | split | cddddd | planes 7
 c3 | dual | x4-ssd1677-pp-unread | L1-abort-lsb | cddcd | planes 11
 c3 | dual | x4-ssd1677-pp-unread | L1-abort-msb | cddcd | planes 12
@@ -160,6 +170,7 @@ c3 | dual | x4-ssd1677-pp-unread | dark-lend | ccdddd | planes 14
 c3 | dual | x4-ssd1677-pp-unread | during-refresh | cddcd | planes 13
 c3 | dual | x4-ssd1677-pp-unread | fade-lend | cdddgdd | planes 18
 c3 | dual | x4-ssd1677-pp-unread | fade-menu | cdddd | planes 10
+c3 | dual | x4-ssd1677-pp-unread | gray-strips | cdgd | planes 7
 c3 | dual | x4-ssd1677-pp-unread | idle | cddd | planes 9
 c3 | dual | x4-ssd1677-pp-unread | lend-keep | cdddgd | planes 14
 c3 | dual | x4-ssd1677-pp-unread | lend-keep-pushes | cddddd | planes 15
@@ -170,6 +181,7 @@ c3 | dual | x4-ssd1677-pp-unread | release | cddd | planes 11
 c3 | dual | x4-ssd1677-pp-unread | release-all | cdcd | planes 8
 c3 | dual | x4-ssd1677-pp-unread | release-unseeded | cdddd | planes 14
 c3 | dual | x4-ssd1677-pp-unread | resync | cdccd | planes 10
+c3 | dual | x4-ssd1677-pp-unread | sleep-wake | cdcd | planes 8
 c3 | dual | x4-ssd1677-pp-unread | split | cddddd | planes 12
 c3 | dual | x4-uc8179 | L1-abort-lsb | cddcd | planes 12
 c3 | dual | x4-uc8179 | L1-abort-msb | cddcd | planes 13
@@ -188,6 +200,7 @@ c3 | dual | x4-uc8179 | dark-lend | ccdddd | planes 14
 c3 | dual | x4-uc8179 | during-refresh | cddcd | planes 12
 c3 | dual | x4-uc8179 | fade-lend | cdddgdd | planes 17
 c3 | dual | x4-uc8179 | fade-menu | cdddd | planes 11
+c3 | dual | x4-uc8179 | gray-strips | cdd | planes 7
 c3 | dual | x4-uc8179 | idle | cddd | planes 9
 c3 | dual | x4-uc8179 | lend-keep | cdddgd | planes 15
 c3 | dual | x4-uc8179 | lend-keep-pushes | cdccdd | planes 15
@@ -198,6 +211,7 @@ c3 | dual | x4-uc8179 | release | cddd | planes 9
 c3 | dual | x4-uc8179 | release-all | cddd | planes 9
 c3 | dual | x4-uc8179 | release-unseeded | cdccd | planes 13
 c3 | dual | x4-uc8179 | resync | cdccd | planes 13
+c3 | dual | x4-uc8179 | sleep-wake | cdcd | planes 10
 c3 | dual | x4-uc8179 | split | cddddd | planes 13
 c3 | dual | x4-uc8279 | L1-abort-lsb | cddcd | planes 12
 c3 | dual | x4-uc8279 | L1-abort-msb | cddcd | planes 13
@@ -216,6 +230,7 @@ c3 | dual | x4-uc8279 | dark-lend | ccdddd | planes 14
 c3 | dual | x4-uc8279 | during-refresh | cddcd | planes 12
 c3 | dual | x4-uc8279 | fade-lend | cdddgdd | planes 18
 c3 | dual | x4-uc8279 | fade-menu | cdddd | planes 11
+c3 | dual | x4-uc8279 | gray-strips | cdd | planes 7
 c3 | dual | x4-uc8279 | idle | cddd | planes 9
 c3 | dual | x4-uc8279 | lend-keep | cdddgd | planes 16
 c3 | dual | x4-uc8279 | lend-keep-pushes | cdccdd | planes 15
@@ -226,6 +241,7 @@ c3 | dual | x4-uc8279 | release | cddd | planes 9
 c3 | dual | x4-uc8279 | release-all | cddd | planes 9
 c3 | dual | x4-uc8279 | release-unseeded | cdccd | planes 13
 c3 | dual | x4-uc8279 | resync | cdccd | planes 13
+c3 | dual | x4-uc8279 | sleep-wake | cdcd | planes 10
 c3 | dual | x4-uc8279 | split | cddddd | planes 13
 c3 | single | x3-uc8253 | L1-abort-lsb | cddddcdd | planes 16
 c3 | single | x3-uc8253 | L1-abort-msb | cddddcdd | planes 17
@@ -244,6 +260,7 @@ c3 | single | x3-uc8253 | dark-lend | cddcdddd | planes 13
 c3 | single | x3-uc8253 | during-refresh | cdddd | planes 10
 c3 | single | x3-uc8253 | fade-lend | cddddgcdd | planes 16
 c3 | single | x3-uc8253 | fade-menu | cdddddd | planes 12
+c3 | single | x3-uc8253 | gray-strips | cdddgcd | planes 12
 c3 | single | x3-uc8253 | idle | cddddd | planes 11
 c3 | single | x3-uc8253 | lend-keep | cdddddgcd | planes 16
 c3 | single | x3-uc8253 | lend-keep-pushes | cddddd | planes 11
@@ -254,6 +271,7 @@ c3 | single | x3-uc8253 | release | cdddd | planes 10
 c3 | single | x3-uc8253 | release-all | cddddd | planes 11
 c3 | single | x3-uc8253 | release-unseeded | cdddd | planes 10
 c3 | single | x3-uc8253 | resync | cdddcddcdddd | planes 23
+c3 | single | x3-uc8253 | sleep-wake | cdddcddd | planes 18
 c3 | single | x3-uc8253 | split | cddddddd | planes 13
 c3 | single | x3-uc8279 | L1-abort-lsb | ccdcd | planes 12
 c3 | single | x3-uc8279 | L1-abort-msb | ccdcd | planes 13
@@ -272,6 +290,7 @@ c3 | single | x3-uc8279 | dark-lend | ccdddd | planes 13
 c3 | single | x3-uc8279 | during-refresh | ccd | planes 7
 c3 | single | x3-uc8279 | fade-lend | ccdgcd | planes 14
 c3 | single | x3-uc8279 | fade-menu | ccddd | planes 11
+c3 | single | x3-uc8279 | gray-strips | ccgc | planes 8
 c3 | single | x3-uc8279 | idle | ccdd | planes 9
 c3 | single | x3-uc8279 | lend-keep | ccddgc | planes 14
 c3 | single | x3-uc8279 | lend-keep-pushes | ccdd | planes 9
@@ -282,6 +301,7 @@ c3 | single | x3-uc8279 | release | ccd | planes 7
 c3 | single | x3-uc8279 | release-all | ccdd | planes 9
 c3 | single | x3-uc8279 | release-unseeded | ccd | planes 7
 c3 | single | x3-uc8279 | resync | ccccd | planes 11
+c3 | single | x3-uc8279 | sleep-wake | cccc | planes 10
 c3 | single | x3-uc8279 | split | ccdddd | planes 13
 c3 | single | x4-ssd1677-pp-off | L1-abort-lsb | cddcd | planes 17
 c3 | single | x4-ssd1677-pp-off | L1-abort-msb | cddcd | planes 18
@@ -300,6 +320,7 @@ c3 | single | x4-ssd1677-pp-off | dark-lend | ccdddd | planes 20
 c3 | single | x4-ssd1677-pp-off | during-refresh | cdd | planes 10
 c3 | single | x4-ssd1677-pp-off | fade-lend | cddgcd | planes 19
 c3 | single | x4-ssd1677-pp-off | fade-menu | cdddd | planes 16
+c3 | single | x4-ssd1677-pp-off | gray-strips | cdgc | planes 11
 c3 | single | x4-ssd1677-pp-off | idle | cddd | planes 13
 c3 | single | x4-ssd1677-pp-off | lend-keep | cdddgc | planes 19
 c3 | single | x4-ssd1677-pp-off | lend-keep-pushes | cddd | planes 13
@@ -310,6 +331,7 @@ c3 | single | x4-ssd1677-pp-off | release | cdd | planes 10
 c3 | single | x4-ssd1677-pp-off | release-all | cddd | planes 13
 c3 | single | x4-ssd1677-pp-off | release-unseeded | cdd | planes 10
 c3 | single | x4-ssd1677-pp-off | resync | cdccd | planes 18
+c3 | single | x4-ssd1677-pp-off | sleep-wake | cdcd | planes 14
 c3 | single | x4-ssd1677-pp-off | split | cddddd | planes 19
 c3 | single | x4-ssd1677-pp-otp | L1-abort-lsb | cddcd | planes 11
 c3 | single | x4-ssd1677-pp-otp | L1-abort-msb | cddcd | planes 12
@@ -328,6 +350,7 @@ c3 | single | x4-ssd1677-pp-otp | dark-lend | ccdddd | planes 12
 c3 | single | x4-ssd1677-pp-otp | during-refresh | cdd | planes 6
 c3 | single | x4-ssd1677-pp-otp | fade-lend | cddgcd | planes 16
 c3 | single | x4-ssd1677-pp-otp | fade-menu | cdddd | planes 12
+c3 | single | x4-ssd1677-pp-otp | gray-strips | cdgc | planes 9
 c3 | single | x4-ssd1677-pp-otp | idle | cddd | planes 7
 c3 | single | x4-ssd1677-pp-otp | lend-keep | cdddgc | planes 13
 c3 | single | x4-ssd1677-pp-otp | lend-keep-pushes | cddd | planes 7
@@ -338,6 +361,7 @@ c3 | single | x4-ssd1677-pp-otp | release | cdd | planes 6
 c3 | single | x4-ssd1677-pp-otp | release-all | cddd | planes 7
 c3 | single | x4-ssd1677-pp-otp | release-unseeded | cdd | planes 6
 c3 | single | x4-ssd1677-pp-otp | resync | cdccd | planes 14
+c3 | single | x4-ssd1677-pp-otp | sleep-wake | cdcd | planes 10
 c3 | single | x4-ssd1677-pp-otp | split | cddddd | planes 9
 c3 | single | x4-ssd1677-pp-set | L1-abort-lsb | cddcd | planes 11
 c3 | single | x4-ssd1677-pp-set | L1-abort-msb | cddcd | planes 12
@@ -356,6 +380,7 @@ c3 | single | x4-ssd1677-pp-set | dark-lend | ccdddd | planes 12
 c3 | single | x4-ssd1677-pp-set | during-refresh | cdd | planes 6
 c3 | single | x4-ssd1677-pp-set | fade-lend | cddgcd | planes 16
 c3 | single | x4-ssd1677-pp-set | fade-menu | cdddd | planes 12
+c3 | single | x4-ssd1677-pp-set | gray-strips | cdgc | planes 9
 c3 | single | x4-ssd1677-pp-set | idle | cddd | planes 7
 c3 | single | x4-ssd1677-pp-set | lend-keep | cdddgc | planes 13
 c3 | single | x4-ssd1677-pp-set | lend-keep-pushes | cddd | planes 7
@@ -366,6 +391,7 @@ c3 | single | x4-ssd1677-pp-set | release | cdd | planes 6
 c3 | single | x4-ssd1677-pp-set | release-all | cddd | planes 7
 c3 | single | x4-ssd1677-pp-set | release-unseeded | cdd | planes 6
 c3 | single | x4-ssd1677-pp-set | resync | cdccd | planes 14
+c3 | single | x4-ssd1677-pp-set | sleep-wake | cdcd | planes 10
 c3 | single | x4-ssd1677-pp-set | split | cddddd | planes 9
 c3 | single | x4-ssd1677-pp-unread | L1-abort-lsb | cddcd | planes 17
 c3 | single | x4-ssd1677-pp-unread | L1-abort-msb | cddcd | planes 18
@@ -384,6 +410,7 @@ c3 | single | x4-ssd1677-pp-unread | dark-lend | ccdddd | planes 20
 c3 | single | x4-ssd1677-pp-unread | during-refresh | cdd | planes 10
 c3 | single | x4-ssd1677-pp-unread | fade-lend | cddgcd | planes 19
 c3 | single | x4-ssd1677-pp-unread | fade-menu | cdddd | planes 16
+c3 | single | x4-ssd1677-pp-unread | gray-strips | cdgc | planes 11
 c3 | single | x4-ssd1677-pp-unread | idle | cddd | planes 13
 c3 | single | x4-ssd1677-pp-unread | lend-keep | cdddgc | planes 19
 c3 | single | x4-ssd1677-pp-unread | lend-keep-pushes | cddd | planes 13
@@ -394,6 +421,7 @@ c3 | single | x4-ssd1677-pp-unread | release | cdd | planes 10
 c3 | single | x4-ssd1677-pp-unread | release-all | cddd | planes 13
 c3 | single | x4-ssd1677-pp-unread | release-unseeded | cdd | planes 10
 c3 | single | x4-ssd1677-pp-unread | resync | cdccd | planes 18
+c3 | single | x4-ssd1677-pp-unread | sleep-wake | cdcd | planes 14
 c3 | single | x4-ssd1677-pp-unread | split | cddddd | planes 19
 c3 | single | x4-uc8179 | L1-abort-lsb | cddcd | planes 12
 c3 | single | x4-uc8179 | L1-abort-msb | cddcd | planes 13
@@ -412,6 +440,7 @@ c3 | single | x4-uc8179 | dark-lend | ccdddd | planes 14
 c3 | single | x4-uc8179 | during-refresh | cdd | planes 7
 c3 | single | x4-uc8179 | fade-lend | cddgcd | planes 14
 c3 | single | x4-uc8179 | fade-menu | cdddd | planes 11
+c3 | single | x4-uc8179 | gray-strips | cdd | planes 7
 c3 | single | x4-uc8179 | idle | cddd | planes 9
 c3 | single | x4-uc8179 | lend-keep | cdddgc | planes 14
 c3 | single | x4-uc8179 | lend-keep-pushes | cddd | planes 9
@@ -422,6 +451,7 @@ c3 | single | x4-uc8179 | release | cdd | planes 7
 c3 | single | x4-uc8179 | release-all | cddd | planes 9
 c3 | single | x4-uc8179 | release-unseeded | cdd | planes 7
 c3 | single | x4-uc8179 | resync | cdccd | planes 13
+c3 | single | x4-uc8179 | sleep-wake | cdcd | planes 10
 c3 | single | x4-uc8179 | split | cddddd | planes 13
 c3 | single | x4-uc8279 | L1-abort-lsb | cddcd | planes 12
 c3 | single | x4-uc8279 | L1-abort-msb | cddcd | planes 13
@@ -440,6 +470,7 @@ c3 | single | x4-uc8279 | dark-lend | ccdddd | planes 14
 c3 | single | x4-uc8279 | during-refresh | cdd | planes 7
 c3 | single | x4-uc8279 | fade-lend | cddgcd | planes 16
 c3 | single | x4-uc8279 | fade-menu | cdddd | planes 11
+c3 | single | x4-uc8279 | gray-strips | cdd | planes 7
 c3 | single | x4-uc8279 | idle | cddd | planes 9
 c3 | single | x4-uc8279 | lend-keep | cdddgc | planes 16
 c3 | single | x4-uc8279 | lend-keep-pushes | cddd | planes 9
@@ -450,6 +481,7 @@ c3 | single | x4-uc8279 | release | cdd | planes 7
 c3 | single | x4-uc8279 | release-all | cddd | planes 9
 c3 | single | x4-uc8279 | release-unseeded | cdd | planes 7
 c3 | single | x4-uc8279 | resync | cdccd | planes 13
+c3 | single | x4-uc8279 | sleep-wake | cdcd | planes 10
 c3 | single | x4-uc8279 | split | cddddd | planes 13
 eego_a4 | dual | eego-a4-uc8279c | L1-abort-lsb | ccdddd | planes 14
 eego_a4 | dual | eego-a4-uc8279c | L1-abort-msb | ccdddd | planes 14
@@ -468,6 +500,7 @@ eego_a4 | dual | eego-a4-uc8279c | dark-lend | cccdddd | planes 17
 eego_a4 | dual | eego-a4-uc8279c | during-refresh | ccddcd | planes 15
 eego_a4 | dual | eego-a4-uc8279c | fade-lend | ccdddgdd | planes 21
 eego_a4 | dual | eego-a4-uc8279c | fade-menu | ccdddd | planes 14
+eego_a4 | dual | eego-a4-uc8279c | gray-strips | ccdgd | planes 15
 eego_a4 | dual | eego-a4-uc8279c | idle | ccddd | planes 12
 eego_a4 | dual | eego-a4-uc8279c | lend-keep | ccdddgd | planes 19
 eego_a4 | dual | eego-a4-uc8279c | lend-keep-pushes | ccdccdd | planes 18
@@ -478,6 +511,7 @@ eego_a4 | dual | eego-a4-uc8279c | release | ccddd | planes 12
 eego_a4 | dual | eego-a4-uc8279c | release-all | ccddd | planes 12
 eego_a4 | dual | eego-a4-uc8279c | release-unseeded | ccdccd | planes 16
 eego_a4 | dual | eego-a4-uc8279c | resync | ccdddd | planes 14
+eego_a4 | dual | eego-a4-uc8279c | sleep-wake | ccdccd | planes 16
 eego_a4 | dual | eego-a4-uc8279c | split | ccddddd | planes 16
 eego_a4 | single | eego-a4-uc8279c | L1-abort-lsb | ccdddd | planes 14
 eego_a4 | single | eego-a4-uc8279c | L1-abort-msb | ccdddd | planes 14
@@ -496,6 +530,7 @@ eego_a4 | single | eego-a4-uc8279c | dark-lend | cccdddd | planes 17
 eego_a4 | single | eego-a4-uc8279c | during-refresh | ccdd | planes 10
 eego_a4 | single | eego-a4-uc8279c | fade-lend | ccddgdd | planes 19
 eego_a4 | single | eego-a4-uc8279c | fade-menu | ccdddd | planes 14
+eego_a4 | single | eego-a4-uc8279c | gray-strips | ccdgd | planes 15
 eego_a4 | single | eego-a4-uc8279c | idle | ccddd | planes 12
 eego_a4 | single | eego-a4-uc8279c | lend-keep | ccdddgd | planes 19
 eego_a4 | single | eego-a4-uc8279c | lend-keep-pushes | ccddd | planes 12
@@ -506,6 +541,7 @@ eego_a4 | single | eego-a4-uc8279c | release | ccdd | planes 10
 eego_a4 | single | eego-a4-uc8279c | release-all | ccddd | planes 12
 eego_a4 | single | eego-a4-uc8279c | release-unseeded | ccdd | planes 10
 eego_a4 | single | eego-a4-uc8279c | resync | ccdddd | planes 14
+eego_a4 | single | eego-a4-uc8279c | sleep-wake | ccdccd | planes 16
 eego_a4 | single | eego-a4-uc8279c | split | ccddddd | planes 16
 lilygo | dual | t5s3-lgfx | L1-abort-lsb | ccddd | planes 5
 lilygo | dual | t5s3-lgfx | L1-abort-msb | ccddd | planes 5
@@ -524,6 +560,7 @@ lilygo | dual | t5s3-lgfx | dark-lend | coccddd | planes 7
 lilygo | dual | t5s3-lgfx | during-refresh | ccdcc | planes 5
 lilygo | dual | t5s3-lgfx | fade-lend | ccddgddd | planes 7
 lilygo | dual | t5s3-lgfx | fade-menu | ccddd | planes 5
+lilygo | dual | t5s3-lgfx | gray-strips | ccgdd | planes 4
 lilygo | dual | t5s3-lgfx | idle | ccdd | planes 4
 lilygo | dual | t5s3-lgfx | lend-keep | ccddgdd | planes 6
 lilygo | dual | t5s3-lgfx | lend-keep-pushes | cccoccd | planes 7
@@ -534,6 +571,7 @@ lilygo | dual | t5s3-lgfx | release | ccdd | planes 4
 lilygo | dual | t5s3-lgfx | release-all | ccdd | planes 4
 lilygo | dual | t5s3-lgfx | release-unseeded | cccocc | planes 6
 lilygo | dual | t5s3-lgfx | resync | ccddd | planes 5
+lilygo | dual | t5s3-lgfx | sleep-wake | cccc | planes 4
 lilygo | dual | t5s3-lgfx | split | ccdddd | planes 6
 lilygo | single | t5s3-lgfx | L1-abort-lsb | ccddd | planes 5
 lilygo | single | t5s3-lgfx | L1-abort-msb | ccddd | planes 5
@@ -552,6 +590,7 @@ lilygo | single | t5s3-lgfx | dark-lend | coccddd | planes 7
 lilygo | single | t5s3-lgfx | during-refresh | ccd | planes 3
 lilygo | single | t5s3-lgfx | fade-lend | ccdgddd | planes 6
 lilygo | single | t5s3-lgfx | fade-menu | ccddd | planes 5
+lilygo | single | t5s3-lgfx | gray-strips | ccgdd | planes 4
 lilygo | single | t5s3-lgfx | idle | ccdd | planes 4
 lilygo | single | t5s3-lgfx | lend-keep | ccddgdd | planes 6
 lilygo | single | t5s3-lgfx | lend-keep-pushes | ccdd | planes 4
@@ -562,6 +601,7 @@ lilygo | single | t5s3-lgfx | release | ccd | planes 3
 lilygo | single | t5s3-lgfx | release-all | ccdd | planes 4
 lilygo | single | t5s3-lgfx | release-unseeded | ccd | planes 3
 lilygo | single | t5s3-lgfx | resync | ccddd | planes 5
+lilygo | single | t5s3-lgfx | sleep-wake | cccc | planes 4
 lilygo | single | t5s3-lgfx | split | ccdddd | planes 6
 murphy | dual | murphy-uc8253 | L1-abort-lsb | cddcd | planes 10
 murphy | dual | murphy-uc8253 | L1-abort-msb | cddcd | planes 10
@@ -580,6 +620,7 @@ murphy | dual | murphy-uc8253 | dark-lend | ccddcd | planes 12
 murphy | dual | murphy-uc8253 | during-refresh | cddcc | planes 10
 murphy | dual | murphy-uc8253 | fade-lend | cdccgdd | planes 14
 murphy | dual | murphy-uc8253 | fade-menu | cdddd | planes 10
+murphy | dual | murphy-uc8253 | gray-strips | cdd | planes 6
 murphy | dual | murphy-uc8253 | idle | cddd | planes 8
 murphy | dual | murphy-uc8253 | lend-keep | cdddgd | planes 12
 murphy | dual | murphy-uc8253 | lend-keep-pushes | cdccdd | planes 12
@@ -590,6 +631,7 @@ murphy | dual | murphy-uc8253 | release | cdcc | planes 8
 murphy | dual | murphy-uc8253 | release-all | cdcd | planes 8
 murphy | dual | murphy-uc8253 | release-unseeded | cdccc | planes 10
 murphy | dual | murphy-uc8253 | resync | cdddd | planes 10
+murphy | dual | murphy-uc8253 | sleep-wake | cdcd | planes 8
 murphy | dual | murphy-uc8253 | split | cddddd | planes 12
 murphy | single | murphy-uc8253 | L1-abort-lsb | ccccc | planes 10
 murphy | single | murphy-uc8253 | L1-abort-msb | ccccc | planes 10
@@ -608,6 +650,7 @@ murphy | single | murphy-uc8253 | dark-lend | cccccc | planes 12
 murphy | single | murphy-uc8253 | during-refresh | ccc | planes 6
 murphy | single | murphy-uc8253 | fade-lend | cccgcc | planes 12
 murphy | single | murphy-uc8253 | fade-menu | ccccc | planes 10
+murphy | single | murphy-uc8253 | gray-strips | ccc | planes 6
 murphy | single | murphy-uc8253 | idle | cccc | planes 8
 murphy | single | murphy-uc8253 | lend-keep | ccccgc | planes 12
 murphy | single | murphy-uc8253 | lend-keep-pushes | cccc | planes 8
@@ -618,6 +661,7 @@ murphy | single | murphy-uc8253 | release | ccc | planes 6
 murphy | single | murphy-uc8253 | release-all | cccc | planes 8
 murphy | single | murphy-uc8253 | release-unseeded | ccc | planes 6
 murphy | single | murphy-uc8253 | resync | ccccc | planes 10
+murphy | single | murphy-uc8253 | sleep-wake | cccc | planes 8
 murphy | single | murphy-uc8253 | split | cccccc | planes 12
 picco | dual | picco-depg0397 | L1-abort-lsb | cddcd | planes 10
 picco | dual | picco-depg0397 | L1-abort-msb | cddcd | planes 11
@@ -636,6 +680,7 @@ picco | dual | picco-depg0397 | dark-lend | cccccc | planes 12
 picco | dual | picco-depg0397 | during-refresh | cddcd | planes 10
 picco | dual | picco-depg0397 | fade-lend | cdddgdd | planes 16
 picco | dual | picco-depg0397 | fade-menu | cdddd | planes 10
+picco | dual | picco-depg0397 | gray-strips | cdgd | planes 7
 picco | dual | picco-depg0397 | idle | cddd | planes 9
 picco | dual | picco-depg0397 | lend-keep | cdddgd | planes 14
 picco | dual | picco-depg0397 | lend-keep-pushes | cdccdd | planes 13
@@ -646,6 +691,7 @@ picco | dual | picco-depg0397 | release | cddd | planes 9
 picco | dual | picco-depg0397 | release-all | cddd | planes 8
 picco | dual | picco-depg0397 | release-unseeded | cdccd | planes 10
 picco | dual | picco-depg0397 | resync | cdccd | planes 10
+picco | dual | picco-depg0397 | sleep-wake | cdcd | planes 8
 picco | dual | picco-depg0397 | split | cddddd | planes 12
 picco | dual | picco-opm040b3 | L1-abort-lsb | ccddcd | planes 11
 picco | dual | picco-opm040b3 | L1-abort-msb | ccddcd | planes 12
@@ -664,6 +710,7 @@ picco | dual | picco-opm040b3 | dark-lend | cccddgcd | planes 15
 picco | dual | picco-opm040b3 | during-refresh | ccddcd | planes 11
 picco | dual | picco-opm040b3 | fade-lend | ccdddgdd | planes 17
 picco | dual | picco-opm040b3 | fade-menu | ccdddd | planes 11
+picco | dual | picco-opm040b3 | gray-strips | ccdgd | planes 8
 picco | dual | picco-opm040b3 | idle | ccddd | planes 10
 picco | dual | picco-opm040b3 | lend-keep | ccdddgd | planes 15
 picco | dual | picco-opm040b3 | lend-keep-pushes | ccdccdd | planes 14
@@ -674,6 +721,7 @@ picco | dual | picco-opm040b3 | release | ccddd | planes 10
 picco | dual | picco-opm040b3 | release-all | ccddd | planes 9
 picco | dual | picco-opm040b3 | release-unseeded | ccdccd | planes 11
 picco | dual | picco-opm040b3 | resync | ccdccd | planes 11
+picco | dual | picco-opm040b3 | sleep-wake | ccdccd | planes 10
 picco | dual | picco-opm040b3 | split | ccddddd | planes 13
 picco | dual | picco-se0400nqw47 | L1-abort-lsb | ccdddd | planes 12
 picco | dual | picco-se0400nqw47 | L1-abort-msb | ccdddd | planes 12
@@ -692,6 +740,7 @@ picco | dual | picco-se0400nqw47 | dark-lend | cccddgdd | planes 16
 picco | dual | picco-se0400nqw47 | during-refresh | ccddcd | planes 12
 picco | dual | picco-se0400nqw47 | fade-lend | ccdddgdd | planes 16
 picco | dual | picco-se0400nqw47 | fade-menu | ccdddd | planes 12
+picco | dual | picco-se0400nqw47 | gray-strips | ccdd | planes 8
 picco | dual | picco-se0400nqw47 | idle | ccddd | planes 10
 picco | dual | picco-se0400nqw47 | lend-keep | ccdddgd | planes 14
 picco | dual | picco-se0400nqw47 | lend-keep-pushes | ccdccdd | planes 14
@@ -702,6 +751,7 @@ picco | dual | picco-se0400nqw47 | release | ccddd | planes 10
 picco | dual | picco-se0400nqw47 | release-all | ccddd | planes 10
 picco | dual | picco-se0400nqw47 | release-unseeded | ccdccd | planes 12
 picco | dual | picco-se0400nqw47 | resync | ccdccd | planes 12
+picco | dual | picco-se0400nqw47 | sleep-wake | ccdccd | planes 12
 picco | dual | picco-se0400nqw47 | split | ccddddd | planes 14
 picco | dual | picco-yrd0426 | L1-abort-lsb | cddcd | planes 10
 picco | dual | picco-yrd0426 | L1-abort-msb | cddcd | planes 11
@@ -720,6 +770,7 @@ picco | dual | picco-yrd0426 | dark-lend | ccddgcd | planes 14
 picco | dual | picco-yrd0426 | during-refresh | cddcd | planes 10
 picco | dual | picco-yrd0426 | fade-lend | cdddgdd | planes 16
 picco | dual | picco-yrd0426 | fade-menu | cdddd | planes 10
+picco | dual | picco-yrd0426 | gray-strips | cdgd | planes 7
 picco | dual | picco-yrd0426 | idle | cddd | planes 9
 picco | dual | picco-yrd0426 | lend-keep | cdddgd | planes 14
 picco | dual | picco-yrd0426 | lend-keep-pushes | cdccdd | planes 13
@@ -730,6 +781,7 @@ picco | dual | picco-yrd0426 | release | cddd | planes 9
 picco | dual | picco-yrd0426 | release-all | cddd | planes 8
 picco | dual | picco-yrd0426 | release-unseeded | cdccd | planes 10
 picco | dual | picco-yrd0426 | resync | cdccd | planes 10
+picco | dual | picco-yrd0426 | sleep-wake | cdcd | planes 8
 picco | dual | picco-yrd0426 | split | cddddd | planes 12
 picco | single | picco-depg0397 | L1-abort-lsb | cddcd | planes 10
 picco | single | picco-depg0397 | L1-abort-msb | cddcd | planes 11
@@ -748,6 +800,7 @@ picco | single | picco-depg0397 | dark-lend | cccccc | planes 12
 picco | single | picco-depg0397 | during-refresh | cdd | planes 6
 picco | single | picco-depg0397 | fade-lend | cddgcd | planes 12
 picco | single | picco-depg0397 | fade-menu | cdddd | planes 10
+picco | single | picco-depg0397 | gray-strips | cdgc | planes 6
 picco | single | picco-depg0397 | idle | cddd | planes 8
 picco | single | picco-depg0397 | lend-keep | cdddgc | planes 12
 picco | single | picco-depg0397 | lend-keep-pushes | cddd | planes 8
@@ -758,6 +811,7 @@ picco | single | picco-depg0397 | release | cdd | planes 6
 picco | single | picco-depg0397 | release-all | cddd | planes 8
 picco | single | picco-depg0397 | release-unseeded | cdd | planes 6
 picco | single | picco-depg0397 | resync | cdccd | planes 10
+picco | single | picco-depg0397 | sleep-wake | cdcd | planes 8
 picco | single | picco-depg0397 | split | cddddd | planes 12
 picco | single | picco-opm040b3 | L1-abort-lsb | ccddcd | planes 11
 picco | single | picco-opm040b3 | L1-abort-msb | ccddcd | planes 12
@@ -776,6 +830,7 @@ picco | single | picco-opm040b3 | dark-lend | cccddgcd | planes 15
 picco | single | picco-opm040b3 | during-refresh | ccdd | planes 7
 picco | single | picco-opm040b3 | fade-lend | ccddgcd | planes 13
 picco | single | picco-opm040b3 | fade-menu | ccdddd | planes 11
+picco | single | picco-opm040b3 | gray-strips | ccdgc | planes 7
 picco | single | picco-opm040b3 | idle | ccddd | planes 9
 picco | single | picco-opm040b3 | lend-keep | ccdddgc | planes 13
 picco | single | picco-opm040b3 | lend-keep-pushes | ccddd | planes 9
@@ -786,6 +841,7 @@ picco | single | picco-opm040b3 | release | ccdd | planes 7
 picco | single | picco-opm040b3 | release-all | ccddd | planes 9
 picco | single | picco-opm040b3 | release-unseeded | ccdd | planes 7
 picco | single | picco-opm040b3 | resync | ccdccd | planes 11
+picco | single | picco-opm040b3 | sleep-wake | ccdccd | planes 10
 picco | single | picco-opm040b3 | split | ccddddd | planes 13
 picco | single | picco-se0400nqw47 | L1-abort-lsb | ccdddd | planes 12
 picco | single | picco-se0400nqw47 | L1-abort-msb | ccdddd | planes 12
@@ -804,6 +860,7 @@ picco | single | picco-se0400nqw47 | dark-lend | cccddgdd | planes 16
 picco | single | picco-se0400nqw47 | during-refresh | ccdd | planes 8
 picco | single | picco-se0400nqw47 | fade-lend | ccddgdd | planes 14
 picco | single | picco-se0400nqw47 | fade-menu | ccdddd | planes 12
+picco | single | picco-se0400nqw47 | gray-strips | ccdd | planes 8
 picco | single | picco-se0400nqw47 | idle | ccddd | planes 10
 picco | single | picco-se0400nqw47 | lend-keep | ccdddgd | planes 14
 picco | single | picco-se0400nqw47 | lend-keep-pushes | ccddd | planes 10
@@ -814,6 +871,7 @@ picco | single | picco-se0400nqw47 | release | ccdd | planes 8
 picco | single | picco-se0400nqw47 | release-all | ccddd | planes 10
 picco | single | picco-se0400nqw47 | release-unseeded | ccdd | planes 8
 picco | single | picco-se0400nqw47 | resync | ccdccd | planes 12
+picco | single | picco-se0400nqw47 | sleep-wake | ccdccd | planes 12
 picco | single | picco-se0400nqw47 | split | ccddddd | planes 14
 picco | single | picco-yrd0426 | L1-abort-lsb | cddcd | planes 10
 picco | single | picco-yrd0426 | L1-abort-msb | cddcd | planes 11
@@ -832,6 +890,7 @@ picco | single | picco-yrd0426 | dark-lend | ccddgcd | planes 14
 picco | single | picco-yrd0426 | during-refresh | cdd | planes 6
 picco | single | picco-yrd0426 | fade-lend | cddgcd | planes 12
 picco | single | picco-yrd0426 | fade-menu | cdddd | planes 10
+picco | single | picco-yrd0426 | gray-strips | cdgc | planes 6
 picco | single | picco-yrd0426 | idle | cddd | planes 8
 picco | single | picco-yrd0426 | lend-keep | cdddgc | planes 12
 picco | single | picco-yrd0426 | lend-keep-pushes | cddd | planes 8
@@ -842,6 +901,7 @@ picco | single | picco-yrd0426 | release | cdd | planes 6
 picco | single | picco-yrd0426 | release-all | cddd | planes 8
 picco | single | picco-yrd0426 | release-unseeded | cdd | planes 6
 picco | single | picco-yrd0426 | resync | cdccd | planes 10
+picco | single | picco-yrd0426 | sleep-wake | cdcd | planes 8
 picco | single | picco-yrd0426 | split | cddddd | planes 12
 sticky | dual | sticky-ssd1677-pp-off | L1-abort-lsb | cddcd | planes 11
 sticky | dual | sticky-ssd1677-pp-off | L1-abort-msb | cddcd | planes 12
@@ -860,6 +920,7 @@ sticky | dual | sticky-ssd1677-pp-off | dark-lend | ccdddd | planes 14
 sticky | dual | sticky-ssd1677-pp-off | during-refresh | cddcd | planes 13
 sticky | dual | sticky-ssd1677-pp-off | fade-lend | cdddgdd | planes 18
 sticky | dual | sticky-ssd1677-pp-off | fade-menu | cdddd | planes 10
+sticky | dual | sticky-ssd1677-pp-off | gray-strips | cdgd | planes 7
 sticky | dual | sticky-ssd1677-pp-off | idle | cddd | planes 9
 sticky | dual | sticky-ssd1677-pp-off | lend-keep | cdddgd | planes 14
 sticky | dual | sticky-ssd1677-pp-off | lend-keep-pushes | cddddd | planes 15
@@ -870,6 +931,7 @@ sticky | dual | sticky-ssd1677-pp-off | release | cddd | planes 11
 sticky | dual | sticky-ssd1677-pp-off | release-all | cdcd | planes 8
 sticky | dual | sticky-ssd1677-pp-off | release-unseeded | cdddd | planes 14
 sticky | dual | sticky-ssd1677-pp-off | resync | cdccd | planes 10
+sticky | dual | sticky-ssd1677-pp-off | sleep-wake | cdcd | planes 8
 sticky | dual | sticky-ssd1677-pp-off | split | cddddd | planes 12
 sticky | dual | sticky-ssd1677-pp-on | L1-abort-lsb | cddcd | planes 11
 sticky | dual | sticky-ssd1677-pp-on | L1-abort-msb | cddcd | planes 12
@@ -888,6 +950,7 @@ sticky | dual | sticky-ssd1677-pp-on | dark-lend | ccdddd | planes 14
 sticky | dual | sticky-ssd1677-pp-on | during-refresh | cddcd | planes 13
 sticky | dual | sticky-ssd1677-pp-on | fade-lend | cdddgdd | planes 18
 sticky | dual | sticky-ssd1677-pp-on | fade-menu | cdddd | planes 10
+sticky | dual | sticky-ssd1677-pp-on | gray-strips | cdgd | planes 7
 sticky | dual | sticky-ssd1677-pp-on | idle | cddd | planes 9
 sticky | dual | sticky-ssd1677-pp-on | lend-keep | cdddgd | planes 14
 sticky | dual | sticky-ssd1677-pp-on | lend-keep-pushes | cddddd | planes 15
@@ -898,6 +961,7 @@ sticky | dual | sticky-ssd1677-pp-on | release | cddd | planes 11
 sticky | dual | sticky-ssd1677-pp-on | release-all | cdcd | planes 8
 sticky | dual | sticky-ssd1677-pp-on | release-unseeded | cdddd | planes 14
 sticky | dual | sticky-ssd1677-pp-on | resync | cdccd | planes 10
+sticky | dual | sticky-ssd1677-pp-on | sleep-wake | cdcd | planes 8
 sticky | dual | sticky-ssd1677-pp-on | split | cddddd | planes 12
 sticky | single | sticky-ssd1677-pp-off | L1-abort-lsb | cddcd | planes 17
 sticky | single | sticky-ssd1677-pp-off | L1-abort-msb | cddcd | planes 18
@@ -916,6 +980,7 @@ sticky | single | sticky-ssd1677-pp-off | dark-lend | ccdddd | planes 20
 sticky | single | sticky-ssd1677-pp-off | during-refresh | cdd | planes 10
 sticky | single | sticky-ssd1677-pp-off | fade-lend | cddgcd | planes 19
 sticky | single | sticky-ssd1677-pp-off | fade-menu | cdddd | planes 16
+sticky | single | sticky-ssd1677-pp-off | gray-strips | cdgc | planes 11
 sticky | single | sticky-ssd1677-pp-off | idle | cddd | planes 13
 sticky | single | sticky-ssd1677-pp-off | lend-keep | cdddgc | planes 19
 sticky | single | sticky-ssd1677-pp-off | lend-keep-pushes | cddd | planes 13
@@ -926,6 +991,7 @@ sticky | single | sticky-ssd1677-pp-off | release | cdd | planes 10
 sticky | single | sticky-ssd1677-pp-off | release-all | cddd | planes 13
 sticky | single | sticky-ssd1677-pp-off | release-unseeded | cdd | planes 10
 sticky | single | sticky-ssd1677-pp-off | resync | cdccd | planes 18
+sticky | single | sticky-ssd1677-pp-off | sleep-wake | cdcd | planes 14
 sticky | single | sticky-ssd1677-pp-off | split | cddddd | planes 19
 sticky | single | sticky-ssd1677-pp-on | L1-abort-lsb | cddcd | planes 17
 sticky | single | sticky-ssd1677-pp-on | L1-abort-msb | cddcd | planes 18
@@ -944,6 +1010,7 @@ sticky | single | sticky-ssd1677-pp-on | dark-lend | ccdddd | planes 20
 sticky | single | sticky-ssd1677-pp-on | during-refresh | cdd | planes 10
 sticky | single | sticky-ssd1677-pp-on | fade-lend | cddgcd | planes 19
 sticky | single | sticky-ssd1677-pp-on | fade-menu | cdddd | planes 16
+sticky | single | sticky-ssd1677-pp-on | gray-strips | cdgc | planes 11
 sticky | single | sticky-ssd1677-pp-on | idle | cddd | planes 13
 sticky | single | sticky-ssd1677-pp-on | lend-keep | cdddgc | planes 19
 sticky | single | sticky-ssd1677-pp-on | lend-keep-pushes | cddd | planes 13
@@ -954,6 +1021,7 @@ sticky | single | sticky-ssd1677-pp-on | release | cdd | planes 10
 sticky | single | sticky-ssd1677-pp-on | release-all | cddd | planes 13
 sticky | single | sticky-ssd1677-pp-on | release-unseeded | cdd | planes 10
 sticky | single | sticky-ssd1677-pp-on | resync | cdccd | planes 18
+sticky | single | sticky-ssd1677-pp-on | sleep-wake | cdcd | planes 14
 sticky | single | sticky-ssd1677-pp-on | split | cddddd | planes 19
 x4c | dual | x4c-ssd1677-pp-off | L1-abort-lsb | cddcd | planes 11
 x4c | dual | x4c-ssd1677-pp-off | L1-abort-msb | cddcd | planes 12
@@ -972,6 +1040,7 @@ x4c | dual | x4c-ssd1677-pp-off | dark-lend | ccdddd | planes 14
 x4c | dual | x4c-ssd1677-pp-off | during-refresh | cddcd | planes 13
 x4c | dual | x4c-ssd1677-pp-off | fade-lend | cdddgdd | planes 18
 x4c | dual | x4c-ssd1677-pp-off | fade-menu | cdddd | planes 10
+x4c | dual | x4c-ssd1677-pp-off | gray-strips | cdgd | planes 7
 x4c | dual | x4c-ssd1677-pp-off | idle | cddd | planes 9
 x4c | dual | x4c-ssd1677-pp-off | lend-keep | cdddgd | planes 14
 x4c | dual | x4c-ssd1677-pp-off | lend-keep-pushes | cddddd | planes 15
@@ -982,6 +1051,7 @@ x4c | dual | x4c-ssd1677-pp-off | release | cddd | planes 11
 x4c | dual | x4c-ssd1677-pp-off | release-all | cdcd | planes 8
 x4c | dual | x4c-ssd1677-pp-off | release-unseeded | cdddd | planes 14
 x4c | dual | x4c-ssd1677-pp-off | resync | cdccd | planes 10
+x4c | dual | x4c-ssd1677-pp-off | sleep-wake | cdcd | planes 8
 x4c | dual | x4c-ssd1677-pp-off | split | cddddd | planes 12
 x4c | dual | x4c-ssd1677-pp-on | L1-abort-lsb | cddcd | planes 11
 x4c | dual | x4c-ssd1677-pp-on | L1-abort-msb | cddcd | planes 12
@@ -1000,6 +1070,7 @@ x4c | dual | x4c-ssd1677-pp-on | dark-lend | ccdddd | planes 14
 x4c | dual | x4c-ssd1677-pp-on | during-refresh | cddcd | planes 13
 x4c | dual | x4c-ssd1677-pp-on | fade-lend | cdddgdd | planes 18
 x4c | dual | x4c-ssd1677-pp-on | fade-menu | cdddd | planes 10
+x4c | dual | x4c-ssd1677-pp-on | gray-strips | cdgd | planes 7
 x4c | dual | x4c-ssd1677-pp-on | idle | cddd | planes 9
 x4c | dual | x4c-ssd1677-pp-on | lend-keep | cdddgd | planes 14
 x4c | dual | x4c-ssd1677-pp-on | lend-keep-pushes | cddddd | planes 15
@@ -1010,6 +1081,7 @@ x4c | dual | x4c-ssd1677-pp-on | release | cddd | planes 11
 x4c | dual | x4c-ssd1677-pp-on | release-all | cdcd | planes 8
 x4c | dual | x4c-ssd1677-pp-on | release-unseeded | cdddd | planes 14
 x4c | dual | x4c-ssd1677-pp-on | resync | cdccd | planes 10
+x4c | dual | x4c-ssd1677-pp-on | sleep-wake | cdcd | planes 8
 x4c | dual | x4c-ssd1677-pp-on | split | cddddd | planes 12
 x4c | dual | x4c-uc8179 | L1-abort-lsb | cddcd | planes 12
 x4c | dual | x4c-uc8179 | L1-abort-msb | cddcd | planes 13
@@ -1028,6 +1100,7 @@ x4c | dual | x4c-uc8179 | dark-lend | ccdddd | planes 14
 x4c | dual | x4c-uc8179 | during-refresh | cddcd | planes 12
 x4c | dual | x4c-uc8179 | fade-lend | cdddgdd | planes 17
 x4c | dual | x4c-uc8179 | fade-menu | cdddd | planes 11
+x4c | dual | x4c-uc8179 | gray-strips | cdd | planes 7
 x4c | dual | x4c-uc8179 | idle | cddd | planes 9
 x4c | dual | x4c-uc8179 | lend-keep | cdddgd | planes 15
 x4c | dual | x4c-uc8179 | lend-keep-pushes | cdccdd | planes 15
@@ -1038,6 +1111,7 @@ x4c | dual | x4c-uc8179 | release | cddd | planes 9
 x4c | dual | x4c-uc8179 | release-all | cddd | planes 9
 x4c | dual | x4c-uc8179 | release-unseeded | cdccd | planes 13
 x4c | dual | x4c-uc8179 | resync | cdccd | planes 13
+x4c | dual | x4c-uc8179 | sleep-wake | cdcd | planes 10
 x4c | dual | x4c-uc8179 | split | cddddd | planes 13
 x4c | dual | x4c-uc8279 | L1-abort-lsb | cddcd | planes 12
 x4c | dual | x4c-uc8279 | L1-abort-msb | cddcd | planes 13
@@ -1056,6 +1130,7 @@ x4c | dual | x4c-uc8279 | dark-lend | ccdddd | planes 14
 x4c | dual | x4c-uc8279 | during-refresh | cddcd | planes 12
 x4c | dual | x4c-uc8279 | fade-lend | cdddgdd | planes 18
 x4c | dual | x4c-uc8279 | fade-menu | cdddd | planes 11
+x4c | dual | x4c-uc8279 | gray-strips | cdd | planes 7
 x4c | dual | x4c-uc8279 | idle | cddd | planes 9
 x4c | dual | x4c-uc8279 | lend-keep | cdddgd | planes 16
 x4c | dual | x4c-uc8279 | lend-keep-pushes | cdccdd | planes 15
@@ -1066,6 +1141,7 @@ x4c | dual | x4c-uc8279 | release | cddd | planes 9
 x4c | dual | x4c-uc8279 | release-all | cddd | planes 9
 x4c | dual | x4c-uc8279 | release-unseeded | cdccd | planes 13
 x4c | dual | x4c-uc8279 | resync | cdccd | planes 13
+x4c | dual | x4c-uc8279 | sleep-wake | cdcd | planes 10
 x4c | dual | x4c-uc8279 | split | cddddd | planes 13
 x4c | single | x4c-ssd1677-pp-off | L1-abort-lsb | cddcd | planes 17
 x4c | single | x4c-ssd1677-pp-off | L1-abort-msb | cddcd | planes 18
@@ -1084,6 +1160,7 @@ x4c | single | x4c-ssd1677-pp-off | dark-lend | ccdddd | planes 20
 x4c | single | x4c-ssd1677-pp-off | during-refresh | cdd | planes 10
 x4c | single | x4c-ssd1677-pp-off | fade-lend | cddgcd | planes 19
 x4c | single | x4c-ssd1677-pp-off | fade-menu | cdddd | planes 16
+x4c | single | x4c-ssd1677-pp-off | gray-strips | cdgc | planes 11
 x4c | single | x4c-ssd1677-pp-off | idle | cddd | planes 13
 x4c | single | x4c-ssd1677-pp-off | lend-keep | cdddgc | planes 19
 x4c | single | x4c-ssd1677-pp-off | lend-keep-pushes | cddd | planes 13
@@ -1094,6 +1171,7 @@ x4c | single | x4c-ssd1677-pp-off | release | cdd | planes 10
 x4c | single | x4c-ssd1677-pp-off | release-all | cddd | planes 13
 x4c | single | x4c-ssd1677-pp-off | release-unseeded | cdd | planes 10
 x4c | single | x4c-ssd1677-pp-off | resync | cdccd | planes 18
+x4c | single | x4c-ssd1677-pp-off | sleep-wake | cdcd | planes 14
 x4c | single | x4c-ssd1677-pp-off | split | cddddd | planes 19
 x4c | single | x4c-ssd1677-pp-on | L1-abort-lsb | cddcd | planes 17
 x4c | single | x4c-ssd1677-pp-on | L1-abort-msb | cddcd | planes 18
@@ -1112,6 +1190,7 @@ x4c | single | x4c-ssd1677-pp-on | dark-lend | ccdddd | planes 20
 x4c | single | x4c-ssd1677-pp-on | during-refresh | cdd | planes 10
 x4c | single | x4c-ssd1677-pp-on | fade-lend | cddgcd | planes 19
 x4c | single | x4c-ssd1677-pp-on | fade-menu | cdddd | planes 16
+x4c | single | x4c-ssd1677-pp-on | gray-strips | cdgc | planes 11
 x4c | single | x4c-ssd1677-pp-on | idle | cddd | planes 13
 x4c | single | x4c-ssd1677-pp-on | lend-keep | cdddgc | planes 19
 x4c | single | x4c-ssd1677-pp-on | lend-keep-pushes | cddd | planes 13
@@ -1122,6 +1201,7 @@ x4c | single | x4c-ssd1677-pp-on | release | cdd | planes 10
 x4c | single | x4c-ssd1677-pp-on | release-all | cddd | planes 13
 x4c | single | x4c-ssd1677-pp-on | release-unseeded | cdd | planes 10
 x4c | single | x4c-ssd1677-pp-on | resync | cdccd | planes 18
+x4c | single | x4c-ssd1677-pp-on | sleep-wake | cdcd | planes 14
 x4c | single | x4c-ssd1677-pp-on | split | cddddd | planes 19
 x4c | single | x4c-uc8179 | L1-abort-lsb | cddcd | planes 12
 x4c | single | x4c-uc8179 | L1-abort-msb | cddcd | planes 13
@@ -1140,6 +1220,7 @@ x4c | single | x4c-uc8179 | dark-lend | ccdddd | planes 14
 x4c | single | x4c-uc8179 | during-refresh | cdd | planes 7
 x4c | single | x4c-uc8179 | fade-lend | cddgcd | planes 16
 x4c | single | x4c-uc8179 | fade-menu | cdddd | planes 11
+x4c | single | x4c-uc8179 | gray-strips | cdd | planes 7
 x4c | single | x4c-uc8179 | idle | cddd | planes 9
 x4c | single | x4c-uc8179 | lend-keep | cdddgc | planes 16
 x4c | single | x4c-uc8179 | lend-keep-pushes | cddd | planes 9
@@ -1150,6 +1231,7 @@ x4c | single | x4c-uc8179 | release | cdd | planes 7
 x4c | single | x4c-uc8179 | release-all | cddd | planes 9
 x4c | single | x4c-uc8179 | release-unseeded | cdd | planes 7
 x4c | single | x4c-uc8179 | resync | cdccd | planes 13
+x4c | single | x4c-uc8179 | sleep-wake | cdcd | planes 10
 x4c | single | x4c-uc8179 | split | cddddd | planes 13
 x4c | single | x4c-uc8279 | L1-abort-lsb | cddcd | planes 12
 x4c | single | x4c-uc8279 | L1-abort-msb | cddcd | planes 13
@@ -1168,6 +1250,7 @@ x4c | single | x4c-uc8279 | dark-lend | ccdddd | planes 14
 x4c | single | x4c-uc8279 | during-refresh | cdd | planes 7
 x4c | single | x4c-uc8279 | fade-lend | cddgcd | planes 16
 x4c | single | x4c-uc8279 | fade-menu | cdddd | planes 11
+x4c | single | x4c-uc8279 | gray-strips | cdd | planes 7
 x4c | single | x4c-uc8279 | idle | cddd | planes 9
 x4c | single | x4c-uc8279 | lend-keep | cdddgc | planes 16
 x4c | single | x4c-uc8279 | lend-keep-pushes | cddd | planes 9
@@ -1178,6 +1261,7 @@ x4c | single | x4c-uc8279 | release | cdd | planes 7
 x4c | single | x4c-uc8279 | release-all | cddd | planes 9
 x4c | single | x4c-uc8279 | release-unseeded | cdd | planes 7
 x4c | single | x4c-uc8279 | resync | cdccd | planes 13
+x4c | single | x4c-uc8279 | sleep-wake | cdcd | planes 10
 x4c | single | x4c-uc8279 | split | cddddd | planes 13
 x4pro | dual | x4pro-ssd1677-pp-off | L1-abort-lsb | cddcd | planes 11
 x4pro | dual | x4pro-ssd1677-pp-off | L1-abort-msb | cddcd | planes 12
@@ -1196,6 +1280,7 @@ x4pro | dual | x4pro-ssd1677-pp-off | dark-lend | ccdddd | planes 14
 x4pro | dual | x4pro-ssd1677-pp-off | during-refresh | cddcd | planes 13
 x4pro | dual | x4pro-ssd1677-pp-off | fade-lend | cdddgdd | planes 18
 x4pro | dual | x4pro-ssd1677-pp-off | fade-menu | cdddd | planes 10
+x4pro | dual | x4pro-ssd1677-pp-off | gray-strips | cdgd | planes 7
 x4pro | dual | x4pro-ssd1677-pp-off | idle | cddd | planes 9
 x4pro | dual | x4pro-ssd1677-pp-off | lend-keep | cdddgd | planes 14
 x4pro | dual | x4pro-ssd1677-pp-off | lend-keep-pushes | cddddd | planes 15
@@ -1206,6 +1291,7 @@ x4pro | dual | x4pro-ssd1677-pp-off | release | cddd | planes 11
 x4pro | dual | x4pro-ssd1677-pp-off | release-all | cdcd | planes 8
 x4pro | dual | x4pro-ssd1677-pp-off | release-unseeded | cdddd | planes 14
 x4pro | dual | x4pro-ssd1677-pp-off | resync | cdccd | planes 10
+x4pro | dual | x4pro-ssd1677-pp-off | sleep-wake | cdcd | planes 8
 x4pro | dual | x4pro-ssd1677-pp-off | split | cddddd | planes 12
 x4pro | dual | x4pro-ssd1677-pp-on | L1-abort-lsb | cddcd | planes 11
 x4pro | dual | x4pro-ssd1677-pp-on | L1-abort-msb | cddcd | planes 12
@@ -1224,6 +1310,7 @@ x4pro | dual | x4pro-ssd1677-pp-on | dark-lend | ccdddd | planes 14
 x4pro | dual | x4pro-ssd1677-pp-on | during-refresh | cddcd | planes 13
 x4pro | dual | x4pro-ssd1677-pp-on | fade-lend | cdddgdd | planes 18
 x4pro | dual | x4pro-ssd1677-pp-on | fade-menu | cdddd | planes 10
+x4pro | dual | x4pro-ssd1677-pp-on | gray-strips | cdgd | planes 7
 x4pro | dual | x4pro-ssd1677-pp-on | idle | cddd | planes 9
 x4pro | dual | x4pro-ssd1677-pp-on | lend-keep | cdddgd | planes 14
 x4pro | dual | x4pro-ssd1677-pp-on | lend-keep-pushes | cddddd | planes 15
@@ -1234,6 +1321,7 @@ x4pro | dual | x4pro-ssd1677-pp-on | release | cddd | planes 11
 x4pro | dual | x4pro-ssd1677-pp-on | release-all | cdcd | planes 8
 x4pro | dual | x4pro-ssd1677-pp-on | release-unseeded | cdddd | planes 14
 x4pro | dual | x4pro-ssd1677-pp-on | resync | cdccd | planes 10
+x4pro | dual | x4pro-ssd1677-pp-on | sleep-wake | cdcd | planes 8
 x4pro | dual | x4pro-ssd1677-pp-on | split | cddddd | planes 12
 x4pro | dual | x4pro-uc8179 | L1-abort-lsb | cddcd | planes 12
 x4pro | dual | x4pro-uc8179 | L1-abort-msb | cddcd | planes 13
@@ -1252,6 +1340,7 @@ x4pro | dual | x4pro-uc8179 | dark-lend | ccdddd | planes 14
 x4pro | dual | x4pro-uc8179 | during-refresh | cddcd | planes 12
 x4pro | dual | x4pro-uc8179 | fade-lend | cdddgdd | planes 17
 x4pro | dual | x4pro-uc8179 | fade-menu | cdddd | planes 11
+x4pro | dual | x4pro-uc8179 | gray-strips | cdd | planes 7
 x4pro | dual | x4pro-uc8179 | idle | cddd | planes 9
 x4pro | dual | x4pro-uc8179 | lend-keep | cdddgd | planes 15
 x4pro | dual | x4pro-uc8179 | lend-keep-pushes | cdccdd | planes 15
@@ -1262,6 +1351,7 @@ x4pro | dual | x4pro-uc8179 | release | cddd | planes 9
 x4pro | dual | x4pro-uc8179 | release-all | cddd | planes 9
 x4pro | dual | x4pro-uc8179 | release-unseeded | cdccd | planes 13
 x4pro | dual | x4pro-uc8179 | resync | cdccd | planes 13
+x4pro | dual | x4pro-uc8179 | sleep-wake | cdcd | planes 10
 x4pro | dual | x4pro-uc8179 | split | cddddd | planes 13
 x4pro | dual | x4pro-uc8279 | L1-abort-lsb | cddcd | planes 12
 x4pro | dual | x4pro-uc8279 | L1-abort-msb | cddcd | planes 13
@@ -1280,6 +1370,7 @@ x4pro | dual | x4pro-uc8279 | dark-lend | ccdddd | planes 14
 x4pro | dual | x4pro-uc8279 | during-refresh | cddcd | planes 12
 x4pro | dual | x4pro-uc8279 | fade-lend | cdddgdd | planes 18
 x4pro | dual | x4pro-uc8279 | fade-menu | cdddd | planes 11
+x4pro | dual | x4pro-uc8279 | gray-strips | cdd | planes 7
 x4pro | dual | x4pro-uc8279 | idle | cddd | planes 9
 x4pro | dual | x4pro-uc8279 | lend-keep | cdddgd | planes 16
 x4pro | dual | x4pro-uc8279 | lend-keep-pushes | cdccdd | planes 15
@@ -1290,6 +1381,7 @@ x4pro | dual | x4pro-uc8279 | release | cddd | planes 9
 x4pro | dual | x4pro-uc8279 | release-all | cddd | planes 9
 x4pro | dual | x4pro-uc8279 | release-unseeded | cdccd | planes 13
 x4pro | dual | x4pro-uc8279 | resync | cdccd | planes 13
+x4pro | dual | x4pro-uc8279 | sleep-wake | cdcd | planes 10
 x4pro | dual | x4pro-uc8279 | split | cddddd | planes 13
 x4pro | single | x4pro-ssd1677-pp-off | L1-abort-lsb | cddcd | planes 17
 x4pro | single | x4pro-ssd1677-pp-off | L1-abort-msb | cddcd | planes 18
@@ -1308,6 +1400,7 @@ x4pro | single | x4pro-ssd1677-pp-off | dark-lend | ccdddd | planes 20
 x4pro | single | x4pro-ssd1677-pp-off | during-refresh | cdd | planes 10
 x4pro | single | x4pro-ssd1677-pp-off | fade-lend | cddgcd | planes 19
 x4pro | single | x4pro-ssd1677-pp-off | fade-menu | cdddd | planes 16
+x4pro | single | x4pro-ssd1677-pp-off | gray-strips | cdgc | planes 11
 x4pro | single | x4pro-ssd1677-pp-off | idle | cddd | planes 13
 x4pro | single | x4pro-ssd1677-pp-off | lend-keep | cdddgc | planes 19
 x4pro | single | x4pro-ssd1677-pp-off | lend-keep-pushes | cddd | planes 13
@@ -1318,6 +1411,7 @@ x4pro | single | x4pro-ssd1677-pp-off | release | cdd | planes 10
 x4pro | single | x4pro-ssd1677-pp-off | release-all | cddd | planes 13
 x4pro | single | x4pro-ssd1677-pp-off | release-unseeded | cdd | planes 10
 x4pro | single | x4pro-ssd1677-pp-off | resync | cdccd | planes 18
+x4pro | single | x4pro-ssd1677-pp-off | sleep-wake | cdcd | planes 14
 x4pro | single | x4pro-ssd1677-pp-off | split | cddddd | planes 19
 x4pro | single | x4pro-ssd1677-pp-on | L1-abort-lsb | cddcd | planes 17
 x4pro | single | x4pro-ssd1677-pp-on | L1-abort-msb | cddcd | planes 18
@@ -1336,6 +1430,7 @@ x4pro | single | x4pro-ssd1677-pp-on | dark-lend | ccdddd | planes 20
 x4pro | single | x4pro-ssd1677-pp-on | during-refresh | cdd | planes 10
 x4pro | single | x4pro-ssd1677-pp-on | fade-lend | cddgcd | planes 19
 x4pro | single | x4pro-ssd1677-pp-on | fade-menu | cdddd | planes 16
+x4pro | single | x4pro-ssd1677-pp-on | gray-strips | cdgc | planes 11
 x4pro | single | x4pro-ssd1677-pp-on | idle | cddd | planes 13
 x4pro | single | x4pro-ssd1677-pp-on | lend-keep | cdddgc | planes 19
 x4pro | single | x4pro-ssd1677-pp-on | lend-keep-pushes | cddd | planes 13
@@ -1346,6 +1441,7 @@ x4pro | single | x4pro-ssd1677-pp-on | release | cdd | planes 10
 x4pro | single | x4pro-ssd1677-pp-on | release-all | cddd | planes 13
 x4pro | single | x4pro-ssd1677-pp-on | release-unseeded | cdd | planes 10
 x4pro | single | x4pro-ssd1677-pp-on | resync | cdccd | planes 18
+x4pro | single | x4pro-ssd1677-pp-on | sleep-wake | cdcd | planes 14
 x4pro | single | x4pro-ssd1677-pp-on | split | cddddd | planes 19
 x4pro | single | x4pro-uc8179 | L1-abort-lsb | cddcd | planes 12
 x4pro | single | x4pro-uc8179 | L1-abort-msb | cddcd | planes 13
@@ -1364,6 +1460,7 @@ x4pro | single | x4pro-uc8179 | dark-lend | ccdddd | planes 14
 x4pro | single | x4pro-uc8179 | during-refresh | cdd | planes 7
 x4pro | single | x4pro-uc8179 | fade-lend | cddgcd | planes 16
 x4pro | single | x4pro-uc8179 | fade-menu | cdddd | planes 11
+x4pro | single | x4pro-uc8179 | gray-strips | cdd | planes 7
 x4pro | single | x4pro-uc8179 | idle | cddd | planes 9
 x4pro | single | x4pro-uc8179 | lend-keep | cdddgc | planes 16
 x4pro | single | x4pro-uc8179 | lend-keep-pushes | cddd | planes 9
@@ -1374,6 +1471,7 @@ x4pro | single | x4pro-uc8179 | release | cdd | planes 7
 x4pro | single | x4pro-uc8179 | release-all | cddd | planes 9
 x4pro | single | x4pro-uc8179 | release-unseeded | cdd | planes 7
 x4pro | single | x4pro-uc8179 | resync | cdccd | planes 13
+x4pro | single | x4pro-uc8179 | sleep-wake | cdcd | planes 10
 x4pro | single | x4pro-uc8179 | split | cddddd | planes 13
 x4pro | single | x4pro-uc8279 | L1-abort-lsb | cddcd | planes 12
 x4pro | single | x4pro-uc8279 | L1-abort-msb | cddcd | planes 13
@@ -1392,6 +1490,7 @@ x4pro | single | x4pro-uc8279 | dark-lend | ccdddd | planes 14
 x4pro | single | x4pro-uc8279 | during-refresh | cdd | planes 7
 x4pro | single | x4pro-uc8279 | fade-lend | cddgcd | planes 16
 x4pro | single | x4pro-uc8279 | fade-menu | cdddd | planes 11
+x4pro | single | x4pro-uc8279 | gray-strips | cdd | planes 7
 x4pro | single | x4pro-uc8279 | idle | cddd | planes 9
 x4pro | single | x4pro-uc8279 | lend-keep | cdddgc | planes 16
 x4pro | single | x4pro-uc8279 | lend-keep-pushes | cddd | planes 9
@@ -1402,4 +1501,5 @@ x4pro | single | x4pro-uc8279 | release | cdd | planes 7
 x4pro | single | x4pro-uc8279 | release-all | cddd | planes 9
 x4pro | single | x4pro-uc8279 | release-unseeded | cdd | planes 7
 x4pro | single | x4pro-uc8279 | resync | cdccd | planes 13
+x4pro | single | x4pro-uc8279 | sleep-wake | cdcd | planes 10
 x4pro | single | x4pro-uc8279 | split | cddddd | planes 13

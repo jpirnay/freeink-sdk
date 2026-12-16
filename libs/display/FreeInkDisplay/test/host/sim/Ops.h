@@ -23,6 +23,7 @@ enum class OpKind : uint8_t {
   GrayPass,             // the overlay gray pass on the frame shown, then cleanupGrayscaleWithPreviousBuffer()
   GrayAbortLsb,         // ... abandoned before the LSB copy
   GrayAbortMsb,         // ... abandoned before the MSB copy
+  GrayStrips,           // ... the planes sent in 64-row strips (writeGrayscalePlaneStrip), where the board takes them
   GrayOverFrame,        // the pass that names its baseline: cleanupGrayscaleBuffers(frame)
   OnePassPage,          // beginOnePassMask() + displayOnePassFrame(); two passes where the mask is refused
   GrayFramePage,        // displayGrayscaleFrame() / triggerGrayscaleFrame()
@@ -44,17 +45,18 @@ enum class OpKind : uint8_t {
   Resync,               // requestResync(arg % 3), then a page FAST
   PowerOff,             // powerOffBetweenFrames()
   IdleCalls,            // I6: calls that change nothing, alone and inside a keep-lend
+  SleepWake,            // deepSleep(), begin() as a wake does, the page redrawn, HALF
   PowerDownOn,          // every later refresh asks for the power-down. Hand cases and --power-down only
   Count
 };
 inline const char* name(OpKind k) {
   static const char* const names[] = {
-      "PageFast",       "PageHalf",     "PageFull",          "PageFastAsync",   "PageFastDeferred",    "PageSplit",
-      "GrayPass",       "GrayAbortLsb", "GrayAbortMsb",      "GrayOverFrame",   "OnePassPage",         "GrayFramePage",
-      "Overlay",        "OverlaySync",  "BorrowQuiet",       "BorrowDraw",      "BorrowPushes",        "BorrowDuringRefresh",
-      "LendKeep",       "LendKeepPushes", "LendKeepUnknown", "LendWrite",       "ReleaseSession",      "ReleaseAll",
-      "BuildLend",      "SeedRed",      "InvertToggle",      "Resync",          "PowerOff",            "IdleCalls",
-      "PowerDownOn"};
+      "PageFast",            "PageHalf",     "PageFull",       "PageFastAsync",   "PageFastDeferred", "PageSplit",
+      "GrayPass",            "GrayAbortLsb", "GrayAbortMsb",   "GrayStrips",      "GrayOverFrame",    "OnePassPage",
+      "GrayFramePage",       "Overlay",      "OverlaySync",    "BorrowQuiet",     "BorrowDraw",       "BorrowPushes",
+      "BorrowDuringRefresh", "LendKeep",     "LendKeepPushes", "LendKeepUnknown", "LendWrite",        "ReleaseSession",
+      "ReleaseAll",          "BuildLend",    "SeedRed",        "InvertToggle",    "Resync",           "PowerOff",
+      "IdleCalls",           "SleepWake",    "PowerDownOn"};
   static_assert(sizeof(names) / sizeof(names[0]) == size_t(OpKind::Count), "one name per operation");
   return names[int(k)];
 }
@@ -108,6 +110,8 @@ class Runner {
       case OpKind::GrayAbortMsb:
       case OpKind::GrayOverFrame:
         return s.grayOverlaySupported();
+      case OpKind::GrayStrips:
+        return s.grayOverlaySupported() && s.d.supportsStripGrayscale();
       case OpKind::OnePassPage:
         return s.d.composesOnePassText();
       case OpKind::GrayFramePage:
@@ -172,6 +176,9 @@ class Runner {
         break;
       case OpKind::GrayAbortMsb:
         s.grayPassSequential(2);
+        break;
+      case OpKind::GrayStrips:
+        s.grayPassStrips();
         break;
       case OpKind::GrayOverFrame:
         s.grayPassOverFrame(false);
@@ -248,6 +255,9 @@ class Runner {
       case OpKind::PowerOff:
         s.d.powerOffBetweenFrames();
         s.settle("powerOffBetweenFrames", false);
+        break;
+      case OpKind::SleepWake:
+        s.sleepAndWake();
         break;
       case OpKind::IdleCalls:
         idleCalls();

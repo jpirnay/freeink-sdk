@@ -65,7 +65,8 @@ still reads. So a failure is the facade's or a driver's, not the sequence's: pus
 finishes, the trigger/complete split, the gray pass and its aborts, the gray frame, one-pass text, overlays through
 `restoreDisplayedFrame()` and `syncWriteBufferFromActive()`, borrows (quiet, drawing, pushing, during a refresh),
 `lendScratch`/`endScratchLend` both ways, release/realloc of the secondary and of all buffers, the build-storage lend,
-seeding, inversion, `requestResync`, `powerOffBetweenFrames`, and idle calls.
+seeding, inversion, `requestResync`, `powerOffBetweenFrames`, idle calls, and deep sleep with a wake (`begin()` again,
+then the page redrawn and pushed HALF, as after a boot).
 
 - **Hand cases** (`main.cpp`): Witch Reader #1067's L1 to L4 at the facade, and one case per contract a host leans on.
   The fixes `f351f092` (L1) and `b2a27d62` (L3, L4) name them.
@@ -169,7 +170,9 @@ for every device. A profile the stub gets wrong goes unseen here.
   VCOM, busy timing, or power sequencing. OTP waveform contents are in no sheet; what they do comes from the drivers'
   records and the device checks in the notes.
 - Not in the operations (the walks): window refreshes (`displayWindow`, `displayGrayscaleWindow`), the 16-level and
-  gray8 canvas paths, deep sleep and `begin()` again (the models do not lose RAM at a reset), accent planes, a failed
-  allocation. The capability contract calls the window and canvas entries and refuses allocations, once each per
+  gray8 canvas paths, accent planes, a failed allocation.
+- Deep sleep: no sheet says whether controller RAM survives it, and the models keep it. The wake pushes HALF first and
+  the facade drops its claims at `deepSleep()` and `begin()`, so a driver whose first push after a wake leaned on a
+  plane from before the sleep would pass here. The capability contract calls the window and canvas entries and refuses allocations, once each per
   state; it judges what they send and return, not the glass they leave.
 - Every refresh completes before the next call, except through the calls meant to overlap one.
