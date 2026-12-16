@@ -41,8 +41,9 @@ jobs:
       - name: Every runner listed
         run: python3 tools/test/run.py --check
 
+      # The display simulator has a job of its own (display-sim below): alone it takes most of a runner for minutes.
       - name: Host suites
-        run: python3 tools/test/run.py --require-all --sanitize on --jobs "$(nproc)"
+        run: python3 tools/test/run.py --require-all --sanitize on --jobs "$(nproc)" --exclude FreeInkDisplay:sim
 
       # libc++ includes less from one standard header in another than libstdc++ does, so a public header
       # that leans on libstdc++'s extras fails here and not under GCC.
@@ -58,4 +59,40 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: host-test-logs
+          path: .cache/host-tests/logs/
+
+  # The display simulator (libs/display/FreeInkDisplay/test/host/sim): 16 builds, each running its hand cases and
+  # walks under ASan/UBSan. Beside the host suites, so neither waits for the other's share of the runner.
+  display-sim:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.cache/ccache
+      CCACHE_MAXSIZE: 500M
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install ccache
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends ccache
+
+      - uses: actions/cache@v4
+        with:
+          path: .cache/ccache
+          key: display-sim-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: display-sim-${{ runner.os }}-
+
+      - name: Display simulator
+        run: python3 tools/test/run.py FreeInkDisplay:sim --require-all --sanitize on
+
+      - name: Compile cache statistics
+        if: always()
+        run: ccache --show-stats
+
+      - name: Suite log
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: display-sim-log
           path: .cache/host-tests/logs/
