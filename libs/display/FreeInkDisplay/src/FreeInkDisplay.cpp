@@ -1165,6 +1165,11 @@ void FreeInkDisplay::displayBufferAsyncNoShadow(RefreshMode mode) {
 }
 
 void FreeInkDisplay::displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool turnOffScreen) {
+  // An empty rectangle, or one that leaves the panel, is no refresh. The drivers used to decide: the SSD1677 sent
+  // nothing, the others a whole-panel FAST, and the facade had forgotten the frame on screen either way.
+  if (!w || !h || x >= getDisplayWidth() || y >= getDisplayHeight() || w > getDisplayWidth() - x ||
+      h > getDisplayHeight() - y)
+    return;
   forgetDisplayedFrame();
   cancelGrayscalePass();
   DisplayPmLock pmLock;

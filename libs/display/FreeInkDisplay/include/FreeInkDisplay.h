@@ -380,7 +380,8 @@ class FreeInkDisplay {
   // True when the runtime-selected panel is the Xteink X3 (X4 returns false).
   bool isX3Mode() const { return _panelSel == PanelSel::X3; }
 
-  // EXPERIMENTAL: Windowed update - display only a rectangular region
+  // EXPERIMENTAL: Windowed update - display only a rectangular region. An empty rectangle, or one that leaves the
+  // panel, does nothing.
   void displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool turnOffScreen = false);
   // Replace the rectangle with B/W framebuffer pixels while retaining the grayscale outside it.
   // Returns false without repainting when the driver cannot preserve the visible frame.
