@@ -267,7 +267,8 @@ class FreeInkDisplay {
   // SSD2677, the SSD1677, the Murphy's UC8253); a no-op on the others. Call
   // under the same bus/render lock as drawing, after ALL grayscale uploads and
   // cleanup. Completes pending refreshes, then powers down analog circuitry,
-  // not RAM.
+  // not RAM. Where a FAST diffs against the controller's previous-frame plane, that plane no longer counts as the
+  // frame on the glass (oldPlaneCurrent()): the SSD1677's power-down undoes a RAM ping-pong swap.
   void powerOffBetweenFrames();
   // Starts powering the panel up for a refresh the host is about to draw, without waiting: the controller's power-on
   // runs while the host renders, and the refresh's first write waits out what is left of it. Nothing while a refresh

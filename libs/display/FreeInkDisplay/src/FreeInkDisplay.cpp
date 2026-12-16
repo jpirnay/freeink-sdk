@@ -631,7 +631,6 @@ void FreeInkDisplay::returnBuildStorage() {
   _shadowValid = false;
 }
 
-#ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
 namespace {
 // The driver says its FAST without a previous frame diffs against the previous-frame plane.
 bool fastDiffsOldPlane(const PanelDriver* driver) {
@@ -648,6 +647,7 @@ bool fastDiffsOldPlane(const PanelDriver* driver) {
 }
 }  // namespace
 
+#ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
 // Secondary-buffer release/realloc is available on every dual-buffer build, not
 // just PSRAM ones: CrossPoint's C3 (no PSRAM) lends the ~48-52 KB secondary
 // buffer out of internal DRAM during chapter compilation. allocFrameBufferStorage()
@@ -888,8 +888,10 @@ void FreeInkDisplay::powerOffBetweenFrames() {
   DisplayPmLock pmLock;
   waitRefreshComplete();
   _driver->powerOffBetweenFrames(_bus);
-  // The X4's planes may have changed places (Ssd1677Driver::powerOffAfterRefresh()): the next FAST loads RED again.
-  if (_driver->oldPlaneFollowsRefresh()) _oldPlaneCurrent = false;
+  // A power-down puts the planes RAM ping-pong swapped back in their first order
+  // (Ssd1677Driver::powerOffAfterRefresh()), so the plane a FAST diffs against may hold the frame before. Only the X4
+  // reads whether ping-pong is on: forget the plane wherever a FAST reads it, not only where ping-pong reads on.
+  if (fastDiffsOldPlane(_driver) || _driver->oldPlaneFollowsRefresh()) _oldPlaneCurrent = false;
 }
 
 void FreeInkDisplay::beginPowerOn() {
