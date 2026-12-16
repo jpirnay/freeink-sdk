@@ -29,6 +29,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[4]
@@ -120,8 +121,8 @@ class Build:
         self.out = root / f"obj-{flavour}-{self.buffers}"
         self.flags = ["-std=c++17", "-O1", "-g", "-w", *SANITIZERS, "-DARDUINO=1",
                       f"-DSIM_FLAVOUR_{flavour.upper()}=1", *defines, *features(root),
-                      "-I" + str(SIM / "stubs"), "-I" + str(root), "-I" + str(root / "include"), "-I" + str(SIM),
                       *[f"-DSIM_DRIVER_{driver.upper()}=1" for driver in drivers],
+                      "-I" + str(SIM / "stubs"), "-I" + str(root), "-I" + str(root / "include"), "-I" + str(SIM),
                       "-I" + str(root / "src")]
         if single:
             self.flags.append("-DEINK_DISPLAY_SINGLE_BUFFER_MODE=1")
@@ -167,6 +168,19 @@ def run(build: Build, rest: list):
     done = subprocess.run([str(build.exe), *rest], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                           errors="replace")
     return done.returncode, done.stdout
+
+
+def sanitizer_findings(lines: list) -> list:
+    """The first lines of every sanitizer finding: what it was and where. A leak report lists one finding per
+    allocation site, and the tail of the output shows only the last."""
+    found = []
+    for i, line in enumerate(lines):
+        text = line.lstrip()
+        if "runtime error:" in text:
+            found.append(line)
+        elif ("Sanitizer:" in text and "ERROR" in text) or text.startswith(("Direct leak", "Indirect leak")):
+            found += lines[i:i + 5]
+    return found[:80]
 
 
 FAILURE = re.compile(r"^(CASE .*\| FAIL \||SELFTEST .*\| MISSED \||WALK .*\| failed [1-9]|SHRUNK |REPLAY .*\| FAIL)")
@@ -234,6 +248,7 @@ def main() -> int:
     stage(sdk, root)
     cxx = os.environ.get("CXX", "c++")
     builds = [Build(root, f, m == "single") for f in flavours for m in modes]
+    started = time.monotonic()
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         errors = [e for e in pool.map(lambda job: compile_object(cxx, *job),
                                       [(b, s) for b in builds for s in b.sources]) if e]
@@ -246,7 +261,9 @@ def main() -> int:
         if args.build_only:
             print(f"display sim: {len(builds)} builds")
             return 0
+        built = time.monotonic()
         results = list(pool.map(lambda b: (b, *run(b, args.rest)), builds))
+    print(f"display sim: built in {built - started:.0f} s, ran in {time.monotonic() - built:.0f} s")
 
     failed, costs_differ = 0, False
     for build, code, output in results:
@@ -258,7 +275,7 @@ def main() -> int:
         for line in lines if args.verbose else bad:
             print("  " + line)
         if code != 0 and not bad:
-            print("  " + "\n  ".join(lines[-15:]))
+            print("  " + "\n  ".join(sanitizer_findings(lines) or lines[-15:]))
         failed += code != 0
 
     if args.bless:
