@@ -42,7 +42,7 @@ class FrontlightManager {
   //                          level, so it is correct on active-low lights too,
   //                          and covers the PM1 path that has no ESP pad at all.
   //   park()/releaseOnWake() LEDC boards built with FREEINK_FRONTLIGHT_LS. Also
-  //                          hands back the RC_FAST KEEP_ALIVE clock that keeps
+  //                          hands back the KEEP_ALIVE clock that keeps
   //                          LIGHT sleep shallow, which is not a deep-sleep
   //                          concern and is not what the other one does.
 
@@ -78,6 +78,18 @@ class FrontlightManager {
   // holds unconditionally before driving for this reason.
   void releaseOnWake();
 #endif
+
+  // True when a lit light goes on shining, unflickering, while the chip is in
+  // light sleep: an LEDC light built with FREEINK_FRONTLIGHT_LS whose channels
+  // begin() attached. Without the flag light sleep stops the PWM, so a caller
+  // that halts the chip must ask this before it does so with the light on.
+  bool litThroughLightSleep() const {
+#ifdef FREEINK_FRONTLIGHT_LS
+    return _lsAttachOk;
+#else
+    return false;
+#endif
+  }
 
   // Warm/cool mix, 0 = fully cool, 100 = fully warm, 50 = neutral. Only meaningful on a
   // two-channel board (hasColorTemperature()); a no-op on single-channel frontlights.
@@ -148,15 +160,16 @@ class FrontlightManager {
 #endif
 #endif
 #ifdef FREEINK_FRONTLIGHT_LS
-  // Keep RC_FAST powered through light sleep only while the light is actually
-  // lit. The LEDC driver's KEEP_ALIVE config pins RC_FAST (and the digital
-  // domain at its higher sleep bias) for every light-sleep window from boot;
+  // Keep the PWM's clock (RC_FAST, or the crystal for a profile RC_FAST cannot
+  // drive) powered through light sleep only while the light is actually lit. The
+  // LEDC driver's KEEP_ALIVE config pins that clock (and the digital domain at
+  // its higher sleep bias) for every light-sleep window from boot;
   // begin() cancels that via the refcounted sleep sub-mode API and apply()
   // re-arms it on 0<->nonzero total-duty transitions, so dark idle sleeps at
   // full depth.
   void updateLsKeepAlive(bool lit);
   bool _lsAttachOk = false;        // both channel attaches succeeded (refcount is balanced)
-  bool _lsKeepAliveArmed = false;  // our own +1 on the RC_FAST sleep sub-mode is active
+  bool _lsKeepAliveArmed = false;  // our own +1 on the clock's sleep sub-mode is active
   bool _lsParked = false;          // park() has driven + held the frontlight pads LOW
 #endif
 
