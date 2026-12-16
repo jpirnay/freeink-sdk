@@ -373,8 +373,8 @@ def run_one(item: Compile, compiler: list[str], workdir: Path, pch: list[str]) -
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("kinds", nargs="*", choices=("alone", "device", "env", "cap"), default=[],
-                        help="which checks (default: all)")
+    # No `choices`: Python 3.12 checks an empty nargs="*" default against them and refuses it.
+    parser.add_argument("kinds", nargs="*", metavar="{alone,device,env,cap}", help="which checks (default: all)")
     parser.add_argument("--cxx", default=os.environ.get("CXX", "c++"), help="the compiler (default: $CXX or c++)")
     parser.add_argument("--stdlib", choices=("libstdc++", "libc++"), help="clang's standard library")
     parser.add_argument("--jobs", "-j", type=int, default=os.cpu_count() or 4)
@@ -385,7 +385,11 @@ def main() -> int:
                              "$HOST_TESTS_CHANGED_SINCE, which run.py --changed-since sets); the rest runs whole")
     args = parser.parse_args()
 
-    kinds = set(args.kinds or ("alone", "device", "env", "cap"))
+    every = ("alone", "device", "env", "cap")
+    unknown = [k for k in args.kinds if k not in every]
+    if unknown:
+        parser.error(f"unknown check {unknown[0]!r}: choose from {', '.join(every)}")
+    kinds = set(args.kinds or every)
     compiler = [args.cxx] + ([f"-stdlib={args.stdlib}"] if args.stdlib else [])
     start = time.monotonic()
     failed = []
