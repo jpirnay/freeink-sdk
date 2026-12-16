@@ -2861,6 +2861,29 @@ static void testPowerDownAfterKeptFast() {
 #endif
 }
 
+// A power-off between frames on a panel with RAM ping-pong on that the driver never read: only the X4 reads it, not the
+// X4 Pro, the X4 Classic or the Sticky. A FAST swapped the planes, a seed then made RED the glass, and the power-down
+// puts the planes back in their first order (replaySsd1677()): with two buffers RED then holds the frame before. The
+// facade cannot see the swap, so it forgets the plane in either mode, and a FAST with no host frame does not diff
+// against it.
+static void testIdlePowerOffUnreadPingPong() {
+  const auto before = frame(191), shown = frame(192), next = frame(193);
+  X4Rig x4;            // the driver takes ping-pong as off, as on every board but the X4
+  x4.pingPong = true;  // and the panel has it on
+  x4.push(before, FreeInkDisplay::HALF_REFRESH);
+  x4.push(shown, FreeInkDisplay::FAST_REFRESH);
+  x4.display.syncRedRamFromFrameBuffer();
+  assert(x4.oldPlaneCurrent());
+  x4.display.powerOffBetweenFrames();
+  assert(!x4.oldPlaneCurrent());
+#ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
+  assert(x4.display.releaseSecondaryBuffer());  // the next FAST has no host frame
+  x4.push(next, FreeInkDisplay::FAST_REFRESH);
+  expectBaseline(x4.replay(), next, false);
+  assert(x4.display.reallocSecondaryBuffer());
+#endif
+}
+
 // Upstream's bounds test for the facade's windowed gray update, on a driver that offers one: this fork's
 // UC8179 keeps its single push and does not take upstream's window update (resync 2026-11-27).
 class WindowDriver : public BwOnlyDriver {
@@ -3664,5 +3687,6 @@ int main(int argc, char** argv) {
 #endif
   testTrustRamPingPong();
   testPowerDownAfterKeptFast();
+  testIdlePowerOffUnreadPingPong();
   std::puts("Pro plane bytes, transaction counts, clean refreshes, power state and async frame ownership passed");
 }
