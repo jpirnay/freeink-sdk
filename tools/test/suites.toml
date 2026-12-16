@@ -7,6 +7,7 @@
 # needs   what the runner needs and run.py checks before starting it: a program on PATH ("zip"), a Python
 #         module ("py:PIL"), an environment variable ("env:NAME"), or "posix" (it does not run on Windows).
 #         A suite missing one is SKIPPED and never started; `note` says why, where that is not obvious.
+# watches files that select the suite for --changed-since besides its own library (fnmatch: * spans folders).
 #
 # A new runner (libs/*/*/test/host/run*.sh or run*.py) needs an entry here: `run.py --check` fails without one.
 
@@ -278,3 +279,9 @@ expect = "checks, 0 failed"
 id = "tools:ed047tc2-waveform"
 cmd = ["python", "tools/test_gen_ed047tc2_waveform.py"]
 expect = "OK"
+
+[[suite]]
+id = "tools:build-matrix"
+cmd = ["python", "tools/test/build_matrix.py"]
+expect = "build matrix: all"
+watches = ["libs/*/include/*", "platformio.sample.ini"]
