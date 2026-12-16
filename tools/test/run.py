@@ -309,6 +309,8 @@ def github(results: list[Result], wall: float, budget: float, suite_budget: floa
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("names", nargs="*", help="suite ids, libraries or areas (default: every suite)")
+    parser.add_argument("--exclude", action="append", default=[], metavar="NAME",
+                        help="leave out these suites, libraries or areas (repeatable): CI runs one in its own job")
     parser.add_argument("--changed-since", metavar="REF",
                         help="only the suites a change since REF (and in the working tree) can affect")
     parser.add_argument("--list", action="store_true", help="list the suites and exit")
@@ -335,6 +337,9 @@ def main() -> int:
         return 1 if problems else 0
 
     chosen = select(suites, args.names)
+    if args.exclude:
+        left_out = select(suites, args.exclude)
+        chosen = [s for s in chosen if s not in left_out]
     if args.changed_since:
         files = changed_files(args.changed_since)
         if files is not None:
