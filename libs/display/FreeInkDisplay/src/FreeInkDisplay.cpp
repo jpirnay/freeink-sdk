@@ -1241,10 +1241,12 @@ bool FreeInkDisplay::displayLabFrame(const uint8_t* bw, const uint8_t* red, cons
   cancelGrayscalePass();
   DisplayPmLock pmLock;
   syncPendingAsync();
+  // False where the driver has no lab path, before it sends anything: the panel and the facade's record stand.
+  if (!_driver->displayLabFrame(_bus, bw, red, lut)) return false;
   forgetDisplayedFrame();
   _shadowValid = false;
   _oldPlaneCurrent = false;
-  return _driver->displayLabFrame(_bus, bw, red, lut);
+  return true;
 }
 
 void FreeInkDisplay::displayOnePassFrame(RefreshMode mode, bool turnOffScreen) {
@@ -1347,12 +1349,13 @@ bool FreeInkDisplay::displayGray8Canvas(RefreshMode mode, bool turnOffScreen) {
   if (_inverted || _inversionDirty || !_driver) return false;
   DisplayPmLock pmLock;
   syncPendingAsync();
+  // Refused: the driver sent nothing (PanelDriver::displayGray8Canvas), so the glass still shows the frame
+  // frameBufferActive holds, and the shadow and the RED baseline still describe it.
+  if (!_driver->displayGray8Canvas(_bus, toInternal(mode), turnOffScreen)) return false;
   // The frame came from the canvas, not from frameBuffer, so neither the shadow
   // nor the RED baseline describes what is on the panel any more.
   _shadowValid = false;
   _oldPlaneCurrent = false;
-  // Refused: the glass still shows the frame frameBufferActive holds, so that copy stays.
-  if (!_driver->displayGray8Canvas(_bus, toInternal(mode), turnOffScreen)) return false;
   forgetDisplayedFrame();
   // No swapBuffers(), for the same reason displayGrayscaleFrame() omits it: the
   // driver diffs against its own panel buffer and never reads `prev`, so a swap
@@ -1644,10 +1647,12 @@ bool FreeInkDisplay::displayGray16Image(const uint8_t* levels, RefreshMode mode,
   cancelGrayscalePass();
   DisplayPmLock pmLock;
   syncPendingAsync();
+  // Refused (no memory for the planes, say): nothing was sent, so what the facade knows of the panel stands.
+  if (!_driver->displayGray16Image(_bus, levels, toInternal(mode), turnOffScreen)) return false;
   _shadowValid = false;
   _oldPlaneCurrent = false;
   forgetDisplayedFrame();  // a picture from `levels`, which no host buffer holds
-  return _driver->displayGray16Image(_bus, levels, toInternal(mode), turnOffScreen);
+  return true;
 }
 
 bool FreeInkDisplay::beginGray16Text(const uint8_t* base, const uint8_t* soft) {
