@@ -28,7 +28,8 @@ and are rebuilt per object when what that object reads changes. A first build ta
 no sanitizers), a run with nothing to build about 26 s, and a run after one edited driver or the facade about 35 s.
 
 Arguments after `--` go to the simulator: `--walks N` (default 50), `--len L` (14), `--seed S` (1067), `--board SUBSTR`,
-`--no-cases`, `--power-down` (every walk starts with `PowerDownOn`), `--trace CASE`, `--replay SEQ`, `--shrinks N`.
+`--no-cases` (no self-tests and hand cases), `--no-contract` (no capability contract), `--power-down` (every walk starts
+with `PowerDownOn`), `--trace CASE`, `--replay SEQ`, `--shrinks N`. `--no-cases --walks 0` runs the contract alone.
 `run_sim.py --verbose` prints every line, not only failures.
 
 ## The checks
@@ -102,9 +103,9 @@ rules:
 | `gray8-canvas` | `borrowGray8Canvas()`, `displayGray8Canvas()` | a canvas lent where `grayLevels()` is above 4 and only there; the loan sends nothing; then Push or Refuse |
 | `gray16-no-memory`, `gray8-canvas-no-memory` | the same with every PSRAM allocation refused | Report (`2ec95814`) |
 | `one-pass-mask` | `beginOnePassMask()`, `displayOnePassFrame()` | null is allowed (the frame on screen not known) and is a Refuse; a mask ends in a refresh |
-| `base-overlay`, `base-absolute` | `displayGrayscaleBase(mode)` and the pass it opens | Push or Refuse by `grayscaleCapabilities(mode)`; a Combined base refreshes at `displayGrayBuffer()` |
+| `base-overlay`, `base-absolute` | `displayGrayscaleBase(mode)` and the pass it opens, after B/W pages and inverted (a host cleans a gray image up first) | Push or Refuse by `grayscaleCapabilities(mode)`; a Combined base refreshes at `displayGrayBuffer()` |
 | `gray-pass-refused` | a host's overlay pass where the answer is no | no refresh, the glass keeps its page (`f7efc61b`) |
-| `lab-frame` | `displayLabFrame()` | Report |
+| `lab-frame` | `displayLabFrame()`, after B/W pages and inverted | Report |
 
 A line per check, `CONTRACT <board> | <state> | <check> | ok/FAIL/allowed | <answer> | <what broke>`. A deviation
 that is deliberate goes in `allowances()` with its reason and prints `allowed`; there is none.

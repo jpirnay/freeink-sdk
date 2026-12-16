@@ -125,8 +125,7 @@ class Contract {
   bool reach(State st) {
     s.draw(s.page(1));
     s.displayBuffer(Mode::Half);
-    r.run({OpKind::PageFast, 1});
-    r.run({OpKind::PageFast, 2});
+    r.run({OpKind::PageFast, 1});  // a FAST behind it: the differential path, where a driver has one
     switch (st) {
       case State::Pages:
         break;
@@ -406,6 +405,7 @@ struct Answers {
 struct Check {
   bool (*applies)(const Answers&);
   std::function<ContractLine(Contract&)> run;
+  bool afterGray = true;  // also in the two gray states; the typed base and the lab frame follow a cleanup instead
 };
 
 struct BoardContract {
@@ -416,24 +416,25 @@ inline BoardContract runContract(const BoardFactory& make) {
   using freeink::GrayscaleMode;
   using C = Contract;
   auto always = [](const Answers&) { return true; };
-  // The ones that refuse on most boards first: they leave the device for the next.
+  // The ones that refuse on most boards first, as they leave the device to the next; those that push on most last,
+  // as the last needs no fresh device after it.
   const std::vector<Check> checks = {
       {always, [](C& c) { return c.descriptors(); }},
       {always, [](C& c) { return c.grayscaleWindowBad(); }},
       {always, [](C& c) { return c.retainedOverlayBad(); }},
       {always, [](C& c) { return c.windowBad(); }},
       {always, [](C& c) { return c.grayscaleWindow(); }},
+      {always, [](C& c) { return c.retainedOverlay(false); }},
+      {always, [](C& c) { return c.retainedOverlay(true); }},
       {always, [](C& c) { return c.gray16(false); }},
       {always, [](C& c) { return c.gray8Canvas(false); }},
       {[](const Answers& a) { return a.gray16; }, [](C& c) { return c.gray16(true); }},
       {[](const Answers& a) { return a.canvas; }, [](C& c) { return c.gray8Canvas(true); }},
       {[](const Answers& a) { return !a.overlay; }, [](C& c) { return c.grayPassRefused(); }},
-      {always, [](C& c) { return c.retainedOverlay(false); }},
-      {always, [](C& c) { return c.retainedOverlay(true); }},
+      {always, [](C& c) { return c.grayscaleBase(GrayscaleMode::Overlay); }, false},
+      {always, [](C& c) { return c.grayscaleBase(GrayscaleMode::Absolute); }, false},
+      {always, [](C& c) { return c.labFrame(); }, false},
       {always, [](C& c) { return c.onePassMask(); }},
-      {always, [](C& c) { return c.grayscaleBase(GrayscaleMode::Overlay); }},
-      {always, [](C& c) { return c.grayscaleBase(GrayscaleMode::Absolute); }},
-      {always, [](C& c) { return c.labFrame(); }},
   };
   BoardContract result;
   for (State st : kStates) {
@@ -443,8 +444,9 @@ inline BoardContract runContract(const BoardFactory& make) {
     const Answers answers{d.supportsGray16Image(), d.grayLevels() > 4,
                           d.grayscaleCapabilities(GrayscaleMode::Overlay).supported()};
     result.answers.push_back({st, device->contract->answers()});
+    const bool gray = st == State::GrayOverlay || st == State::GrayAbsolute;
     for (const Check& check : checks) {
-      if (!check.applies(answers)) continue;
+      if (!check.applies(answers) || (gray && !check.afterGray)) continue;
       if (device->contract->dirty) {
         device.reset();  // one driver singleton at a time
         device = std::make_unique<Device>(make, st);

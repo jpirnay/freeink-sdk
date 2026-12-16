@@ -272,7 +272,7 @@ def main() -> int:
     if any(m not in ("dual", "single") for m in modes):
         parser.error("--buffers takes dual, single or both")
     sdk = Path(args.sdk).resolve()
-    selective = {"--board", "--no-cases", "--replay", "--trace"} & set(args.rest)
+    selective = {"--board", "--no-cases", "--no-contract", "--replay", "--trace"} & set(args.rest)
     compare = not (args.no_costs or selective or sdk != ROOT or args.build_only)
     if args.bless and (selective or sdk != ROOT):
         parser.error("--bless takes a full run of this tree")
