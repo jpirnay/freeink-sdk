@@ -45,7 +45,7 @@ enum class OpKind : uint8_t {
   Resync,               // requestResync(arg % 3), then a page FAST
   PowerOff,             // powerOffBetweenFrames()
   IdleCalls,            // I6: calls that change nothing, alone and inside a keep-lend
-  SleepWake,            // deepSleep(), begin() as a wake does, the page redrawn, HALF
+  SleepWake,            // deepSleep(), begin() as a wake does, the page redrawn, HALF. Hand cases only
   PowerDownOn,          // every later refresh asks for the power-down. Hand cases and --power-down only
   Count
 };

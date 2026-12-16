@@ -358,8 +358,12 @@ int main(int argc, char** argv) {
                   : s.d._bus.spiHz <= limit ? "ok"
                   : fast                    ? (std::string("allowed: ") + fast->reason).c_str()
                                             : "FAIL");
+      // Not in the walks: PowerDownOn (a mode, not a call), and SleepWake. A device wakes by rebooting into a fresh
+      // facade, so a wake in the middle of a lend or a pass is a sequence no host makes; the sleep-wake hand case runs
+      // it on every board. It also cost the sanitizer build about 27 s of the CI run, as much as all the rest of T5.
       for (int k = 0; k < int(OpKind::Count); ++k)
-        if (OpKind(k) != K::PowerDownOn && probe.supported(OpKind(k))) kinds.push_back(OpKind(k));
+        if (OpKind(k) != K::PowerDownOn && OpKind(k) != K::SleepWake && probe.supported(OpKind(k)))
+          kinds.push_back(OpKind(k));
     }
     ++ran;
     std::set<std::string> assumed;

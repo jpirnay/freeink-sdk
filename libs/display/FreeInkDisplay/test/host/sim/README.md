@@ -66,8 +66,9 @@ still reads. So a failure is the facade's or a driver's, not the sequence's: pus
 finishes, the trigger/complete split, the gray pass and its aborts, the gray frame, one-pass text, overlays through
 `restoreDisplayedFrame()` and `syncWriteBufferFromActive()`, borrows (quiet, drawing, pushing, during a refresh),
 `lendScratch`/`endScratchLend` both ways, release/realloc of the secondary and of all buffers, the build-storage lend,
-seeding, inversion, `requestResync`, `powerOffBetweenFrames`, idle calls, and deep sleep with a wake (`begin()` again,
-then the page redrawn and pushed HALF, as after a boot).
+seeding, inversion, `requestResync`, `powerOffBetweenFrames`, and idle calls. Deep sleep with a wake (`begin()` again,
+then the page redrawn and pushed HALF, as after a boot) runs in its hand case only: a device wakes by rebooting into a
+fresh facade, so the walks do not chain it with other calls.
 
 - **Hand cases** (`main.cpp`): Witch Reader #1067's L1 to L4 at the facade, and one case per contract a host leans on.
   The fixes `f351f092` (L1) and `b2a27d62` (L3, L4) name them.
