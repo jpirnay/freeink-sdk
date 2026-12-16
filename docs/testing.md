@@ -4,6 +4,43 @@ Run these commands from the repository root. Host tests use production code
 with desktop adapters or hardware stubs; they do not require a device or PlatformIO.
 You need a C/C++ compiler with C++17 support, Python 3, and a POSIX shell.
 
+## Running the suites
+
+```sh
+python3 tools/test/run.py                                    # every suite, in parallel
+python3 tools/test/run.py --changed-since origin/witchhunt   # the suites your change can affect
+python3 tools/test/run.py FreeInkDisplay font                # by suite id, library or area
+python3 tools/test/run.py --list                             # the suites, their needs, the libraries they build
+```
+
+`tools/test/run.py` (Python 3.11 or newer) runs the runners that `tools/test/suites.toml` lists, several at
+once, each in its own `TMPDIR`. A suite ends PASS; FAIL (the runner exited non-zero); ERROR (it timed out,
+or exited 0 without the success line the manifest gives it, so it tested nothing); or SKIP (a program,
+Python module, environment variable or platform in its `needs` is missing, and the runner was not started).
+Logs go to `.cache/host-tests/logs/`. Where ccache is installed (Linux, macOS), every runner's compiler goes
+through it. Where ASan/UBSan do not link (MinGW), the runners get `SANITIZERS=` and build without them.
+
+`--changed-since REF` picks a suite when the change, committed since `REF` or in the working tree, touches
+its library or a library its runner names (see `--list`). A change to `tools/test/` picks every suite.
+
+On Windows, run it from Git Bash with MSYS2's UCRT64 `bin` on `PATH`. Six suites skip there, each with its
+reason: FreeInkBook, CatalogList, Rtc and BleKeyboardHost need a POSIX host; ProgressiveJpeg needs `cjpeg`,
+`djpeg` and Pillow; the record-reservation harness needs `WOLFSSL_INTERNAL_SOURCE`.
+
+CI (`.github/workflows/host-tests.yml`) runs every suite on Ubuntu on every pull request and push to
+`witchhunt`, the runners that use ASan/UBSan with them, and with `--require-all`: a skip fails the run unless
+`ci_allowed_skips` lists it.
+
+Time limits, in `suites.toml`: the whole run should take at most 5 minutes in CI, and one suite at most a
+minute. Over either, run.py warns, and CI shows a warning. They keep the suites you touched under a minute
+locally (on an 8-core Windows machine: font 23 s, display 38 s, hardware 43 s, network 14 s; everything
+98 s). Compiling is nearly all of a suite's time: build independent variants in parallel, as `run_pro.py`
+and the FreeInkFont runners do (`jobs.sh`).
+
+A new runner (`libs/<area>/<Library>/test/host/run*.sh` or `run*.py`) needs an entry in `suites.toml` with
+the line it prints on success; `run.py --check`, the first CI step, fails without one. A runner that adds
+sanitizers reads them from `SANITIZERS`, with its own flags as the default when the variable is unset.
+
 ## Serial transport
 
 ```sh

@@ -11,12 +11,15 @@ FONT_FIXTURE="$SDK_ROOT/libs/book/FreeInkBook/test/fixtures/fonts/DejaVuSans.ttf
 INCLUDES="-I$FONT_ROOT/include -I$FONT_ROOT/../FreeInkOpenType/include -I$FONT_ROOT/third_party/freetype/include -I$FONT_ROOT/third_party/stb"
 # Overridable where the sanitizers do not link (MinGW): SANITIZERS= CC=gcc CXX=g++ sh <this script>
 SANITIZERS=${SANITIZERS-'-fsanitize=address,undefined -fno-omit-frame-pointer'}
+# FreeType's files compile in the background, at most JOBS at once (jobs.sh).
+. "$SCRIPT_DIR/jobs.sh"
 
 for source in "$FONT_ROOT"/src/freetype/*.c; do
   object="$BUILD_DIR/$(basename "$source" .c).o"
   # shellcheck disable=SC2086
-  ${CC:-cc} -std=c11 $INCLUDES $SANITIZERS -c "$source" -o "$object"
+  start_job ${CC:-cc} -std=c11 $INCLUDES $SANITIZERS -c "$source" -o "$object"
 done
+wait_jobs
 
 # shellcheck disable=SC2086
 ${CXX:-c++} -std=c++17 $INCLUDES $SANITIZERS \

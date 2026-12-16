@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """Check production EPDiy refresh selection without panel hardware."""
+import os
 from pathlib import Path
 import subprocess
 import tempfile
+
+# Unset: ASan and UBSan. Empty where they do not link (MinGW): SANITIZERS= python <this script>
+SANITIZERS = os.environ.get("SANITIZERS", "-fsanitize=address,undefined").split()
+
 root=Path(__file__).resolve().parents[2]
 source=(root/'src/driver/EpdiyDriver.cpp').read_text()
 a=source.index('void EpdiyDriver::display(')
@@ -79,5 +84,5 @@ int main() {
 code='#include <initializer_list>\n'+code
 with tempfile.TemporaryDirectory(prefix='epdiy-policy-') as tmp:
  p=Path(tmp);(p/'test.cpp').write_text(code)
- subprocess.run(['c++','-std=c++17','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',str(p/'test.cpp'),'-o',str(p/'test')],check=True)
+ subprocess.run(['c++','-std=c++17','-Wall','-Wextra','-Werror',*SANITIZERS,str(p/'test.cpp'),'-o',str(p/'test')],check=True)
  subprocess.run([str(p/'test')],check=True)

@@ -9,6 +9,9 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+# Unset: ASan and UBSan. Empty where they do not link (MinGW): SANITIZERS= python <this script>
+SANITIZERS = os.environ.get("SANITIZERS", "-fsanitize=address,undefined").split()
+
 ROOT = Path(__file__).resolve().parents[2]
 source = (ROOT / 'src/SecureClient.cpp').read_text()
 wolf = Path(os.environ['WOLFSSL_INTERNAL_SOURCE']).read_text()
@@ -189,7 +192,7 @@ with tempfile.TemporaryDirectory(prefix='record-reservation-') as tmp:
             method = 'void SecureClient::reserveFullRecord() {}' if baseline else function(source, 'void SecureClient::reserveFullRecord()')
             (tmp / 'test.cpp').write_text(harness + functions + cleanup + state + method + function(source, 'void SecureClient::stop()') + checks)
             subprocess.run(['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-pthread',
-                            '-fsanitize=address,undefined', '-DFREEINK_WOLFSSL_RETAIN_INPUT_BUFFER',
+                            *SANITIZERS, '-DFREEINK_WOLFSSL_RETAIN_INPUT_BUFFER',
                             '-DFREEINK_WOLFSSL_RELEASE_EMPTY_INPUT_BUFFER', f'-DWOLFSSL_GENERAL_ALIGNMENT={alignment}',
                             *(['-DBASELINE'] if baseline else []), str(tmp / 'test.cpp'), '-o', str(tmp / 'test')], check=True)
             subprocess.run([str(tmp / 'test')], check=True)

@@ -7,8 +7,10 @@ before calling any of them done.
   [docs/adding-a-touch-controller.md](docs/adding-a-touch-controller.md). A missed
   step can build cleanly and ship a touchscreen that does nothing.
 - **New device (any)**: see "Adding a new device" in [README.md](README.md).
-- **Host tests**: [docs/testing.md](docs/testing.md). Run the suites for every
-  library you touched, plus the suites that compile `BoardConfig.h` when you edit it.
+- **Host tests**: [docs/testing.md](docs/testing.md). Run the suites your change
+  can affect, `python3 tools/test/run.py --changed-since origin/witchhunt` (it
+  picks the suites that compile `BoardConfig.h` when you edit it). A new runner
+  needs an entry in `tools/test/suites.toml`.
 
 ## Flash size: unused features must cost nothing
 
