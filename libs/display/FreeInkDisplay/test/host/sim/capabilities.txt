@@ -1,0 +1,201 @@
+# What the facade answers on each board in each state the capability contract reaches (sim/Contract.h): a
+# capability a change gains or loses shows here. The Sticky lost absolute grayscale once and no test saw it
+# (70102f0c). Review the change, then
+#   python libs/display/FreeInkDisplay/test/host/run_sim.py --bless
+# flavour | buffers | board | state | answers
+c3 | dual | x3-uc8253 | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips | absolute planes separate strips | direct planes combined strips
+c3 | dual | x3-uc8253 | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips | absolute planes separate strips | direct planes combined strips
+c3 | dual | x3-uc8253 | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+c3 | dual | x3-uc8253 | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips | absolute planes separate strips | direct planes combined strips
+c3 | dual | x3-uc8279 | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips | absolute planes separate strips | direct planes combined strips
+c3 | dual | x3-uc8279 | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips | absolute planes separate strips | direct planes combined strips
+c3 | dual | x3-uc8279 | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+c3 | dual | x3-uc8279 | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips | absolute planes separate strips | direct planes combined strips
+c3 | dual | x4-ssd1677-pp-off | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+c3 | dual | x4-ssd1677-pp-off | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+c3 | dual | x4-ssd1677-pp-off | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+c3 | dual | x4-ssd1677-pp-off | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+c3 | dual | x4-ssd1677-pp-otp | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+c3 | dual | x4-ssd1677-pp-otp | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+c3 | dual | x4-ssd1677-pp-otp | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+c3 | dual | x4-ssd1677-pp-otp | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+c3 | dual | x4-ssd1677-pp-set | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+c3 | dual | x4-ssd1677-pp-set | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+c3 | dual | x4-ssd1677-pp-set | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+c3 | dual | x4-ssd1677-pp-set | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+c3 | dual | x4-ssd1677-pp-unread | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+c3 | dual | x4-ssd1677-pp-unread | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+c3 | dual | x4-ssd1677-pp-unread | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+c3 | dual | x4-ssd1677-pp-unread | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+c3 | dual | x4-uc8179 | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+c3 | dual | x4-uc8179 | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+c3 | dual | x4-uc8179 | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+c3 | dual | x4-uc8179 | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+c3 | dual | x4-uc8279 | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+c3 | dual | x4-uc8279 | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+c3 | dual | x4-uc8279 | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+c3 | dual | x4-uc8279 | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+c3 | single | x3-uc8253 | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips | absolute planes separate strips | direct planes combined strips
+c3 | single | x3-uc8253 | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips | absolute planes separate strips | direct planes combined strips
+c3 | single | x3-uc8253 | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+c3 | single | x3-uc8253 | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips | absolute planes separate strips | direct planes combined strips
+c3 | single | x3-uc8279 | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips | absolute planes separate strips | direct planes combined strips
+c3 | single | x3-uc8279 | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips | absolute planes separate strips | direct planes combined strips
+c3 | single | x3-uc8279 | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+c3 | single | x3-uc8279 | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips | absolute planes separate strips | direct planes combined strips
+c3 | single | x4-ssd1677-pp-off | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+c3 | single | x4-ssd1677-pp-off | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+c3 | single | x4-ssd1677-pp-off | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+c3 | single | x4-ssd1677-pp-off | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+c3 | single | x4-ssd1677-pp-otp | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+c3 | single | x4-ssd1677-pp-otp | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+c3 | single | x4-ssd1677-pp-otp | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+c3 | single | x4-ssd1677-pp-otp | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+c3 | single | x4-ssd1677-pp-set | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+c3 | single | x4-ssd1677-pp-set | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+c3 | single | x4-ssd1677-pp-set | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+c3 | single | x4-ssd1677-pp-set | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+c3 | single | x4-ssd1677-pp-unread | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+c3 | single | x4-ssd1677-pp-unread | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+c3 | single | x4-ssd1677-pp-unread | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+c3 | single | x4-ssd1677-pp-unread | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+c3 | single | x4-uc8179 | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+c3 | single | x4-uc8179 | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+c3 | single | x4-uc8179 | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+c3 | single | x4-uc8179 | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+c3 | single | x4-uc8279 | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+c3 | single | x4-uc8279 | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+c3 | single | x4-uc8279 | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+c3 | single | x4-uc8279 | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+eego_a4 | dual | eego-a4-uc8279c | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks combined strips | absolute planes combined strips | direct planes combined strips
+eego_a4 | dual | eego-a4-uc8279c | gray-overlay | window 1 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks combined strips | absolute planes combined strips | direct planes combined strips
+eego_a4 | dual | eego-a4-uc8279c | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+eego_a4 | dual | eego-a4-uc8279c | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks combined strips | absolute planes combined strips | direct planes combined strips
+eego_a4 | single | eego-a4-uc8279c | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks combined strips | absolute planes combined strips | direct planes combined strips
+eego_a4 | single | eego-a4-uc8279c | gray-overlay | window 1 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks combined strips | absolute planes combined strips | direct planes combined strips
+eego_a4 | single | eego-a4-uc8279c | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+eego_a4 | single | eego-a4-uc8279c | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks combined strips | absolute planes combined strips | direct planes combined strips
+lilygo | dual | t5s3-lgfx | gray-overlay | window 0 | gray16 0 | levels 11 | composes-one-pass 0 | gray-frame 1 | async 1 | overlay masks separate strips | absolute - | direct -
+lilygo | dual | t5s3-lgfx | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 1 | async 0 | overlay - | absolute - | direct -
+lilygo | dual | t5s3-lgfx | pages | window 0 | gray16 0 | levels 11 | composes-one-pass 0 | gray-frame 1 | async 1 | overlay masks separate strips | absolute - | direct -
+lilygo | single | t5s3-lgfx | gray-overlay | window 0 | gray16 0 | levels 11 | composes-one-pass 0 | gray-frame 1 | async 1 | overlay masks separate strips | absolute - | direct -
+lilygo | single | t5s3-lgfx | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 1 | async 0 | overlay - | absolute - | direct -
+lilygo | single | t5s3-lgfx | pages | window 0 | gray16 0 | levels 11 | composes-one-pass 0 | gray-frame 1 | async 1 | overlay masks separate strips | absolute - | direct -
+murphy | dual | murphy-uc8253 | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute - | direct -
+murphy | dual | murphy-uc8253 | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+murphy | dual | murphy-uc8253 | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute - | direct -
+murphy | single | murphy-uc8253 | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute - | direct -
+murphy | single | murphy-uc8253 | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+murphy | single | murphy-uc8253 | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute - | direct -
+picco | dual | picco-depg0397 | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+picco | dual | picco-depg0397 | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+picco | dual | picco-depg0397 | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+picco | dual | picco-depg0397 | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+picco | dual | picco-opm040b3 | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+picco | dual | picco-opm040b3 | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+picco | dual | picco-opm040b3 | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay masks separate strips async-base | absolute - | direct -
+picco | dual | picco-opm040b3 | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+picco | dual | picco-se0400nqw47 | gray-absolute | window 0 | gray16 1 | levels 16 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes combined | direct -
+picco | dual | picco-se0400nqw47 | gray-overlay | window 0 | gray16 1 | levels 16 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes combined | direct -
+picco | dual | picco-se0400nqw47 | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay masks separate | absolute - | direct -
+picco | dual | picco-se0400nqw47 | pages | window 0 | gray16 1 | levels 16 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes combined | direct -
+picco | dual | picco-yrd0426 | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+picco | dual | picco-yrd0426 | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+picco | dual | picco-yrd0426 | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay masks separate strips async-base | absolute - | direct -
+picco | dual | picco-yrd0426 | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+picco | single | picco-depg0397 | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+picco | single | picco-depg0397 | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+picco | single | picco-depg0397 | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+picco | single | picco-depg0397 | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+picco | single | picco-opm040b3 | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+picco | single | picco-opm040b3 | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+picco | single | picco-opm040b3 | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay masks separate strips async-base | absolute - | direct -
+picco | single | picco-opm040b3 | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+picco | single | picco-se0400nqw47 | gray-absolute | window 0 | gray16 1 | levels 16 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes combined | direct -
+picco | single | picco-se0400nqw47 | gray-overlay | window 0 | gray16 1 | levels 16 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes combined | direct -
+picco | single | picco-se0400nqw47 | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay masks separate | absolute - | direct -
+picco | single | picco-se0400nqw47 | pages | window 0 | gray16 1 | levels 16 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes combined | direct -
+picco | single | picco-yrd0426 | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+picco | single | picco-yrd0426 | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+picco | single | picco-yrd0426 | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay masks separate strips async-base | absolute - | direct -
+picco | single | picco-yrd0426 | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+sticky | dual | sticky-ssd1677-pp-off | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+sticky | dual | sticky-ssd1677-pp-off | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+sticky | dual | sticky-ssd1677-pp-off | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+sticky | dual | sticky-ssd1677-pp-off | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+sticky | dual | sticky-ssd1677-pp-on | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+sticky | dual | sticky-ssd1677-pp-on | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+sticky | dual | sticky-ssd1677-pp-on | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+sticky | dual | sticky-ssd1677-pp-on | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+sticky | single | sticky-ssd1677-pp-off | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+sticky | single | sticky-ssd1677-pp-off | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+sticky | single | sticky-ssd1677-pp-off | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+sticky | single | sticky-ssd1677-pp-off | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+sticky | single | sticky-ssd1677-pp-on | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+sticky | single | sticky-ssd1677-pp-on | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+sticky | single | sticky-ssd1677-pp-on | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+sticky | single | sticky-ssd1677-pp-on | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+x4c | dual | x4c-ssd1677-pp-off | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+x4c | dual | x4c-ssd1677-pp-off | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+x4c | dual | x4c-ssd1677-pp-off | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+x4c | dual | x4c-ssd1677-pp-off | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+x4c | dual | x4c-ssd1677-pp-on | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+x4c | dual | x4c-ssd1677-pp-on | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+x4c | dual | x4c-ssd1677-pp-on | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+x4c | dual | x4c-ssd1677-pp-on | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+x4c | dual | x4c-uc8179 | gray-absolute | window 0 | gray16 1 | levels 16 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+x4c | dual | x4c-uc8179 | gray-overlay | window 0 | gray16 1 | levels 16 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+x4c | dual | x4c-uc8179 | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+x4c | dual | x4c-uc8179 | pages | window 0 | gray16 1 | levels 16 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+x4c | dual | x4c-uc8279 | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+x4c | dual | x4c-uc8279 | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+x4c | dual | x4c-uc8279 | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+x4c | dual | x4c-uc8279 | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+x4c | single | x4c-ssd1677-pp-off | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+x4c | single | x4c-ssd1677-pp-off | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+x4c | single | x4c-ssd1677-pp-off | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+x4c | single | x4c-ssd1677-pp-off | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+x4c | single | x4c-ssd1677-pp-on | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+x4c | single | x4c-ssd1677-pp-on | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+x4c | single | x4c-ssd1677-pp-on | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+x4c | single | x4c-ssd1677-pp-on | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+x4c | single | x4c-uc8179 | gray-absolute | window 0 | gray16 1 | levels 16 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+x4c | single | x4c-uc8179 | gray-overlay | window 0 | gray16 1 | levels 16 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+x4c | single | x4c-uc8179 | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+x4c | single | x4c-uc8179 | pages | window 0 | gray16 1 | levels 16 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+x4c | single | x4c-uc8279 | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+x4c | single | x4c-uc8279 | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+x4c | single | x4c-uc8279 | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+x4c | single | x4c-uc8279 | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+x4pro | dual | x4pro-ssd1677-pp-off | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+x4pro | dual | x4pro-ssd1677-pp-off | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+x4pro | dual | x4pro-ssd1677-pp-off | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+x4pro | dual | x4pro-ssd1677-pp-off | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+x4pro | dual | x4pro-ssd1677-pp-on | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+x4pro | dual | x4pro-ssd1677-pp-on | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+x4pro | dual | x4pro-ssd1677-pp-on | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+x4pro | dual | x4pro-ssd1677-pp-on | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+x4pro | dual | x4pro-uc8179 | gray-absolute | window 0 | gray16 1 | levels 16 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+x4pro | dual | x4pro-uc8179 | gray-overlay | window 0 | gray16 1 | levels 16 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+x4pro | dual | x4pro-uc8179 | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+x4pro | dual | x4pro-uc8179 | pages | window 0 | gray16 1 | levels 16 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+x4pro | dual | x4pro-uc8279 | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+x4pro | dual | x4pro-uc8279 | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+x4pro | dual | x4pro-uc8279 | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+x4pro | dual | x4pro-uc8279 | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+x4pro | single | x4pro-ssd1677-pp-off | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+x4pro | single | x4pro-ssd1677-pp-off | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+x4pro | single | x4pro-ssd1677-pp-off | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+x4pro | single | x4pro-ssd1677-pp-off | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+x4pro | single | x4pro-ssd1677-pp-on | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+x4pro | single | x4pro-ssd1677-pp-on | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+x4pro | single | x4pro-ssd1677-pp-on | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+x4pro | single | x4pro-ssd1677-pp-on | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 1 | gray-frame 0 | async 1 | overlay masks separate strips async-base | absolute planes combined strips | direct -
+x4pro | single | x4pro-uc8179 | gray-absolute | window 0 | gray16 1 | levels 16 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+x4pro | single | x4pro-uc8179 | gray-overlay | window 0 | gray16 1 | levels 16 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+x4pro | single | x4pro-uc8179 | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+x4pro | single | x4pro-uc8179 | pages | window 0 | gray16 1 | levels 16 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+x4pro | single | x4pro-uc8279 | gray-absolute | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+x4pro | single | x4pro-uc8279 | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
+x4pro | single | x4pro-uc8279 | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
+x4pro | single | x4pro-uc8279 | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute planes separate | direct planes combined
