@@ -16,6 +16,7 @@
 //  I6 Idle        a call that changes neither a host buffer nor the glass leaves displayedFrame() and
 //                 oldPlaneCurrent() as they were.
 //  UNVERIFIED     the model met a refresh or command it cannot interpret: no verdict is possible, so it fails too.
+//  P1-P5          the order of commands broke what the controller's sheet asks (Protocol.h).
 //  C5 Gray left   (soft) after a B/W push, no pixel rests on a gray tone. Reported, never a failure.
 #pragma once
 #include <algorithm>
@@ -28,6 +29,7 @@
 #include <vector>
 
 #include "Model.h"
+#include "Protocol.h"
 
 #define private public
 #define protected public
@@ -61,7 +63,7 @@ inline freeink::FreeInkDisplay::RefreshMode toSdk(Mode m) {
 }
 
 struct Violation {
-  enum class Kind { Glass, Baseline, WriteBuffer, Record, Idle, Unverified, GrayLeft };
+  enum class Kind { Glass, Baseline, WriteBuffer, Record, Idle, Unverified, Protocol, GrayLeft };
   Kind kind;
   int pixels;
   int step;
@@ -81,6 +83,8 @@ inline const char* name(Violation::Kind k) {
       return "I6 idle call forgot the frame";
     case Violation::Kind::Unverified:
       return "UNVERIFIED";
+    case Violation::Kind::Protocol:
+      return "protocol";
     case Violation::Kind::GrayLeft:
       return "C5 gray left";
   }
@@ -137,7 +141,9 @@ class Sim {
   bool trace = false;
   bool turnOff = false;  // every refresh asks for the panel's power-down (turnOffScreen)
 
-  explicit Sim(Board& b) : board(b), m(b.model()) {
+  ProtocolChecker protocol{CommandSet::None};
+
+  explicit Sim(Board& b) : board(b), m(b.model()), protocol(m.commandSet()) {
     for (int i = 0; i < 64; ++i) fakeLevels[i] = 1, fakeModes[i] = 0;
     fakePanelCommand = -1;
     fakeMillis = 0;
@@ -150,6 +156,8 @@ class Sim {
         return boardRead_(command, index);
       };
     board.select(d);
+    d._bus.busyAfter = busyCommands(m.commandSet());
+    simOnDisplayReset = [this] { d._bus.noteReset(); };
     d.begin();
     W = d.displayWidth;
     H = d.displayHeight;
@@ -161,9 +169,21 @@ class Sim {
       std::abort();
     }
     settle("begin", false);
-    violations.clear();  // nothing is on the glass yet
+    // Nothing is on the glass yet; what the driver sent is judged already.
+    violations.erase(std::remove_if(violations.begin(), violations.end(),
+                                    [](const Violation& v) { return v.kind != Violation::Kind::Protocol; }),
+                     violations.end());
+    // P5. A board that keeps a faster clock on purpose says so in protocolAllowances(); main.cpp prints it.
+    if (const uint32_t limit = maxSpiHz(m.commandSet());
+        limit && d._bus.spiHz > limit && !protocolAllowed(board.id, "P5 clock")) {
+      char buf[120];
+      std::snprintf(buf, sizeof buf, "P5 clock: SPI at %u Hz, above the sheet's %u Hz", unsigned(d._bus.spiHz),
+                    unsigned(limit));
+      flag(Violation::Kind::Protocol, 0, buf);
+    }
   }
   ~Sim() {
+    simOnDisplayReset = nullptr;
     simRegisterRead = boardRead_;
     d.releaseBuffers();
   }
@@ -420,12 +440,18 @@ class Sim {
   void feedPending() {
     auto& bus = d._bus;
     if (tamper && !bus.writes.empty()) tamper(bus.writes);
-    for (const auto& w : bus.writes) m.feed(w);
+    for (const auto& w : bus.writes) {
+      protocol.feed(w, bus.waitsInTransaction, protocolFindings_);
+      m.feed(w);
+    }
     bus.writes.clear();
   }
   // Feeds the model what the driver sent since the last call, judges the refreshes it ran, then the glass.
   void settle(const char* where, bool pushedBw) {
     feedPending();
+    for (const auto& f : protocolFindings_)
+      flag(Violation::Kind::Protocol, 0, std::string(f.rule) + ": " + f.what + " (" + where + ")");
+    protocolFindings_.clear();
     for (const auto& e : m.events) {
       if (trace)
         std::printf("      . %-34s %s%s base!=glass %d left %d gray %d  %s\n", where,
@@ -518,6 +544,7 @@ class Sim {
   std::function<uint8_t(uint8_t, int)> boardRead_;  // the board's register answer, wrapped while this Sim lives
   unsigned unknownSeen_ = 0;
   size_t warningsSeen_ = 0;
+  std::vector<ProtocolFinding> protocolFindings_;  // from writes fed since the last settle()
 };
 
 }  // namespace sim

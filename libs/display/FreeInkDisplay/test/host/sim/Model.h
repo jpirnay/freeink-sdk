@@ -65,10 +65,19 @@ struct RefreshEvent {
   std::string note;          // the controller's view, e.g. "0x22=FC OTP mode 2"
 };
 
+// The command set a model's controller speaks: the protocol checker (Protocol.h) judges the writes by its sheet.
+enum class CommandSet {
+  None,       // no controller on the recorded bus (LovyanGFX drives the panel itself)
+  Ssd1677,    // Solomon Systech SSD1677
+  Ssd2677,    // Solomon Systech SSD2677: UltraChip-style command numbers, its own sheet
+  UltraChip,  // UC8179c, UC8253c, UC8279 (no sheet at hand: judged as its UC8179c sibling)
+};
+
 class PanelModel {
  public:
   virtual ~PanelModel() = default;
   virtual const char* name() const = 0;
+  virtual CommandSet commandSet() const { return CommandSet::None; }
   // One completed bus write: a command and the data that followed it. Called in order, once per write.
   virtual void feed(const freeink::EpdBus::Write&) {}
 

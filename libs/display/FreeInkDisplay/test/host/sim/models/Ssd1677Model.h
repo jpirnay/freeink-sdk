@@ -51,6 +51,7 @@ class Ssd1677Model : public PanelModel {
     _ram[1].assign(planeBytes(), 0xFF);
   }
   const char* name() const override { return "SSD1677"; }
+  CommandSet commandSet() const override { return CommandSet::Ssd1677; }
   bool pingPongActive() const { return _pingPong; }
   std::string lastActivation;
   const Bytes& bwRam() const { return _ram[0]; }
