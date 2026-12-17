@@ -2307,6 +2307,36 @@ static void testSeedFollowsModel() {
   BoardConfig::ACTIVE.board = board;
 }
 
+// The one-shot armed by a realloc or a lend's return makes the next FAST diff against the controller's plane. Deep
+// sleep loses that plane (FreeInkDisplay::deepSleep()), so the first FAST after a wake takes the host's frame, as after
+// a boot.
+static void testDeepSleepDropsOneShot() {
+  const BoardConfig::Board board = BoardConfig::ACTIVE.board;
+  BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4;
+  ModelDriver driver(PanelDriver::FastBaseline::Unstated);
+  FreeInkDisplay display(12, 11, 13, 18, 14, 6);
+  display._driver = &driver;
+  display.begin();
+  display.displayBuffer(FreeInkDisplay::HALF_REFRESH, false);
+  for (bool lend : {false, true}) {
+    if (lend) {
+      borrowScratch(display, 0x31);
+      assert(display.returnSecondaryBuffer());
+    } else {
+      assert(display.releaseSecondaryBuffer());
+      assert(display.reallocSecondaryBuffer());
+    }
+    display.deepSleep();
+    display.begin();
+    display.displayBuffer(FreeInkDisplay::FAST_REFRESH, false);
+    // The frame before, which the swap then made the write buffer.
+    assert(driver.mode == RefreshMode::Fast);
+    assert(driver.prev != nullptr && driver.prev == display.frameBuffer);
+  }
+  display.releaseBuffers();
+  BoardConfig::ACTIVE.board = board;
+}
+
 // A secondary back from a legacy lend holds whatever the write buffer held. The gray pass's cleanup never hands it to
 // the driver as the frame on the glass: the driver gets no baseline and resyncs on the next push, and the write buffer
 // still takes the secondary's frame, not the plane the pass left there. Nor does a later lend seed RED from it.
@@ -3676,6 +3706,7 @@ int main(int argc, char** argv) {
   testOldPlaneTracking();
   testBaselineResolver();
   testSeedFollowsModel();
+  testDeepSleepDropsOneShot();
   testReturnedSecondaryNotFrame();
   testNoOpCallsKeepFrame();
   testScratchLendKeptPage();

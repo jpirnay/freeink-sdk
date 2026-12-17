@@ -775,8 +775,9 @@ class FreeInkDisplay {
   // pushing the unproven secondary into RED — pushing a wrong baseline leaves
   // undriven pixels: a baked-in ghost of whatever the panel showed (e.g. the
   // indexing popup) until the next absolute waveform. A non-fast update
-  // rewrites RED absolutely anyway and just clears the flag. Read only for a
-  // driver that has not said what its FAST diffs against (resolveBaseline()).
+  // rewrites RED absolutely anyway and just clears the flag. deepSleep() clears
+  // it too: RED need not survive the sleep. Read only for a driver that has
+  // not said what its FAST diffs against (resolveBaseline()).
   bool _redBaselineAuthoritative = false;
   // Consume the one-shot for a full-frame update: returns the prev pointer the
   // driver should diff against for `effectiveMode`.
