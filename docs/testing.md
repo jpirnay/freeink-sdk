@@ -242,6 +242,15 @@ directions at all 101 warmth settings, checking fine PWM steps, minimum and maxi
 output, disabled channels at zero PWM, and restoration after off/on. Physical light
 output and the actual controller settling time still require a device check.
 
+```sh
+sh libs/hardware/FrontlightManager/test/host/run_light_sleep.sh
+```
+
+Compiles the X4 Pro's LEDC backend with and without `FREEINK_FRONTLIGHT_LS` against a
+stub of the IDF's LEDC driver and its sleep sub-mode references. Covers the clock a
+25 kHz / 10 bit PWM takes (the crystal), that the clock is held up asleep only while the
+light is lit, and `litThroughLightSleep()`. Whether the light flickers needs a device.
+
 ## Display drivers
 
 ```sh

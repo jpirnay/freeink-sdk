@@ -149,6 +149,11 @@ cmd = ["sh", "libs/hardware/FrontlightManager/test/host/run.sh"]
 expect = "Picco frontlight: first on, wake timing"
 
 [[suite]]
+id = "FrontlightManager:light-sleep"
+cmd = ["sh", "libs/hardware/FrontlightManager/test/host/run_light_sleep.sh"]
+expect = "Frontlight through light sleep (FREEINK_FRONTLIGHT_LS) passed"
+
+[[suite]]
 id = "HapticManager"
 cmd = ["sh", "libs/hardware/HapticManager/test/host/run.sh"]
 expect = "Disabled haptic backend passed without timer or PWM dependencies"
