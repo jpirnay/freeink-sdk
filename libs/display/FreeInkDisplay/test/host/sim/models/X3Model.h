@@ -52,6 +52,10 @@ class UltraChipKwModel : public PanelModel {
     for (auto& l : _lut) l.clear();
   }
 
+  void loseRam() override {
+    scramble(_old);
+    scramble(_new);
+  }
   void feed(const freeink::EpdBus::Write& w) override {
     const auto& b = w.bytes;
     switch (w.command) {

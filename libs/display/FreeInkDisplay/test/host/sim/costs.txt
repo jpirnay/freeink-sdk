@@ -590,7 +590,7 @@ lilygo | dual | t5s3-lgfx | release | ccdd | planes 4
 lilygo | dual | t5s3-lgfx | release-all | ccdd | planes 4
 lilygo | dual | t5s3-lgfx | release-unseeded | cccocc | planes 6
 lilygo | dual | t5s3-lgfx | resync | ccddd | planes 5
-lilygo | dual | t5s3-lgfx | sleep-wake | cccc | planes 4
+lilygo | dual | t5s3-lgfx | sleep-wake | cccd | planes 4
 lilygo | dual | t5s3-lgfx | split | ccdddd | planes 6
 lilygo | single | t5s3-lgfx | L1-abort-lsb | ccddd | planes 5
 lilygo | single | t5s3-lgfx | L1-abort-msb | ccddd | planes 5
@@ -621,7 +621,7 @@ lilygo | single | t5s3-lgfx | release | ccd | planes 3
 lilygo | single | t5s3-lgfx | release-all | ccdd | planes 4
 lilygo | single | t5s3-lgfx | release-unseeded | ccd | planes 3
 lilygo | single | t5s3-lgfx | resync | ccddd | planes 5
-lilygo | single | t5s3-lgfx | sleep-wake | cccc | planes 4
+lilygo | single | t5s3-lgfx | sleep-wake | cccd | planes 4
 lilygo | single | t5s3-lgfx | split | ccdddd | planes 6
 murphy | dual | murphy-uc8253 | L1-abort-lsb | cddcd | planes 10
 murphy | dual | murphy-uc8253 | L1-abort-msb | cddcd | planes 10
@@ -745,7 +745,7 @@ picco | dual | picco-opm040b3 | release | ccddd | planes 10
 picco | dual | picco-opm040b3 | release-all | ccddd | planes 9
 picco | dual | picco-opm040b3 | release-unseeded | ccdccd | planes 11
 picco | dual | picco-opm040b3 | resync | ccdccd | planes 11
-picco | dual | picco-opm040b3 | sleep-wake | ccdccd | planes 10
+picco | dual | picco-opm040b3 | sleep-wake | ccdcdd | planes 10
 picco | dual | picco-opm040b3 | split | ccddddd | planes 13
 picco | dual | picco-se0400nqw47 | L1-abort-lsb | ccdddd | planes 12
 picco | dual | picco-se0400nqw47 | L1-abort-msb | ccdddd | planes 12
@@ -869,7 +869,7 @@ picco | single | picco-opm040b3 | release | ccdd | planes 7
 picco | single | picco-opm040b3 | release-all | ccddd | planes 9
 picco | single | picco-opm040b3 | release-unseeded | ccdd | planes 7
 picco | single | picco-opm040b3 | resync | ccdccd | planes 11
-picco | single | picco-opm040b3 | sleep-wake | ccdccd | planes 10
+picco | single | picco-opm040b3 | sleep-wake | ccdcdd | planes 10
 picco | single | picco-opm040b3 | split | ccddddd | planes 13
 picco | single | picco-se0400nqw47 | L1-abort-lsb | ccdddd | planes 12
 picco | single | picco-se0400nqw47 | L1-abort-msb | ccdddd | planes 12

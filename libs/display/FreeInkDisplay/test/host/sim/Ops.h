@@ -7,7 +7,7 @@
 // starts and ends with no lend outstanding. A violation is then the facade's or a driver's, not the walk's.
 //
 // Not in the alphabet: window refreshes (displayWindow, displayGrayscaleWindow), the 16-level and gray8 canvas paths,
-// deep sleep (the models do not lose RAM at a reset), the accent planes. README "What it does not cover".
+// the accent planes. README "What it does not cover".
 #pragma once
 #include "Sim.h"
 
@@ -45,7 +45,7 @@ enum class OpKind : uint8_t {
   Resync,               // requestResync(arg % 3), then a page FAST
   PowerOff,             // powerOffBetweenFrames()
   IdleCalls,            // I6: calls that change nothing, alone and inside a keep-lend
-  SleepWake,            // deepSleep(), begin() as a wake does, the page redrawn, HALF. Hand cases only
+  SleepWake,            // deepSleep() (the models lose RAM), begin() as a wake does, the page redrawn, FAST. Hand cases
   PowerDownOn,          // every later refresh asks for the power-down. Hand cases and --power-down only
   Count
 };

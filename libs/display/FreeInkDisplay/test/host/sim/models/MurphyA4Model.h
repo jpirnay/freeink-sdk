@@ -60,6 +60,10 @@ class MurphyA4KwModel : public PanelModel {
   unsigned resets = 0;
   unsigned refreshes = 0;
 
+  void loseRam() override {
+    scramble(_ram[0]);
+    scramble(_ram[1]);
+  }
   void feed(const freeink::EpdBus::Write& w) override {
     const auto& b = w.bytes;
     if (w.command == kMurphyResetMarkerCommand && w.transactions == kMurphyResetMarkerTxn && b.empty()) {
