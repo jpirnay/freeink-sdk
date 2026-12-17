@@ -1908,6 +1908,9 @@ void FreeInkDisplay::deepSleep() {
   syncPendingAsync();
   if (_driver) _driver->deepSleep(_bus);
   _oldPlaneCurrent = false;  // controller RAM need not survive deep sleep
+#ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
+  _redBaselineAuthoritative = false;  // nor the plane the one-shot would have the next FAST diff against
+#endif
 }
 
 // ============================================================================
