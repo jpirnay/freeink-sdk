@@ -103,6 +103,11 @@ std::vector<NamedSeq> handCases() {
        {{K::PageFast, 1}, {K::PageFast, 2}, {K::IdleCalls, 0}, {K::LendKeep, 0}, {K::PageFast, 3}}},
       {"release-all", "releaseBuffers and back, a turn", {{K::PageFast, 1}, {K::ReleaseAll, 2}, {K::PageFast, 3}}},
       {"build-lend", "lendBuildStorage and back, a turn", {{K::PageFast, 1}, {K::BuildLend, 2}, {K::PageFast, 3}}},
+      {"sleep-wake", "deep sleep and a wake, a turn", {{K::PageFast, 1}, {K::SleepWake, 0}, {K::PageFast, 2}}},
+      {"gray-strips", "a gray pass sent in strips, a turn", {{K::PageFast, 1}, {K::GrayStrips, 0}, {K::PageFast, 2}}},
+      {"deferred-gray",
+       "a gray pass abandoned before its first plane while a deferred turn paints (eae707ac), a turn",
+       {{K::PageFast, 1}, {K::PageFastDeferred, 2}, {K::GrayAbortLsb, 0}, {K::PageFast, 3}}},
       {"split",
        "triggerDisplay/completeDisplay pages, an overlay, a deferred turn",
        {{K::PageSplit, 1}, {K::PageSplit, 2}, {K::Overlay, 3}, {K::PageFastDeferred, 4}, {K::PageFast, 5}}},
@@ -147,8 +152,11 @@ std::vector<NamedSeq> handCases() {
 std::string firstText(const Outcome& o) {
   if (!o.failed) return "-";
   char buf[320];
-  std::snprintf(buf, sizeof buf, "%s %d px at op %d (%s)", name(o.first.kind), o.first.pixels, o.first.step,
-                o.first.where.c_str());
+  if (o.first.kind == Violation::Kind::Protocol)  // a command out of order: no pixels to count
+    std::snprintf(buf, sizeof buf, "%s at op %d (%s)", name(o.first.kind), o.first.step, o.first.where.c_str());
+  else
+    std::snprintf(buf, sizeof buf, "%s %d px at op %d (%s)", name(o.first.kind), o.first.pixels, o.first.step,
+                  o.first.where.c_str());
   return buf;
 }
 
@@ -219,6 +227,29 @@ std::vector<SelfTest> selfTests() {
          s.m.warnings.push_back("self-test: a command the model does not know");
          s.settle("self-test", false);
          return flagged(s, Violation::Kind::Unverified, at) ? Verdict::Caught : Verdict::Missed;
+       }},
+      {"protocol", "no BUSY check after any long operation: the protocol checker sees it",
+       [](Sim& s, Runner& r) {
+         if (s.protocol.set() == CommandSet::None) return Verdict::NotApplicable;  // nothing on the recorded bus
+         const auto busy = busyCommands(s.protocol.set());
+         bool after = false, any = false;
+         s.tamper = [&](std::vector<freeink::EpdBus::Write>& writes) {
+           for (auto& w : writes) {
+             if (after && !w.marker) {
+               w.checksBefore = w.resetsBefore = 0;
+               any = true;
+             }
+             if (!w.marker) after = busy.test(w.command);
+           }
+         };
+         const size_t at = s.violations.size();
+         s.draw(r.fresh(12));
+         s.displayBuffer(Mode::Half, "self-test push");
+         s.draw(r.fresh(13));
+         s.displayBuffer(Mode::Fast, "self-test push");
+         s.tamper = nullptr;
+         if (!any) return Verdict::Missed;  // a long operation the driver never follows: the hook saw none
+         return flagged(s, Violation::Kind::Protocol, at) ? Verdict::Caught : Verdict::Missed;
        }},
       {"stream", "every plane the driver sends inverted on the bus: the glass check sees it",
        [](Sim& s, Runner& r) {
@@ -318,8 +349,21 @@ int main(int argc, char** argv) {
           id.c_str(), board->title.c_str(), s.W, s.H, s.d._driver ? s.d._driver->controllerName() : "none", s.m.name(),
           buffers, s.grayOverlaySupported(), s.d.composesOnePassText(), s.d.supportsGrayFrame(),
           s.d.fastRefreshNeedsHostFrame());
+      // P5 and the command set the protocol checker judges this board by (Protocol.h).
+      const uint32_t limit = maxSpiHz(s.m.commandSet());
+      const ProtocolAllowance* fast = limit && s.d._bus.spiHz > limit ? protocolAllowed(id, "P5 clock") : nullptr;
+      std::printf("PROTOCOL %s | %s | spi %u Hz, limit %u | %s\n", id.c_str(), name(s.m.commandSet()),
+                  unsigned(s.d._bus.spiHz), unsigned(limit),
+                  !limit                    ? "no controller on the bus"
+                  : s.d._bus.spiHz <= limit ? "ok"
+                  : fast                    ? (std::string("allowed: ") + fast->reason).c_str()
+                                            : "FAIL");
+      // Not in the walks: PowerDownOn (a mode, not a call), and SleepWake. A device wakes by rebooting into a fresh
+      // facade, so a wake in the middle of a lend or a pass is a sequence no host makes; the sleep-wake hand case runs
+      // it on every board. It also cost the sanitizer build about 27 s of the CI run, as much as all the rest of T5.
       for (int k = 0; k < int(OpKind::Count); ++k)
-        if (OpKind(k) != K::PowerDownOn && probe.supported(OpKind(k))) kinds.push_back(OpKind(k));
+        if (OpKind(k) != K::PowerDownOn && OpKind(k) != K::SleepWake && probe.supported(OpKind(k)))
+          kinds.push_back(OpKind(k));
     }
     ++ran;
     std::set<std::string> assumed;

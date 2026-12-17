@@ -30,6 +30,9 @@ inline void yield() {}
 inline std::function<uint8_t(uint8_t, int)> simRegisterRead;
 inline int fakePanelCommand = -1;
 inline int fakeLevels[64], fakeModes[64], fakeBit, fakeShift;
+// A falling edge on the panel's reset pin: a driver that resets the controller itself (Uc8279cA4Driver) and not
+// through EpdBus::reset(). Sim.h tells the bus, so the protocol checker sees the reset.
+inline std::function<void()> simOnDisplayReset;
 typedef int gpio_num_t;
 inline void gpio_hold_dis(gpio_num_t) {}
 inline void gpio_hold_en(gpio_num_t) {}
@@ -39,6 +42,7 @@ inline void pinMode(int p, int m) {
 inline void digitalWrite(int p, int v) {
   if (p < 0 || p >= 64) return;
   const auto& d = BoardConfig::ACTIVE.display;
+  if (p == d.rst && !v && fakeLevels[p] && simOnDisplayReset) simOnDisplayReset();
   if (p == d.cs && !v && fakeLevels[p]) fakeBit = fakeShift = 0;  // new transaction
   const bool rising = p == d.sclk && v && !fakeLevels[p];
   fakeLevels[p] = v;

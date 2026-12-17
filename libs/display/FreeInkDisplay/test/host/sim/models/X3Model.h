@@ -38,6 +38,7 @@ class UltraChipKwModel : public PanelModel {
     hardwareReset();
   }
   const char* name() const override { return _name; }
+  CommandSet commandSet() const override { return CommandSet::UltraChip; }
   const Bytes& oldRam() const { return _old; }
   const Bytes& newRam() const { return _new; }
 

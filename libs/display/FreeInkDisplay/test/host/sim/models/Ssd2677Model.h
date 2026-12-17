@@ -44,6 +44,7 @@ class Ssd2677Model : public PanelModel {
     _lo.assign(planeBytes(), 0xFF);
   }
   const char* name() const override { return "SSD2677"; }
+  CommandSet commandSet() const override { return CommandSet::Ssd2677; }
   const Bytes& highPlane() const { return _hi; }
   const Bytes& lowPlane() const { return _lo; }
 

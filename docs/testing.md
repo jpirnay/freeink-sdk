@@ -331,7 +331,12 @@ on every board, that what a driver answers about itself matches what the facade
 entry it gates then does: a no (or a rectangle off the panel) sends nothing and
 forgets nothing, a yes ends in a refresh, a reported result is the truth. Every
 answer is compared with `sim/capabilities.txt`, so a lost capability fails the
-run the same way. The simulator rebuilds each driver
+run the same way. The protocol checker (`sim/Protocol.h`) judges the order of
+the commands every driver sends against its controller's sheet: nothing while
+a refresh or a power step may still run unless BUSY was checked first, nothing
+through `cmd()` inside an open transaction, no redundant UltraChip power-on and
+no refresh with the rails off, nothing after deep sleep before a reset, and an
+SPI clock within the sheet's 20 MHz. The simulator rebuilds each driver
 singleton before every run, so it frees the buffers a driver keeps for life
 first (`sim/KeptBuffers.h`): a LeakSanitizer report from a driver's allocation
 means a new kept buffer to list there.

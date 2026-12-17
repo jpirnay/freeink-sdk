@@ -28,7 +28,11 @@ namespace sim {
 // (boards/MurphyA4.h); no UltraChip command is 0xFF with this transaction count.
 inline constexpr uint8_t kMurphyResetMarkerCommand = 0xFF;
 inline constexpr unsigned kMurphyResetMarkerTxn = 0xDEADu;
-inline freeink::EpdBus::Write murphyResetMarker() { return {kMurphyResetMarkerCommand, {}, kMurphyResetMarkerTxn}; }
+inline freeink::EpdBus::Write murphyResetMarker() {
+  freeink::EpdBus::Write w{kMurphyResetMarkerCommand, {}, kMurphyResetMarkerTxn};
+  w.marker = true;  // the protocol checker skips it: the reset itself reaches it as the next command's resetsBefore
+  return w;
+}
 
 class MurphyA4KwModel : public PanelModel {
  public:
@@ -52,6 +56,7 @@ class MurphyA4KwModel : public PanelModel {
     reset();
   }
   const char* name() const override { return _t.name; }
+  CommandSet commandSet() const override { return CommandSet::UltraChip; }
   unsigned resets = 0;
   unsigned refreshes = 0;
 

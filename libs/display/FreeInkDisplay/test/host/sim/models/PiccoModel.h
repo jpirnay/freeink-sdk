@@ -183,6 +183,7 @@ class PiccoSe0400Model : public PanelModel {
  public:
   PiccoSe0400Model() { init(800, 480); }
   const char* name() const override { return "SSD2677 (Picco SE0400NQW47)"; }
+  CommandSet commandSet() const override { return CommandSet::Ssd2677; }
 
   void feed(const freeink::EpdBus::Write& w) override {
     switch (w.command) {
