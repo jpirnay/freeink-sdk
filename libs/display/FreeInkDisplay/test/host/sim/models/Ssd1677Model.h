@@ -65,6 +65,10 @@ class Ssd1677Model : public PanelModel {
     return uint8_t(0x10 + index % 11);  // any stable bytes that are not all 0xFF
   }
 
+  void loseRam() override {
+    scramble(_ram[0]);
+    scramble(_ram[1]);
+  }
   void feed(const freeink::EpdBus::Write& w) override {
     const auto& b = w.bytes;
     lastActivation = "";

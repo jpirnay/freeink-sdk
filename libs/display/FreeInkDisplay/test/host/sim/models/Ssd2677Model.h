@@ -51,6 +51,10 @@ class Ssd2677Model : public PanelModel {
   // The Sticky's controller probe (stickyHasSsd2677, Ssd1677Driver.cpp:255-262): 0x70 answers 0x07 first.
   uint8_t readRegister(uint8_t command, int index) const { return command == 0x70 && index == 0 ? 0x07 : 0x00; }
 
+  void loseRam() override {
+    scramble(_hi);
+    scramble(_lo);
+  }
   void feed(const freeink::EpdBus::Write& w) override {
     const auto& b = w.bytes;
     switch (w.command) {

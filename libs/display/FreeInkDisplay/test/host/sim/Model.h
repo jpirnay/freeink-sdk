@@ -93,6 +93,10 @@ class PanelModel {
   std::vector<std::string> assumed;
 
   size_t planeBytes() const { return size_t(widthBytes) * height; }
+  // The controller entered deep sleep. No sheet says whether its RAM survives that, and the SDK assumes it does not
+  // (FreeInkDisplay::deepSleep), so a model overwrites every RAM plane with bytes no host wrote: a refresh after the
+  // wake that still reads them drives from noise and fails the checks. The glass keeps its image.
+  virtual void loseRam() {}
   // Self-tests only: `n` bytes of the glass from byte `from` change behind the driver's back, as if the panel showed
   // something other than what the controller and the host think. A model that keeps the glass elsewhere overrides it.
   virtual void corruptGlass(size_t from, size_t n) {
@@ -106,6 +110,16 @@ class PanelModel {
     widthBytes = w / 8;
     glass.assign(planeBytes(), 0xFF);  // a panel fresh from a full white clear
     grayMask.assign(planeBytes(), 0x00);
+  }
+  // What lost RAM holds: fixed pseudo-random bytes (xorshift32), neither white nor any frame a host drew, the same on
+  // every run so a replay sees the same noise.
+  void scramble(Bytes& ram) {
+    for (auto& v : ram) {
+      _noise ^= _noise << 13;
+      _noise ^= _noise >> 17;
+      _noise ^= _noise << 5;
+      v = uint8_t(_noise >> 24);
+    }
   }
   void warn(const std::string& what) {
     for (const auto& w : warnings)
@@ -171,6 +185,9 @@ class PanelModel {
     events.push_back(std::move(e));
     return events.back();
   }
+
+ private:
+  uint32_t _noise = 0x2545F491u;
 };
 
 // One board as the firmware builds it: the profile the driver reads, the driver the facade selects, the model of its

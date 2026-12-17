@@ -85,6 +85,24 @@ inline std::bitset<256> busyCommands(CommandSet set) {
 // P5: the highest SPI write clock the sheet allows; 0 where the panel has no controller on the recorded bus.
 inline uint32_t maxSpiHz(CommandSet set) { return set == CommandSet::None ? 0 : 20000000u; }
 
+// The write that puts the controller in deep sleep (P4). The harness also takes it as the moment the controller's RAM
+// is lost (PanelModel::loseRam).
+inline bool entersDeepSleep(CommandSet set, const freeink::EpdBus::Write& w) {
+  if (w.marker || w.bytes.empty()) return false;
+  switch (set) {
+    case CommandSet::None:
+      return false;
+    case CommandSet::Ssd1677:
+      return w.command == 0x10 && (w.bytes[0] & 0x03) != 0;
+    case CommandSet::Ssd2677:
+      // 0xA5 enters at once; 0xA7 after PON, DRF and POF (p. 20).
+      return w.command == 0x07 && (w.bytes[0] == 0xA5 || w.bytes[0] == 0xA7);
+    case CommandSet::UltraChip:
+      return w.command == 0x07 && w.bytes[0] == 0xA5;  // executed only with the check code (UC8179c p. 17)
+  }
+  return false;
+}
+
 class ProtocolChecker {
  public:
   explicit ProtocolChecker(CommandSet set) : _set(set), _busyAfter(busyCommands(set)) {}
@@ -126,28 +144,13 @@ class ProtocolChecker {
       _busy = true;
       _busyCmd = w.command;
     }
-    if (entersSleep(w)) {
+    if (entersDeepSleep(_set, w)) {
       _asleep = true;
       _sleepCmd = w.command;
     }
   }
 
  private:
-  bool entersSleep(const freeink::EpdBus::Write& w) const {
-    if (w.bytes.empty()) return false;
-    switch (_set) {
-      case CommandSet::None:
-        return false;
-      case CommandSet::Ssd1677:
-        return w.command == 0x10 && (w.bytes[0] & 0x03) != 0;
-      case CommandSet::Ssd2677:
-        // 0xA5 enters at once; 0xA7 after PON, DRF and POF (p. 20).
-        return w.command == 0x07 && (w.bytes[0] == 0xA5 || w.bytes[0] == 0xA7);
-      case CommandSet::UltraChip:
-        return w.command == 0x07 && w.bytes[0] == 0xA5;  // executed only with the check code (UC8179c p. 17)
-    }
-    return false;
-  }
   // P3. Until the first reset the state before begin() is unknown, and nothing is judged.
   void power(const freeink::EpdBus::Write& w, std::vector<ProtocolFinding>& out) {
     switch (w.command) {

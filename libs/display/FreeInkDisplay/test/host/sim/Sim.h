@@ -424,7 +424,9 @@ class Sim {
     settle("begin after deep sleep", false);
     if (!shownKnown) return;
     draw(shown);
-    displayBuffer(Mode::Half, "first push after the wake");
+    // A FAST leans most on what the controller held. The models lost their RAM at the sleep command, so the facade
+    // must turn it clean or have the driver rewrite the old plane from the host's frame.
+    displayBuffer(Mode::Fast, "first push after the wake");
   }
 
   // ---------------------------------------------------------------- the checks
@@ -443,6 +445,7 @@ class Sim {
     for (const auto& w : bus.writes) {
       protocol.feed(w, bus.waitsInTransaction, protocolFindings_);
       m.feed(w);
+      if (entersDeepSleep(m.commandSet(), w)) m.loseRam();
     }
     bus.writes.clear();
   }

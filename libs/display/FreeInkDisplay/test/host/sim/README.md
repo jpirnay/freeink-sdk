@@ -67,8 +67,11 @@ finishes, the trigger/complete split, the gray pass and its aborts, the gray fra
 `restoreDisplayedFrame()` and `syncWriteBufferFromActive()`, borrows (quiet, drawing, pushing, during a refresh),
 `lendScratch`/`endScratchLend` both ways, release/realloc of the secondary and of all buffers, the build-storage lend,
 seeding, inversion, `requestResync`, `powerOffBetweenFrames`, and idle calls. Deep sleep with a wake (`begin()` again,
-then the page redrawn and pushed HALF, as after a boot) runs in its hand case only: a device wakes by rebooting into a
-fresh facade, so the walks do not chain it with other calls.
+then the page redrawn and pushed FAST, the request that leans most on the controller's RAM) runs in its hand case only:
+a device wakes by rebooting into a fresh facade, so the walks do not chain it with other calls. No sheet says whether
+controller RAM survives deep sleep, and the SDK assumes it does not (`FreeInkDisplay::deepSleep`). So at the sleep
+command every model fills its RAM planes with fixed noise, while the glass keeps its image: a facade or driver path that
+reads a plane from before the sleep drives from noise and fails C2.
 
 - **Hand cases** (`main.cpp`): Witch Reader #1067's L1 to L4 at the facade, and one case per contract a host leans on.
   The fixes `f351f092` (L1) and `b2a27d62` (L3, L4) name them.
@@ -218,12 +221,11 @@ for every device. A profile the stub gets wrong goes unseen here.
 
 - Black, white and "on a tone": no gray levels, waveform quality, DC balance, temperature (except the T5S3's bank),
   or VCOM. Of busy timing and power sequencing only what the protocol checker states: that BUSY was looked at, not for
-  how long, and the UltraChip's PON and DRF against its power state. OTP waveform contents are in no sheet; what they do comes from the drivers'
-  records and the device checks in the notes.
+  how long, and the UltraChip's PON and DRF against its power state. OTP waveform contents are in no sheet; what they
+  do comes from the drivers' records and the device checks in the notes.
 - Not in the operations (the walks): window refreshes (`displayWindow`, `displayGrayscaleWindow`), the 16-level and
-  gray8 canvas paths, accent planes, a failed allocation.
-- Deep sleep: no sheet says whether controller RAM survives it, and the models keep it. The wake pushes HALF first and
-  the facade drops its claims at `deepSleep()` and `begin()`, so a driver whose first push after a wake leaned on a
-  plane from before the sleep would pass here. The capability contract calls the window and canvas entries and refuses allocations, once each per
-  state; it judges what they send and return, not the glass they leave.
+  gray8 canvas paths, accent planes, a failed allocation. The capability contract calls the window and canvas entries
+  and refuses allocations, once each per state; it judges what they send and return, not the glass they leave.
+- Deep sleep loses the RAM planes only. The LUTs a driver uploaded and the other registers stay as they were, and a
+  wake runs only in the sleep-wake hand case.
 - Every refresh completes before the next call, except through the calls meant to overlap one.
