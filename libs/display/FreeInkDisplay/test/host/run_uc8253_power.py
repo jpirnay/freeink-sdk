@@ -225,7 +225,8 @@ int main() {
  // HALF, as before. lastBank holds the VCOM table of the bank the last refresh loaded.
  {
    const auto& cfg = freeink::uc8253X3DefaultConfig();
-   const std::vector<uint8_t> fastBank(cfg.fast.vcom, cfg.fast.vcom + 42), halfBank(cfg.halfDiff->vcom, cfg.halfDiff->vcom + 42);
+   // #1180 test build: the FAST loads _normal, not _fast.
+   const std::vector<uint8_t> fastBank(cfg.normal.vcom, cfg.normal.vcom + 42), halfBank(cfg.halfDiff->vcom, cfg.halfDiff->vcom + 42);
    freeink::Uc8253X3Driver x;
    freeink::EpdBus b;
    x.begin(b);
@@ -287,7 +288,8 @@ int main() {
  // down. The power-off is left running (cmdNoWait); the bus waits it out at its next write.
  {
    const auto& cfg = freeink::uc8253X3DefaultConfig();
-   const std::vector<uint8_t> fastBank(cfg.fast.vcom, cfg.fast.vcom + 42), halfBank(cfg.halfDiff->vcom, cfg.halfDiff->vcom + 42);
+   // #1180 test build: the FAST loads _normal, not _fast.
+   const std::vector<uint8_t> fastBank(cfg.normal.vcom, cfg.normal.vcom + 42), halfBank(cfg.halfDiff->vcom, cfg.halfDiff->vcom + 42);
    freeink::Uc8253X3Driver x;
    freeink::EpdBus b;
    x.begin(b);
