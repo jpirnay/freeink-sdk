@@ -270,8 +270,10 @@ bool Uc8253X3Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*
     loadBankCdi(bus, 0xA9, 0x07, _cfg.halfDiff ? *_cfg.halfDiff : _cfg.half);
     bus.sendPlaneFlipped(CMD_DTM2, fb, _h, _wb);
   } else {
-    // _fast turbo differential; DTM1 retains the previous frame.
-    loadBankCdi(bus, 0x29, 0x07, _cfg.fast);
+    // TEST BUILD for jpirnay/witchhunt-reader#1180, not for merge: the FAST runs _normal, the OEM-derived
+    // differential page turn (24 frames each way, a 1-frame top-up on resting pixels), loaded with CDI 0xA9 as the
+    // full sync loads it, instead of the _fast turbo bank. DTM1 retains the previous frame.
+    loadBankCdi(bus, 0xA9, 0x07, _cfg.normal);
     bus.sendPlaneFlipped(CMD_DTM2, fb, _h, _wb);
   }
 
@@ -341,7 +343,7 @@ void Uc8253X3Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
   // refresh took is decided from four flags inside displayStart() and is otherwise invisible
   // from a serial log -- and "was that a real scrub or a single-pass drive?" is the first
   // question any ghosting report needs answered.
-  bus.waitRefreshComplete(doFullSync ? " X3_DRF_full" : onePass ? " X3_DRF_onepass" : fastMode ? " X3_DRF_fast" : " X3_DRF_half");
+  bus.waitRefreshComplete(doFullSync ? " X3_DRF_full" : onePass ? " X3_DRF_onepass" : fastMode ? " X3_DRF_normalfast" : " X3_DRF_half");
   if (turnOff) {
     bus.cmdNoWait(CMD_POWER_OFF, " X3_POF");  // the next write waits it out
     _isScreenOn = false;
