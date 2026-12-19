@@ -65,10 +65,19 @@ struct RefreshEvent {
   std::string note;          // the controller's view, e.g. "0x22=FC OTP mode 2"
 };
 
+// The command set a model's controller speaks: the protocol checker (Protocol.h) judges the writes by its sheet.
+enum class CommandSet {
+  None,       // no controller on the recorded bus (LovyanGFX drives the panel itself)
+  Ssd1677,    // Solomon Systech SSD1677
+  Ssd2677,    // Solomon Systech SSD2677: UltraChip-style command numbers, its own sheet
+  UltraChip,  // UC8179c, UC8253c, UC8279 (no sheet at hand: judged as its UC8179c sibling)
+};
+
 class PanelModel {
  public:
   virtual ~PanelModel() = default;
   virtual const char* name() const = 0;
+  virtual CommandSet commandSet() const { return CommandSet::None; }
   // One completed bus write: a command and the data that followed it. Called in order, once per write.
   virtual void feed(const freeink::EpdBus::Write&) {}
 
@@ -84,6 +93,10 @@ class PanelModel {
   std::vector<std::string> assumed;
 
   size_t planeBytes() const { return size_t(widthBytes) * height; }
+  // The controller entered deep sleep. No sheet says whether its RAM survives that, and the SDK assumes it does not
+  // (FreeInkDisplay::deepSleep), so a model overwrites every RAM plane with bytes no host wrote: a refresh after the
+  // wake that still reads them drives from noise and fails the checks. The glass keeps its image.
+  virtual void loseRam() {}
   // Self-tests only: `n` bytes of the glass from byte `from` change behind the driver's back, as if the panel showed
   // something other than what the controller and the host think. A model that keeps the glass elsewhere overrides it.
   virtual void corruptGlass(size_t from, size_t n) {
@@ -97,6 +110,16 @@ class PanelModel {
     widthBytes = w / 8;
     glass.assign(planeBytes(), 0xFF);  // a panel fresh from a full white clear
     grayMask.assign(planeBytes(), 0x00);
+  }
+  // What lost RAM holds: fixed pseudo-random bytes (xorshift32), neither white nor any frame a host drew, the same on
+  // every run so a replay sees the same noise.
+  void scramble(Bytes& ram) {
+    for (auto& v : ram) {
+      _noise ^= _noise << 13;
+      _noise ^= _noise >> 17;
+      _noise ^= _noise << 5;
+      v = uint8_t(_noise >> 24);
+    }
   }
   void warn(const std::string& what) {
     for (const auto& w : warnings)
@@ -162,6 +185,9 @@ class PanelModel {
     events.push_back(std::move(e));
     return events.back();
   }
+
+ private:
+  uint32_t _noise = 0x2545F491u;
 };
 
 // One board as the firmware builds it: the profile the driver reads, the driver the facade selects, the model of its

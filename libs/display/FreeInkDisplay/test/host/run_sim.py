@@ -12,9 +12,9 @@ usage: run_sim.py [--sdk ROOT] [--tag NAME] [--flavour a,b] [--buffers dual,sing
 --flavour   the firmware envs to build (default: all). A flavour is the -D set one env compiles the display library
             with and the drivers BoardConfig.h links for it.
 --buffers   dual, single or both (default): single defines EINK_DISPLAY_SINGLE_BUFFER_MODE.
---no-costs  do not compare the hand cases' refresh costs with sim/costs.txt (implied by --sdk and by simulator
-            arguments that change which cases run).
---bless     write the costs of this run into sim/costs.txt instead of comparing.
+--no-costs  do not compare the hand cases' refresh costs with sim/costs.txt, nor every board's capability answers
+            with sim/capabilities.txt (implied by --sdk and by simulator arguments that change which cases run).
+--bless     write the costs and capabilities of this run into those files instead of comparing.
 --verbose   print every line the simulator printed, not only its failures.
 
 Everything after "--" goes to the simulator: --walks N, --seed S, --board SUBSTR, --replay SEQ, --trace CASE, ...
@@ -37,6 +37,7 @@ SIM = HERE / "sim"
 LIB = "libs/display/FreeInkDisplay"
 T5S3 = "libs/hardware/BoardT5S3"
 COSTS = SIM / "costs.txt"
+CAPABILITIES = SIM / "capabilities.txt"
 PSRAM = "-DBOARD_HAS_PSRAM=1"
 X4_FAMILY = ("Ssd1677", "Uc8179", "Uc8279X4")
 # Per env: the defines its platformio.sample.ini section compiles the library with, and the drivers it links.
@@ -183,39 +184,71 @@ def sanitizer_findings(lines: list) -> list:
     return found[:80]
 
 
-FAILURE = re.compile(r"^(CASE .*\| FAIL \||SELFTEST .*\| MISSED \||WALK .*\| failed [1-9]|SHRUNK |REPLAY .*\| FAIL)")
+FAILURE = re.compile(r"^(CASE .*\| FAIL \||CONTRACT .*\| FAIL \||SELFTEST .*\| MISSED \||WALK .*\| failed [1-9]|"
+                     r"SHRUNK |REPLAY .*\| FAIL)")
 
 
-def costs_of(builds_output) -> dict:
-    """flavour | buffers | board | case -> "refreshes | planes N", from the simulator's COST lines."""
-    costs = {}
-    for build, output in builds_output:
-        for line in output.splitlines():
-            if line.startswith("COST "):
-                buffers, board, case, refreshes, planes = [p.strip() for p in line[5:].split("|")]
-                costs[f"{build.flavour} | {buffers} | {board} | {case}"] = f"{refreshes} | {planes}"
-    return costs
+class Table:
+    """A file of the simulator's lines that a run must reproduce: costs.txt from the COST lines, capabilities.txt
+    from the CAPS lines. A line is "flavour | buffers | board | <name> | <value...>"; the first four fields key it."""
+
+    def __init__(self, path: Path, tag: str, what: str, header: list):
+        self.path, self.tag, self.what, self.header = path, tag, what, header
+
+    def of(self, builds_output) -> dict:
+        table = {}
+        for build, output in builds_output:
+            for line in output.splitlines():
+                if line.startswith(self.tag + " "):
+                    buffers, board, name, *value = [p.strip() for p in line[len(self.tag) + 1:].split("|")]
+                    table[f"{build.flavour} | {buffers} | {board} | {name}"] = " | ".join(value)
+        return table
+
+    def read(self) -> dict:
+        table = {}
+        if self.path.exists():
+            for line in self.path.read_text().splitlines():
+                if line.strip() and not line.startswith("#"):
+                    parts = [p.strip() for p in line.split("|")]
+                    table[" | ".join(parts[:4])] = " | ".join(parts[4:])
+        return table
+
+    def write(self, table: dict) -> None:
+        lines = [f"# {line}" if line else "#" for line in self.header]
+        lines += [f"{key} | {value}" for key, value in sorted(table.items())]
+        with open(self.path, "w", encoding="utf-8", newline="\n") as out:  # the same bytes from every host
+            out.write("\n".join(lines) + "\n")
+
+    def compare(self, builds_output, builds) -> bool:
+        """True when this run reproduced the file, for the flavours and buffer modes it ran; else prints the change."""
+        got = self.of(builds_output)
+        ran = {f"{b.flavour} | {b.buffers} |" for b in builds}
+        want = {k: v for k, v in self.read().items() if any(k.startswith(r) for r in ran)}
+        changed = [(k, want.get(k, f"(not in {self.path.name})"), got.get(k, "(not run)"))
+                   for k in sorted(set(want) | set(got)) if want.get(k) != got.get(k)]
+        if not changed:
+            return True
+        print(f"{self.what} differ from {self.path.relative_to(ROOT)} ({len(changed)} lines):")
+        for key, before, now in changed[:40]:
+            print(f"  {key}: {before}  ->  {now}")
+        print("  review the change, then: python libs/display/FreeInkDisplay/test/host/run_sim.py --bless")
+        return False
 
 
-def read_costs() -> dict:
-    costs = {}
-    if COSTS.exists():
-        for line in COSTS.read_text().splitlines():
-            if line.strip() and not line.startswith("#"):
-                parts = [p.strip() for p in line.split("|")]
-                costs[" | ".join(parts[:4])] = " | ".join(parts[4:])
-    return costs
-
-
-def write_costs(costs: dict) -> None:
-    lines = ["# What each hand case costs the panel, per flavour, buffer mode and board: the refreshes it ran, in order",
-             "# (d differential, c clean, g gray, o other; W windowed) and the full-plane RAM writes. A change here is",
-             "# a FAST that became a HALF, or a plane written twice: review it, then",
-             "#   python libs/display/FreeInkDisplay/test/host/run_sim.py --bless",
-             "# flavour | buffers | board | case | refreshes | planes"]
-    lines += [f"{key} | {value}" for key, value in sorted(costs.items())]
-    with open(COSTS, "w", encoding="utf-8", newline="\n") as out:  # the same bytes from every host
-        out.write("\n".join(lines) + "\n")
+TABLES = [
+    Table(COSTS, "COST", "refresh costs", [
+        "What each hand case costs the panel, per flavour, buffer mode and board: the refreshes it ran, in order",
+        "(d differential, c clean, g gray, o other; W windowed) and the full-plane RAM writes. A change here is",
+        "a FAST that became a HALF, or a plane written twice: review it, then",
+        "  python libs/display/FreeInkDisplay/test/host/run_sim.py --bless",
+        "flavour | buffers | board | case | refreshes | planes"]),
+    Table(CAPABILITIES, "CAPS", "capability answers", [
+        "What the facade answers on each board in each state the capability contract reaches (sim/Contract.h): a",
+        "capability a change gains or loses shows here. The Sticky lost absolute grayscale once and no test saw it",
+        "(70102f0c). Review the change, then",
+        "  python libs/display/FreeInkDisplay/test/host/run_sim.py --bless",
+        "flavour | buffers | board | state | answers"]),
+]
 
 
 def main() -> int:
@@ -239,7 +272,7 @@ def main() -> int:
     if any(m not in ("dual", "single") for m in modes):
         parser.error("--buffers takes dual, single or both")
     sdk = Path(args.sdk).resolve()
-    selective = {"--board", "--no-cases", "--replay", "--trace"} & set(args.rest)
+    selective = {"--board", "--no-cases", "--no-contract", "--replay", "--trace"} & set(args.rest)
     compare = not (args.no_costs or selective or sdk != ROOT or args.build_only)
     if args.bless and (selective or sdk != ROOT):
         parser.error("--bless takes a full run of this tree")
@@ -265,7 +298,7 @@ def main() -> int:
         results = list(pool.map(lambda b: (b, *run(b, args.rest)), builds))
     print(f"display sim: built in {built - started:.0f} s, ran in {time.monotonic() - built:.0f} s")
 
-    failed, costs_differ = 0, False
+    failed, tables_differ = 0, False
     for build, code, output in results:
         lines = output.splitlines()
         boards = sum(1 for line in lines if line.startswith("BOARD "))
@@ -278,25 +311,17 @@ def main() -> int:
             print("  " + "\n  ".join(sanitizer_findings(lines) or lines[-15:]))
         failed += code != 0
 
-    if args.bless:
-        write_costs(costs_of([(b, o) for b, _, o in results]))
-        print(f"display sim: costs written to {COSTS.relative_to(ROOT)}")
-    elif compare:
-        got = costs_of([(b, o) for b, _, o in results])
-        ran = {f"{b.flavour} | {b.buffers} |" for b in builds}
-        want = {k: v for k, v in read_costs().items() if any(k.startswith(r) for r in ran)}
-        changed = [(k, want.get(k, "(not in costs.txt)"), got.get(k, "(not run)"))
-                   for k in sorted(set(want) | set(got)) if want.get(k) != got.get(k)]
-        if changed:
-            print(f"refresh costs differ from {COSTS.relative_to(ROOT)} ({len(changed)} cases):")
-            for key, before, now in changed[:40]:
-                print(f"  {key}: {before}  ->  {now}")
-            print("  review the change, then: python libs/display/FreeInkDisplay/test/host/run_sim.py --bless")
-            costs_differ = True
+    outputs = [(b, o) for b, _, o in results]
+    for table in TABLES:
+        if args.bless:
+            table.write(table.of(outputs))
+            print(f"display sim: {table.what} written to {table.path.relative_to(ROOT)}")
+        elif compare and not table.compare(outputs, builds):
+            tables_differ = True
 
-    if failed or costs_differ:
+    if failed or tables_differ:
         what = [f"{failed} of {len(builds)} builds failed"] if failed else []
-        what += ["refresh costs differ"] if costs_differ else []
+        what += ["refresh costs or capability answers differ"] if tables_differ else []
         print("display sim: " + ", ".join(what))
         return 1
     print(f"display sim: all {len(builds)} builds passed")

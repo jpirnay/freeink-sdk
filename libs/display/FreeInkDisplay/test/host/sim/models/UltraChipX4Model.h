@@ -52,10 +52,15 @@ class UltraChipX4Model : public PanelModel {
     setLines(h);
   }
   const char* name() const override { return _chip == Chip::Uc8179 ? "UC8179" : "UC8279 (800x480)"; }
+  CommandSet commandSet() const override { return CommandSet::UltraChip; }
   Bytes oldPlane() const { return view(0); }
   Bytes newPlane() const { return view(1); }
   bool n2ocp() const { return _chip == Chip::Uc8179 && (_cdi & 0x08); }  // p. 27; A-UCX4-4
 
+  void loseRam() override {
+    scramble(_ram[0]);
+    scramble(_ram[1]);
+  }
   void feed(const freeink::EpdBus::Write& w) override {
     const auto& b = w.bytes;
     switch (w.command) {

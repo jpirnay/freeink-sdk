@@ -51,6 +51,7 @@ class Ssd1677Model : public PanelModel {
     _ram[1].assign(planeBytes(), 0xFF);
   }
   const char* name() const override { return "SSD1677"; }
+  CommandSet commandSet() const override { return CommandSet::Ssd1677; }
   bool pingPongActive() const { return _pingPong; }
   std::string lastActivation;
   const Bytes& bwRam() const { return _ram[0]; }
@@ -64,6 +65,10 @@ class Ssd1677Model : public PanelModel {
     return uint8_t(0x10 + index % 11);  // any stable bytes that are not all 0xFF
   }
 
+  void loseRam() override {
+    scramble(_ram[0]);
+    scramble(_ram[1]);
+  }
   void feed(const freeink::EpdBus::Write& w) override {
     const auto& b = w.bytes;
     lastActivation = "";

@@ -25,10 +25,11 @@ A flavour is one firmware env: the `-D` set its `platformio.sample.ini` section 
 drivers it links (`FLAVOURS` in `run_sim.py`): `c3` (X4 and X3), `x4pro`, `x4c`, `picco`, `sticky`, `murphy`, `eego_a4`,
 `lilygo`. Each is built twice, with and without `EINK_DISPLAY_SINGLE_BUFFER_MODE`. Builds go to `.cache/display-sim/`
 and are rebuilt per object when what that object reads changes. A first build takes about 75 s on 8 threads (Windows,
-no sanitizers), a run with nothing to build about 26 s, and a run after one edited driver or the facade about 35 s.
+no sanitizers), a run with nothing to build about 28 s, and a run after one edited driver or the facade about 35 s.
 
 Arguments after `--` go to the simulator: `--walks N` (default 50), `--len L` (14), `--seed S` (1067), `--board SUBSTR`,
-`--no-cases`, `--power-down` (every walk starts with `PowerDownOn`), `--trace CASE`, `--replay SEQ`, `--shrinks N`.
+`--no-cases` (no self-tests and hand cases), `--no-contract` (no capability contract), `--power-down` (every walk starts
+with `PowerDownOn`), `--trace CASE`, `--replay SEQ`, `--shrinks N`. `--no-cases --walks 0` runs the contract alone.
 `run_sim.py --verbose` prints every line, not only failures.
 
 ## The checks
@@ -43,6 +44,7 @@ After every call, against the glass the model keeps (`Sim.h`):
 | C4 | record | `displayedFrame()` is not null and is not the frame on the glass. |
 | I6 | idle | a call that changes no host buffer and not the glass loses `displayedFrame()` or `oldPlaneCurrent()` (`e9fc76bd`). |
 | UNVERIFIED | | the model met a refresh or a command it cannot interpret (`unknownWaveforms`, `warnings` in `Model.h`). No verdict is possible, so the run fails: teach the model. |
+| P1-P5 | protocol | the driver sent its commands in an order the controller's sheet rules out ("The protocol checker" below). |
 | C5 | gray left | (soft) a B/W push left pixels on a gray tone. Counted, never a failure. |
 
 A verdict that rests on a model assumption no unit at hand has checked is not UNVERIFIED: the model names the
@@ -52,8 +54,8 @@ OPM and DEPG panels do (A-PICCO-1, A-PICCO-3, `models/Picco.md`).
 **Self-tests.** Every check must catch a fault injected behind the facade, on every board, or the run fails
 (`SELFTEST ... MISSED`): the glass changed (C1, and C2 at the next differential refresh), the facade's kept frame
 corrupted (C3, C4), the facade made to forget inside an idle call (I6), an unknown command (UNVERIFIED), every plane
-inverted on the bus. `n/a` where the board cannot show it (no differential FAST, no kept frame in single-buffer mode,
-no bus on the T5S3).
+inverted on the bus, every BUSY check after a long operation removed (protocol). `n/a` where the board cannot show it
+(no differential FAST, no kept frame in single-buffer mode, no bus on the T5S3).
 
 ## What it runs
 
@@ -64,7 +66,12 @@ still reads. So a failure is the facade's or a driver's, not the sequence's: pus
 finishes, the trigger/complete split, the gray pass and its aborts, the gray frame, one-pass text, overlays through
 `restoreDisplayedFrame()` and `syncWriteBufferFromActive()`, borrows (quiet, drawing, pushing, during a refresh),
 `lendScratch`/`endScratchLend` both ways, release/realloc of the secondary and of all buffers, the build-storage lend,
-seeding, inversion, `requestResync`, `powerOffBetweenFrames`, and idle calls.
+seeding, inversion, `requestResync`, `powerOffBetweenFrames`, and idle calls. Deep sleep with a wake (`begin()` again,
+then the page redrawn and pushed FAST, the request that leans most on the controller's RAM) runs in its hand case only:
+a device wakes by rebooting into a fresh facade, so the walks do not chain it with other calls. No sheet says whether
+controller RAM survives deep sleep, and the SDK assumes it does not (`FreeInkDisplay::deepSleep`). So at the sleep
+command every model fills its RAM planes with fixed noise, while the glass keeps its image: a facade or driver path that
+reads a plane from before the sleep drives from noise and fails C2.
 
 - **Hand cases** (`main.cpp`): Witch Reader #1067's L1 to L4 at the facade, and one case per contract a host leans on.
   The fixes `f351f092` (L1) and `b2a27d62` (L3, L4) name them.
@@ -76,6 +83,106 @@ seeding, inversion, `requestResync`, `powerOffBetweenFrames`, and idle calls.
   (`d` differential, `c` clean, `g` gray, `o` other, `W` windowed) and the full-plane RAM writes. A change is a FAST
   that became a HALF, or a plane written twice: the glass is right and the turn is slower, which C1 and C2 cannot see.
   The run fails on a difference; review it, then `run_sim.py --bless`.
+
+## The capability contract
+
+What a driver answers about itself has to match what the facade entry that answer gates then does (`Contract.h`).
+The checks run in each state the board reaches: B/W pages, a gray overlay on the glass, an absolute gray image on the
+glass, inverted output. They share one device per state; a check that changed anything (a bus write, a refresh, the
+glass, a claim, a canvas lent, allocations refused, a failure) hands the next check a fresh device. A refusal that
+passes changed nothing, so the sharing costs no isolation, and it keeps the contract to a few seconds of the run. The
+rules:
+
+| Rule | Holds when |
+|---|---|
+| Refuse | the answer is no, or the rectangle is empty or leaves the panel: the entry returns false (or null), sends nothing on the bus, runs no refresh, leaves the glass as it was and drops none of `displayedFrame()`, `oldPlaneCurrent()` and the single-buffer shadow |
+| Push | the answer is yes: the entry returns true and the panel ran a refresh |
+| Report | an entry with no question to ask first: it returned true when, and only when, the panel ran a refresh |
+
+| Check | Entry | Rule |
+|---|---|---|
+| `descriptors` | `grayscaleCapabilities()`, driver and facade, every mode | an unsupported mode returns the default descriptor (`docs/grayscale-capabilities.md`) |
+| `grayscale-window` | `displayGrayscaleWindow()` | Push or Refuse by `canUpdateGrayscaleWindow()` |
+| `grayscale-window-bad`, `retained-overlay-bad`, `window-bad` | the three window entries with six bad rectangles | Refuse |
+| `retained-overlay`, `retained-restore` | `displayRetainedGrayscaleOverlay()` | Report |
+| `gray16` | `displayGray16Image()` | Push or Refuse by `supportsGray16Image()` |
+| `gray8-canvas` | `borrowGray8Canvas()`, `displayGray8Canvas()` | a canvas lent where `grayLevels()` is above 4 and only there; the loan sends nothing; then Push or Refuse |
+| `gray16-no-memory`, `gray8-canvas-no-memory` | the same with every PSRAM allocation refused | Report (`2ec95814`) |
+| `one-pass-mask` | `beginOnePassMask()`, `displayOnePassFrame()` | null is allowed (the frame on screen not known) and is a Refuse; a mask ends in a refresh |
+| `base-overlay`, `base-absolute` | `displayGrayscaleBase(mode)` and the pass it opens, after B/W pages and inverted (a host cleans a gray image up first) | Push or Refuse by `grayscaleCapabilities(mode)`; a Combined base refreshes at `displayGrayBuffer()` |
+| `gray-pass-refused` | a host's overlay pass where the answer is no | no refresh, the glass keeps its page (`f7efc61b`) |
+| `lab-frame` | `displayLabFrame()`, after B/W pages and inverted | Report |
+
+A line per check, `CONTRACT <board> | <state> | <check> | ok/FAIL/allowed | <answer> | <what broke>`. A deviation
+that is deliberate goes in `allowances()` with its reason and prints `allowed`; there is none.
+
+**Capabilities** (`capabilities.txt`): every answer the facade gives, per flavour, buffer mode, board and state. A
+change gains or loses a capability there, which no other check sees: the Sticky lost the absolute grayscale PR #40
+had enabled, and `70102f0c` restored it so that hosts could select absolute cover and sleep images again. The run
+fails on a difference; review it, then `run_sim.py --bless`.
+
+Coverage today: only the EEGO A4 answers yes to `canUpdateGrayscaleWindow()` (after a gray overlay), and no board
+reaches `displayRetainedGrayscaleOverlay()`'s push in these states, so those two are judged on the refusal side
+almost everywhere.
+
+**Acceptance** (2026-12-16, every flavour, dual buffer). On `witchhunt` `ece77f93` the contract failed on all 16
+builds: `window-bad` everywhere (the facade forgot the frame, and every driver but the SSD1677 ran a whole-panel
+FAST), and `gray8-canvas`, `gray16-no-memory` and `lab-frame` where the driver refused (the facade dropped its claims
+before asking). `b38dc254` and `4acebbc8` fix those. With the fixes, each of these put back on a scratch copy fails:
+
+| Put back | Fails |
+|---|---|
+| `2ec95814`: the UC8179 ignores a refused 16-level push | `gray8-canvas-no-memory` on `x4pro-uc8179`, three states |
+| `70102f0c`: the Sticky's SSD1677 config without absolute grayscale | `capabilities.txt`, both Sticky boards |
+| the facade's `grayAllowed()` gate in `displayGrayBuffer()` removed | `gray-pass-refused` on six X4 Pro and Sticky boards |
+
+## The protocol checker
+
+What each controller's sheet asks of the order of commands, judged on what the driver sends (`Protocol.h`), on every
+board with a controller on the recorded bus. Each model names its command set (`PanelModel::commandSet()`): SSD1677,
+SSD2677, or UltraChip (the UC8179c, the UC8253c, and the UC8279, which has no sheet here and is judged as its UC8179c
+sibling, whose command numbers its drivers follow).
+
+| Rule | Fails when | Source |
+|---|---|---|
+| P1 busy | a command goes out after one that starts a long operation, before the driver looked at BUSY or reset the controller. SSD1677: SW reset, HV and VCI detection, master activation, the auto RAM writes. UltraChip: POF, PON, DRF, AUTO. SSD2677: POF, PON, DRF | SSD1677 p. 9; UC8179c p. 46; UC8253c p. 47; SSD2677 p. 14 |
+| P2 transaction | a command or data goes through `cmd()`/`data()` while a transaction is open, or a BUSY wait runs inside one | the X3 gray deadlock, `c2d711a0` |
+| P3 power | UltraChip: a PON with the rails up (no BUSY edge, the wait runs out its ceiling), or a DRF with them off | `ed391067` (an X3 log); UC8179c p. 15 |
+| P4 sleep | anything after deep sleep before a hardware reset | SSD1677 p. 24; UC8179c p. 17, 52; UC8253c p. 20; SSD2677 p. 20 |
+| P5 clock | the SPI clock is above the sheet's 20 MHz write limit | SSD1677 p. 6; SSD2677 p. 5; UC8179c p. 3; UC8253c p. 3 |
+
+Pages are the printed numbers of the sheets in Witch Reader's `docs/vendor/`.
+
+The recording bus (`stubs/EpdBus.h`) gives each write the BUSY checks and resets since the one before, and whether it
+went out inside a transaction. A BUSY check is a wait, the settle the real bus runs before any write that follows a
+`cmdNoWait()` (`EpdBus::transaction()`), or a poll that found the panel idle. After a long operation BUSY reads busy for
+two polls, then idle, so a driver that only looks whether the operation started sees it running and has to wait before
+its next command. A driver that resets the controller through its own GPIO (the EEGO A4, the Sticky's SSD2677) is seen
+through the reset pin (`stubs/Arduino.h`).
+
+Not checked, on purpose: the commands the sheets list as pulling BUSY for a short internal step, the SSD1677's LUT
+write (p. 31) and the UltraChip's DSP, TRES, PTL and LUTOPT (UC8179c p. 46). No driver waits after them, no sheet gives
+the step's length, and no failure has been traced to one. RAM windows and write lengths are the models' to judge
+(UNVERIFIED), rectangles the contract's.
+
+A line per board, `PROTOCOL <board> | <command set> | spi <Hz>, limit <Hz> | ok/allowed/FAIL`. A deviation that is
+deliberate goes in `protocolAllowances()` with its reason and prints `allowed`: the X4's SSD1677 at 40 MHz, set by
+`FREEINK_X4_OVERCLOCK_SPI`, which Witch Reader builds its X4 with and the `c3` flavour mirrors.
+
+**Acceptance** (2026-12-17, `run_sim.py --sdk` on scratch copies of this tree with one fix taken out). The tip passes
+every rule on every board, and the self-test is caught on every board with a controller. Each of these fails:
+
+| Put back | Fails |
+|---|---|
+| `ed391067`: the X3's UC8253 driver powers on before every refresh, rails up or not | P3 on `x3-uc8253`, every hand case |
+| `fc3d764d`: the UltraChip clock cap removed | P5 on `x4-uc8179` and `x4-uc8279`, which take the X4 profile's 40 MHz |
+| `c2d711a0`: the UC8279's strip write without its `txn.end()` | P2 on `x3-uc8279`, `gray-strips` |
+| `eae707ac`: the gray cleanup without `syncPendingAsync()` | P1 in `deferred-gray` on 18 boards in dual-buffer mode: every SSD1677 board, the X3's two drivers, and the X4, X4 Pro and X4 Classic UC8279 |
+
+Not caught, and why: `3c6e110b` (an SSD gray activation that also powers down smears the grays: waveform quality,
+which nothing here judges); `6602a31d` (the SSD1677's guard against an empty window: the facade drops one before any
+driver sees it, `b38dc254`, and the contract's `window-bad` checks that); `ff297807` (the X4 Pro at 10 MHz, below the
+sheet's limit); `6143da08` and `dd79e58d` (waits with no bound: the simulator keeps no time on the bus).
 
 ## Acceptance
 
@@ -113,8 +220,12 @@ for every device. A profile the stub gets wrong goes unseen here.
 ## What it does not cover
 
 - Black, white and "on a tone": no gray levels, waveform quality, DC balance, temperature (except the T5S3's bank),
-  VCOM, busy timing, or power sequencing. OTP waveform contents are in no sheet; what they do comes from the drivers'
-  records and the device checks in the notes.
-- Not in the operations: window refreshes (`displayWindow`, `displayGrayscaleWindow`), the 16-level and gray8 canvas
-  paths, deep sleep and `begin()` again (the models do not lose RAM at a reset), accent planes, a failed allocation.
+  or VCOM. Of busy timing and power sequencing only what the protocol checker states: that BUSY was looked at, not for
+  how long, and the UltraChip's PON and DRF against its power state. OTP waveform contents are in no sheet; what they
+  do comes from the drivers' records and the device checks in the notes.
+- Not in the operations (the walks): window refreshes (`displayWindow`, `displayGrayscaleWindow`), the 16-level and
+  gray8 canvas paths, accent planes, a failed allocation. The capability contract calls the window and canvas entries
+  and refuses allocations, once each per state; it judges what they send and return, not the glass they leave.
+- Deep sleep loses the RAM planes only. The LUTs a driver uploaded and the other registers stay as they were, and a
+  wake runs only in the sleep-wake hand case.
 - Every refresh completes before the next call, except through the calls meant to overlap one.

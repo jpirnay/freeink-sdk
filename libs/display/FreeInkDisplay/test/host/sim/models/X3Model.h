@@ -38,6 +38,7 @@ class UltraChipKwModel : public PanelModel {
     hardwareReset();
   }
   const char* name() const override { return _name; }
+  CommandSet commandSet() const override { return CommandSet::UltraChip; }
   const Bytes& oldRam() const { return _old; }
   const Bytes& newRam() const { return _new; }
 
@@ -51,6 +52,10 @@ class UltraChipKwModel : public PanelModel {
     for (auto& l : _lut) l.clear();
   }
 
+  void loseRam() override {
+    scramble(_old);
+    scramble(_new);
+  }
   void feed(const freeink::EpdBus::Write& w) override {
     const auto& b = w.bytes;
     switch (w.command) {
