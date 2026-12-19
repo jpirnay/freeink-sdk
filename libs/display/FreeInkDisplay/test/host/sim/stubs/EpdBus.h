@@ -147,6 +147,9 @@ class EpdBus {
     if (onWait) onWait();
   }
   bool isBusy() const { return busy; }
+  void readHalfDuplex(uint8_t, uint8_t* out, uint8_t len) {
+    for (uint8_t i = 0; i < len; ++i) out[i] = 0;
+  }
   EpdPins pins() const { return _pins; }
   EpdPins _pins{};
   void setBusyWaitHooks(void (*)(), void (*)()) {}
