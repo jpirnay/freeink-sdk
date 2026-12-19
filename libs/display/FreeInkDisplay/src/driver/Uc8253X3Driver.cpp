@@ -2,6 +2,8 @@
 
 
 #include <BoardConfig.h>
+#include <SPI.h>
+#include <Uc8253X3Diag.h>
 
 #include "../lut/Uc8253X3Luts.h"
 #include "../lut/UltraChipDirectGrayLuts.h"
@@ -35,6 +37,14 @@ constexpr uint8_t CMD_LV_SELECTION = 0xE1;  // not in the UC8179c command table 
 constexpr uint8_t CMD_PARTIAL_WINDOW = 0x90;
 constexpr uint8_t CMD_PARTIAL_IN = 0x91;
 constexpr uint8_t CMD_PARTIAL_OUT = 0x92;
+// TEST BUILD for jpirnay/witchhunt-reader#1180 (measure-only VCOM and temperature diagnostic), not for merge.
+constexpr uint8_t CMD_TEMP_SENSOR = 0x40;        // TSC, p. 25
+constexpr uint8_t CMD_AUTO_MEASURE_VCOM = 0x80;  // AMV, p. 33
+constexpr uint8_t CMD_VCOM_VALUE = 0x81;         // VV
+// AMVT = 01 (5 s), gates scanning, sources 0 V, value read with VV, AMVE: as the EEGO A4 runs it (UcVcom.cpp).
+constexpr uint8_t AUTO_MEASURE_START = 0x11;
+constexpr uint8_t X3_VCOM_DC = 0x24;  // -1.90 V, the same for every unit
+X3VcomDiag g_x3VcomDiag;
 
 // One-pass text: a page and its gray in one refresh of 24 frames, measured with the firmware repo's
 // tools/murphy-gray-lab on an X3 (Test 9, 2026-11-07). Each pixel rests, goes black with FAST's 18 frames,
@@ -166,7 +176,7 @@ void Uc8253X3Driver::initController(EpdBus& bus) {
   bus.data(0x3F);
   bus.data(0x17);
   bus.cmd(CMD_VCOM_DC);
-  bus.data(0x24);
+  bus.data(X3_VCOM_DC);
   bus.cmd(CMD_BOOSTER_SOFT_START);
   bus.data(0x25);
   bus.data(0x25);
@@ -189,7 +199,11 @@ void Uc8253X3Driver::initController(EpdBus& bus) {
   _idlePoweredOff = false;
 }
 
+const X3VcomDiag& x3VcomDiag() { return g_x3VcomDiag; }
+
 void Uc8253X3Driver::begin(EpdBus& bus) {
+  g_x3VcomDiag.supported = true;
+  g_x3VcomDiag.setVcom = X3_VCOM_DC;
   bus.reset(50);  // X3 needs an extra settle after reset
   _redRamSynced = false;
   // One forced clean after begin(), matching the UC8279/SSD1677 siblings' one-shot
@@ -270,8 +284,10 @@ bool Uc8253X3Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*
     loadBankCdi(bus, 0xA9, 0x07, _cfg.halfDiff ? *_cfg.halfDiff : _cfg.half);
     bus.sendPlaneFlipped(CMD_DTM2, fb, _h, _wb);
   } else {
-    // _fast turbo differential; DTM1 retains the previous frame.
-    loadBankCdi(bus, 0x29, 0x07, _cfg.fast);
+    // TEST BUILD for jpirnay/witchhunt-reader#1180, not for merge: the FAST runs _normal, the OEM-derived
+    // differential page turn (24 frames each way, a 1-frame top-up on resting pixels), loaded with CDI 0xA9 as the
+    // full sync loads it, instead of the _fast turbo bank. DTM1 retains the previous frame.
+    loadBankCdi(bus, 0xA9, 0x07, _cfg.normal);
     bus.sendPlaneFlipped(CMD_DTM2, fb, _h, _wb);
   }
 
@@ -341,7 +357,7 @@ void Uc8253X3Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
   // refresh took is decided from four flags inside displayStart() and is otherwise invisible
   // from a serial log -- and "was that a real scrub or a single-pass drive?" is the first
   // question any ghosting report needs answered.
-  bus.waitRefreshComplete(doFullSync ? " X3_DRF_full" : onePass ? " X3_DRF_onepass" : fastMode ? " X3_DRF_fast" : " X3_DRF_half");
+  bus.waitRefreshComplete(doFullSync ? " X3_DRF_full" : onePass ? " X3_DRF_onepass" : fastMode ? " X3_DRF_normalfast" : " X3_DRF_half");
   if (turnOff) {
     bus.cmdNoWait(CMD_POWER_OFF, " X3_POF");  // the next write waits it out
     _isScreenOn = false;
@@ -728,6 +744,54 @@ void Uc8253X3Driver::powerOffBetweenFrames(EpdBus& bus) {
   _isScreenOn = false;
   _earlyPowerOn = false;
   _idlePoweredOff = true;
+}
+
+// TEST BUILD for jpirnay/witchhunt-reader#1180, not for merge. Measures only: each run starts from a reset and the
+// init (the A4 reads 0x00 from a controller a gray paint left behind), with the rails up as AMV wants them, and the
+// driver keeps writing X3_VCOM_DC. The runs drive the panel, so the driver begins again afterwards: the next paint is
+// the forced full sync.
+void Uc8253X3Driver::refreshVcom(EpdBus& bus) {
+  X3VcomDiag& diag = g_x3VcomDiag;
+  for (uint8_t i = 0; i < X3VcomDiag::RUNS; ++i) {
+    bus.reset(50);
+    initController(bus);
+    bus.cmd(CMD_POWER_ON);
+    bus.waitBusy(" X3_PON");
+    if (i == 0) readTemperature(bus, diag.tempBefore);
+    const unsigned long start = millis();
+    bus.cmdData(CMD_AUTO_MEASURE_VCOM, &AUTO_MEASURE_START, 1);
+    // waitBusy() returns at once if BUSY has not asserted yet (UcVcom.cpp).
+    while (!bus.isBusy() && millis() - start < 50) delay(1);
+    bus.waitBusy(" X3_VCOM_AMV");
+    diag.runMs[i] = static_cast<uint16_t>(millis() - start);
+    bus.readHalfDuplex(CMD_VCOM_VALUE, &diag.readings[i], 1);
+    Serial.printf("[%lu] [EPD] X3 VCOM diag run %u: VV 0x%02X (%d mV) in %u ms, VCOM_DC set 0x%02X\n", millis(),
+                  static_cast<unsigned>(i + 1), diag.readings[i], vcomCodeToMillivolts(diag.readings[i]),
+                  static_cast<unsigned>(diag.runMs[i]), X3_VCOM_DC);
+  }
+  readTemperature(bus, diag.tempAfter);
+  bus.cmd(CMD_POWER_OFF);
+  bus.waitBusy(" X3_POF");
+  _isScreenOn = false;
+  Serial.printf("[%lu] [EPD] X3 TSC before %02X %02X (%d C), after %02X %02X (%d C)\n", millis(), diag.tempBefore[0],
+                diag.tempBefore[1], static_cast<int8_t>(diag.tempBefore[0]), diag.tempAfter[0], diag.tempAfter[1],
+                static_cast<int8_t>(diag.tempAfter[0]));
+  diag.measured = true;
+  // readHalfDuplex() starts the bus again without MISO (this driver has none), and the X3's SD card shares it: start
+  // it as readHalfDuplex() does, with the card's MISO, which HalGPIO claimed at boot.
+  const auto& display = BoardConfig::ACTIVE.display;
+  SPI.end();
+  SPI.begin(display.sclk, BoardConfig::ACTIVE.sd.miso, display.mosi, display.cs);
+  begin(bus);
+}
+
+// TSC senses when sent; the read that follows returns the result. Both bytes kept raw.
+void Uc8253X3Driver::readTemperature(EpdBus& bus, uint8_t out[2]) {
+  const unsigned long start = millis();
+  bus.cmd(CMD_TEMP_SENSOR);
+  while (!bus.isBusy() && millis() - start < 20) delay(1);
+  bus.waitBusy(" X3_TSC");
+  bus.readHalfDuplex(CMD_TEMP_SENSOR, out, 2);
 }
 
 void Uc8253X3Driver::deepSleep(EpdBus& bus) {

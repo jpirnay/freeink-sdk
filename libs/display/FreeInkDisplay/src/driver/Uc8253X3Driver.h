@@ -57,6 +57,8 @@ class Uc8253X3Driver : public PanelDriver {
 
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
+  // TEST BUILD (#1180): measure-only VCOM and temperature diagnostic, see Uc8253X3Diag.h.
+  void refreshVcom(EpdBus& bus) override;
   // The booster down while the host is idle (FreeInkDisplay::powerOffBetweenFrames), controller RAM kept. The
   // next refresh powers it up and keeps the mode it asked for: see _idlePoweredOff.
   // Ported from Free-Ink/freeink-sdk PR #220 ("feat(uc8253): add two-pass 16-gray, PTL windowing, and idle
@@ -112,6 +114,7 @@ class Uc8253X3Driver : public PanelDriver {
 
 private:
   void initController(EpdBus &bus);
+  void readTemperature(EpdBus& bus, uint8_t out[2]);
   void loadBank(EpdBus &bus, const Uc8253LutBank &bank);
   void loadBankCdi(EpdBus &bus, uint8_t cdi0, uint8_t cdi1,
                    const Uc8253LutBank &bank);

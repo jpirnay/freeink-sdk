@@ -17,6 +17,7 @@ with tempfile.TemporaryDirectory(prefix="uc8253_power-test-") as directory:
     shutil.copy2(SOURCE / "lut/Uc8253X3Luts.h", root / "lut/Uc8253X3Luts.h")
     shutil.copy2(SOURCE / "lut/UltraChipDirectGrayLuts.h", root / "lut/UltraChipDirectGrayLuts.h")
     shutil.copy2(SOURCE.parent / "include/GrayscaleCapabilities.h", root / "GrayscaleCapabilities.h")
+    shutil.copy2(SOURCE.parent / "include/Uc8253X3Diag.h", root / "Uc8253X3Diag.h")
     panel = root / "driver/PanelDriver.h"
     panel.write_text(panel.read_text().replace("../../include/GrayscaleCapabilities.h", "../GrayscaleCapabilities.h"))
     (root / "Arduino.h").write_text('''#pragma once
@@ -29,10 +30,18 @@ with tempfile.TemporaryDirectory(prefix="uc8253_power-test-") as directory:
 inline unsigned long millis() { static unsigned long t; return ++t; }
 inline void delay(unsigned long) {}
 inline int digitalRead(int) { return 0; }
+struct FakeSerial { int printf(const char*, ...) { return 0; } };
+inline FakeSerial Serial;
+''')
+    (root / "SPI.h").write_text('''#pragma once
+#include <cstdint>
+struct FakeSpi { void end() {} bool begin(int8_t, int8_t, int8_t, int8_t) { return true; } };
+inline FakeSpi SPI;
 ''')
     (root / "BoardConfig.h").write_text('''#pragma once
 namespace BoardConfig {
-inline struct { unsigned short displayWidth=792, displayHeight=528; unsigned displaySpiHz=0; } ACTIVE;
+inline struct { unsigned short displayWidth=792, displayHeight=528; unsigned displaySpiHz=0;
+  struct { signed char sclk=8, mosi=10, cs=21; } display; struct { signed char miso=7; } sd; } ACTIVE;
 }
 ''')
     (root / "bus/EpdBus.h").write_text('''#pragma once
@@ -81,6 +90,8 @@ public:
     (c == 0x10 ? oldPlane : newPlane).assign(size_t(h)*wb,v);
   }
   void reset(int) {}
+  bool isBusy() const { return false; }
+  void readHalfDuplex(uint8_t, uint8_t* out, uint8_t len) { for (uint8_t i = 0; i < len; ++i) out[i] = 0; }
   void waitBusy(const char*) { refreshEnds(); }
   void waitRefreshComplete(const char*) { refreshEnds(); }
   struct Pins { int8_t busy=0; };
@@ -225,7 +236,8 @@ int main() {
  // HALF, as before. lastBank holds the VCOM table of the bank the last refresh loaded.
  {
    const auto& cfg = freeink::uc8253X3DefaultConfig();
-   const std::vector<uint8_t> fastBank(cfg.fast.vcom, cfg.fast.vcom + 42), halfBank(cfg.halfDiff->vcom, cfg.halfDiff->vcom + 42);
+   // #1180 test build: the FAST loads _normal, not _fast.
+   const std::vector<uint8_t> fastBank(cfg.normal.vcom, cfg.normal.vcom + 42), halfBank(cfg.halfDiff->vcom, cfg.halfDiff->vcom + 42);
    freeink::Uc8253X3Driver x;
    freeink::EpdBus b;
    x.begin(b);
@@ -287,7 +299,8 @@ int main() {
  // down. The power-off is left running (cmdNoWait); the bus waits it out at its next write.
  {
    const auto& cfg = freeink::uc8253X3DefaultConfig();
-   const std::vector<uint8_t> fastBank(cfg.fast.vcom, cfg.fast.vcom + 42), halfBank(cfg.halfDiff->vcom, cfg.halfDiff->vcom + 42);
+   // #1180 test build: the FAST loads _normal, not _fast.
+   const std::vector<uint8_t> fastBank(cfg.normal.vcom, cfg.normal.vcom + 42), halfBank(cfg.halfDiff->vcom, cfg.halfDiff->vcom + 42);
    freeink::Uc8253X3Driver x;
    freeink::EpdBus b;
    x.begin(b);
