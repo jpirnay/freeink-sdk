@@ -115,6 +115,10 @@ class Uc8253X3Driver : public PanelDriver {
 private:
   void initController(EpdBus &bus);
   void readTemperature(EpdBus& bus, uint8_t out[2]);
+  // TEST BUILD for jpirnay/witchhunt-reader#1180: one auto-measure from a reset, `amv` the AMV byte.
+  void measureVcomOnce(EpdBus& bus, uint8_t amv, uint8_t& value, uint16_t& ms);
+  // TEST BUILD for jpirnay/witchhunt-reader#1180: a VCOM_DC x3RequestVcom() asked for, written and owed a full sync.
+  void applyVcomRequest(EpdBus& bus);
   void loadBank(EpdBus &bus, const Uc8253LutBank &bank);
   void loadBankCdi(EpdBus &bus, uint8_t cdi0, uint8_t cdi1,
                    const Uc8253LutBank &bank);

@@ -5,6 +5,9 @@
 #include <SPI.h>
 #include <Uc8253X3Diag.h>
 
+#include <algorithm>
+#include <atomic>
+
 #include "../lut/Uc8253X3Luts.h"
 #include "../lut/UltraChipDirectGrayLuts.h"
 #include "UltraChipSpi.h"
@@ -42,9 +45,13 @@ constexpr uint8_t CMD_TEMP_SENSOR = 0x40;        // TSC, p. 25
 constexpr uint8_t CMD_AUTO_MEASURE_VCOM = 0x80;  // AMV, p. 33
 constexpr uint8_t CMD_VCOM_VALUE = 0x81;         // VV
 // AMVT = 01 (5 s), gates scanning, sources 0 V, value read with VV, AMVE: as the EEGO A4 runs it (UcVcom.cpp).
+// AMVT[1:0] is D5:D4 (p. 33): 00 = 3 s, 01 = 5 s, 10 = 8 s, 11 = 10 s.
 constexpr uint8_t AUTO_MEASURE_START = 0x11;
-constexpr uint8_t X3_VCOM_DC = 0x24;  // -1.90 V, the same for every unit
+constexpr uint8_t AUTO_MEASURE_3S = 0x01;
+constexpr uint8_t AUTO_MEASURE_10S = 0x31;
 X3VcomDiag g_x3VcomDiag;
+// The code x3RequestVcom() left for the next refresh; 0 = none. Set by the loop task, taken by the render task.
+std::atomic<uint8_t> g_x3VcomRequest{0};
 
 // One-pass text: a page and its gray in one refresh of 24 frames, measured with the firmware repo's
 // tools/murphy-gray-lab on an X3 (Test 9, 2026-11-07). Each pixel rests, goes black with FAST's 18 frames,
@@ -176,7 +183,7 @@ void Uc8253X3Driver::initController(EpdBus& bus) {
   bus.data(0x3F);
   bus.data(0x17);
   bus.cmd(CMD_VCOM_DC);
-  bus.data(X3_VCOM_DC);
+  bus.data(g_x3VcomDiag.setVcom);  // TEST BUILD #1180: the stock 0x24 unless the tester picked another
   bus.cmd(CMD_BOOSTER_SOFT_START);
   bus.data(0x25);
   bus.data(0x25);
@@ -201,9 +208,25 @@ void Uc8253X3Driver::initController(EpdBus& bus) {
 
 const X3VcomDiag& x3VcomDiag() { return g_x3VcomDiag; }
 
+void x3RequestVcom(const uint8_t code) {
+  if (code < kX3VcomMin || code > kX3VcomMax) return;
+  g_x3VcomRequest.store(code, std::memory_order_release);
+}
+
+void Uc8253X3Driver::applyVcomRequest(EpdBus& bus) {
+  const uint8_t code = g_x3VcomRequest.exchange(0, std::memory_order_acq_rel);
+  if (code == 0 || code == g_x3VcomDiag.setVcom) return;
+  g_x3VcomDiag.setVcom = code;
+  bus.cmdData(CMD_VCOM_DC, &code, 1);
+  // The refresh that brings the new level in drives every pixel from white (the full sync), so no pixel keeps a state
+  // the old level left it in.
+  _forceFullSyncNext = true;
+  Serial.printf("[%lu] [EPD] X3 VCOM_DC now 0x%02X (%d mV), next refresh a full sync\n", millis(), code,
+                vcomCodeToMillivolts(code));
+}
+
 void Uc8253X3Driver::begin(EpdBus& bus) {
   g_x3VcomDiag.supported = true;
-  g_x3VcomDiag.setVcom = X3_VCOM_DC;
   bus.reset(50);  // X3 needs an extra settle after reset
   _redRamSynced = false;
   // One forced clean after begin(), matching the UC8279/SSD1677 siblings' one-shot
@@ -233,6 +256,7 @@ void Uc8253X3Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev
 
 bool Uc8253X3Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
   (void)prev;
+  applyVcomRequest(bus);
   const bool leavingDirectGray = _directGrayOnPanel;
   _absoluteInput = false;
   _directGrayPass = false;
@@ -313,6 +337,7 @@ bool Uc8253X3Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*
 
 bool Uc8253X3Driver::displayOnePassStart(EpdBus& bus, const uint8_t* oldPlane, const uint8_t* page,
                                          RefreshMode mode, bool turnOff) {
+  applyVcomRequest(bus);  // TEST BUILD #1180: a new level makes this a full sync, which the B/W path below runs
   // A page this driver would promote, a clean refresh, the first after boot or a wake, keeps its B/W path.
   if (mode != RefreshMode::Fast || !_redRamSynced || _initialFullSyncsRemaining > 0 || _forceFullSyncNext ||
       (railsWereDown() && !_idlePoweredOff && !turnOff) || _directGrayOnPanel || _inGrayscaleMode) {
@@ -748,27 +773,40 @@ void Uc8253X3Driver::powerOffBetweenFrames(EpdBus& bus) {
 
 // TEST BUILD for jpirnay/witchhunt-reader#1180, not for merge. Measures only: each run starts from a reset and the
 // init (the A4 reads 0x00 from a controller a gray paint left behind), with the rails up as AMV wants them, and the
-// driver keeps writing X3_VCOM_DC. The runs drive the panel, so the driver begins again afterwards: the next paint is
-// the forced full sync.
+// driver keeps writing the VCOM_DC it had. The runs drive the panel, so the driver begins again afterwards: the next
+// paint is the forced full sync.
+void Uc8253X3Driver::measureVcomOnce(EpdBus& bus, const uint8_t amv, uint8_t& value, uint16_t& ms) {
+  bus.reset(50);
+  initController(bus);
+  bus.cmd(CMD_POWER_ON);
+  bus.waitBusy(" X3_PON");
+  const unsigned long start = millis();
+  bus.cmdData(CMD_AUTO_MEASURE_VCOM, &amv, 1);
+  // waitBusy() returns at once if BUSY has not asserted yet (UcVcom.cpp).
+  while (!bus.isBusy() && millis() - start < 50) delay(1);
+  bus.waitBusy(" X3_VCOM_AMV");
+  ms = static_cast<uint16_t>(millis() - start);
+  bus.readHalfDuplex(CMD_VCOM_VALUE, &value, 1);
+  Serial.printf("[%lu] [EPD] X3 VCOM diag AMV 0x%02X: VV 0x%02X (%d mV) in %u ms, VCOM_DC set 0x%02X\n", millis(), amv,
+                value, vcomCodeToMillivolts(value), static_cast<unsigned>(ms), g_x3VcomDiag.setVcom);
+}
+
 void Uc8253X3Driver::refreshVcom(EpdBus& bus) {
   X3VcomDiag& diag = g_x3VcomDiag;
   for (uint8_t i = 0; i < X3VcomDiag::RUNS; ++i) {
-    bus.reset(50);
-    initController(bus);
-    bus.cmd(CMD_POWER_ON);
-    bus.waitBusy(" X3_PON");
-    if (i == 0) readTemperature(bus, diag.tempBefore);
-    const unsigned long start = millis();
-    bus.cmdData(CMD_AUTO_MEASURE_VCOM, &AUTO_MEASURE_START, 1);
-    // waitBusy() returns at once if BUSY has not asserted yet (UcVcom.cpp).
-    while (!bus.isBusy() && millis() - start < 50) delay(1);
-    bus.waitBusy(" X3_VCOM_AMV");
-    diag.runMs[i] = static_cast<uint16_t>(millis() - start);
-    bus.readHalfDuplex(CMD_VCOM_VALUE, &diag.readings[i], 1);
-    Serial.printf("[%lu] [EPD] X3 VCOM diag run %u: VV 0x%02X (%d mV) in %u ms, VCOM_DC set 0x%02X\n", millis(),
-                  static_cast<unsigned>(i + 1), diag.readings[i], vcomCodeToMillivolts(diag.readings[i]),
-                  static_cast<unsigned>(diag.runMs[i]), X3_VCOM_DC);
+    measureVcomOnce(bus, AUTO_MEASURE_START, diag.readings[i], diag.runMs[i]);
+    if (i == 0) readTemperature(bus, diag.tempBefore);  // rails still up from the run
   }
+  uint8_t sorted[X3VcomDiag::RUNS];
+  std::copy(diag.readings, diag.readings + X3VcomDiag::RUNS, sorted);
+  std::sort(sorted, sorted + X3VcomDiag::RUNS);
+  diag.median = sorted[X3VcomDiag::RUNS / 2];
+  diag.agree = sorted[X3VcomDiag::RUNS - 1] - sorted[0] <= 2;
+  diag.timed = std::all_of(diag.runMs, diag.runMs + X3VcomDiag::RUNS,
+                           [](const uint16_t ms) { return ms >= 4500 && ms <= 6000; });
+  diag.inRange = diag.median >= kX3VcomMin && diag.median <= kX3VcomMax;
+  measureVcomOnce(bus, AUTO_MEASURE_3S, diag.reading3s, diag.run3sMs);
+  measureVcomOnce(bus, AUTO_MEASURE_10S, diag.reading10s, diag.run10sMs);
   readTemperature(bus, diag.tempAfter);
   bus.cmd(CMD_POWER_OFF);
   bus.waitBusy(" X3_POF");
@@ -777,6 +815,8 @@ void Uc8253X3Driver::refreshVcom(EpdBus& bus) {
                 diag.tempBefore[1], static_cast<int8_t>(diag.tempBefore[0]), diag.tempAfter[0], diag.tempAfter[1],
                 static_cast<int8_t>(diag.tempAfter[0]));
   diag.measured = true;
+  Serial.printf("[%lu] [EPD] X3 VCOM median 0x%02X (agree %d, timed %d, in range %d): %s\n", millis(), diag.median,
+                diag.agree, diag.timed, diag.inRange, diag.usable() ? "usable" : "not usable");
   // readHalfDuplex() starts the bus again without MISO (this driver has none), and the X3's SD card shares it: start
   // it as readHalfDuplex() does, with the card's MISO, which HalGPIO claimed at boot.
   const auto& display = BoardConfig::ACTIVE.display;
