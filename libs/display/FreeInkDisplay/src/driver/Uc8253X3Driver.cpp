@@ -44,10 +44,11 @@ constexpr uint8_t CMD_PARTIAL_OUT = 0x92;
 constexpr uint8_t CMD_TEMP_SENSOR = 0x40;        // TSC, p. 25
 constexpr uint8_t CMD_AUTO_MEASURE_VCOM = 0x80;  // AMV, p. 33
 constexpr uint8_t CMD_VCOM_VALUE = 0x81;         // VV
-// AMVT = 01 (5 s), gates scanning, sources 0 V, value read with VV, AMVE: as the EEGO A4 runs it (UcVcom.cpp).
-// AMVT[1:0] is D5:D4 (p. 33): 00 = 3 s, 01 = 5 s, 10 = 8 s, 11 = 10 s.
-constexpr uint8_t AUTO_MEASURE_START = 0x11;
+// AMV as the EEGO A4 runs it (UcVcom.cpp, 0x11: AMVT 5 s and AMVE), at each length AMVT[1:0] (D5:D4, p. 33) offers:
+// 00 = 3 s, 01 = 5 s, 11 = 10 s. On the maintainer's X3 the reading rose with the length (2026-12-20, 22 C: 0x1D at
+// 3 s, 0x21 at 5 s, 0x23 at 10 s), so the 10 s runs are the ones the median comes from.
 constexpr uint8_t AUTO_MEASURE_3S = 0x01;
+constexpr uint8_t AUTO_MEASURE_5S = 0x11;
 constexpr uint8_t AUTO_MEASURE_10S = 0x31;
 X3VcomDiag g_x3VcomDiag;
 // The code x3RequestVcom() left for the next refresh; 0 = none. Set by the loop task, taken by the render task.
@@ -798,7 +799,7 @@ void Uc8253X3Driver::refreshVcom(EpdBus& bus) {
   X3VcomDiag& diag = g_x3VcomDiag;
   diag.measuredAt = diag.setVcom;
   for (uint8_t i = 0; i < X3VcomDiag::RUNS; ++i) {
-    measureVcomOnce(bus, AUTO_MEASURE_START, diag.readings[i], diag.runMs[i]);
+    measureVcomOnce(bus, AUTO_MEASURE_10S, diag.readings[i], diag.runMs[i]);
     if (i == 0) readTemperature(bus, diag.tempBefore);  // rails still up from the run
   }
   uint8_t sorted[X3VcomDiag::RUNS];
@@ -807,10 +808,10 @@ void Uc8253X3Driver::refreshVcom(EpdBus& bus) {
   diag.median = sorted[X3VcomDiag::RUNS / 2];
   diag.agree = sorted[X3VcomDiag::RUNS - 1] - sorted[0] <= 2;
   diag.timed = std::all_of(diag.runMs, diag.runMs + X3VcomDiag::RUNS,
-                           [](const uint16_t ms) { return ms >= 4500 && ms <= 6000; });
+                           [](const uint16_t ms) { return ms >= 9500 && ms <= 11000; });
   diag.inRange = diag.median >= kX3VcomMin && diag.median <= kX3VcomMax;
   measureVcomOnce(bus, AUTO_MEASURE_3S, diag.reading3s, diag.run3sMs);
-  measureVcomOnce(bus, AUTO_MEASURE_10S, diag.reading10s, diag.run10sMs);
+  measureVcomOnce(bus, AUTO_MEASURE_5S, diag.reading5s, diag.run5sMs);
   readTemperature(bus, diag.tempAfter);
   bus.cmd(CMD_POWER_OFF);
   bus.waitBusy(" X3_POF");
