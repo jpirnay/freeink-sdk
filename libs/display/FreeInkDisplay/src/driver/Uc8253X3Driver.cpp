@@ -217,12 +217,15 @@ void Uc8253X3Driver::applyVcomRequest(EpdBus& bus) {
   const uint8_t code = g_x3VcomRequest.exchange(0, std::memory_order_acq_rel);
   if (code == 0 || code == g_x3VcomDiag.setVcom) return;
   g_x3VcomDiag.setVcom = code;
+  // The datasheet says only that VDCS sets VCOM_DC, not whether a write takes effect with the rails up, and this driver
+  // keeps them up between refreshes: take them down, so the full sync's own power-on starts at the new level.
+  powerOffBetweenFrames(bus);
   bus.cmdData(CMD_VCOM_DC, &code, 1);
   // The refresh that brings the new level in drives every pixel from white (the full sync), so no pixel keeps a state
   // the old level left it in.
   _forceFullSyncNext = true;
-  Serial.printf("[%lu] [EPD] X3 VCOM_DC now 0x%02X (%d mV), next refresh a full sync\n", millis(), code,
-                vcomCodeToMillivolts(code));
+  Serial.printf("[%lu] [EPD] X3 VCOM_DC now 0x%02X (%d mV), rails %s, next refresh a full sync\n", millis(), code,
+                vcomCodeToMillivolts(code), _isScreenOn ? "STILL UP" : "down");
 }
 
 void Uc8253X3Driver::begin(EpdBus& bus) {
@@ -793,6 +796,7 @@ void Uc8253X3Driver::measureVcomOnce(EpdBus& bus, const uint8_t amv, uint8_t& va
 
 void Uc8253X3Driver::refreshVcom(EpdBus& bus) {
   X3VcomDiag& diag = g_x3VcomDiag;
+  diag.measuredAt = diag.setVcom;
   for (uint8_t i = 0; i < X3VcomDiag::RUNS; ++i) {
     measureVcomOnce(bus, AUTO_MEASURE_START, diag.readings[i], diag.runMs[i]);
     if (i == 0) readTemperature(bus, diag.tempBefore);  // rails still up from the run

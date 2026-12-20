@@ -17,6 +17,8 @@ struct X3VcomDiag {
   bool supported = false;  // an X3 driver has begun
   bool measured = false;
   uint8_t setVcom = kX3StockVcom;  // the VCOM_DC (0x82) the driver writes
+  // The VCOM_DC set while the last measurement ran: a panel driven at another level reads differently for a while.
+  uint8_t measuredAt = 0;
   // VV (0x81) after each auto-measure (0x80, AMVT 5 s), and how long BUSY held.
   uint8_t readings[RUNS] = {};
   uint16_t runMs[RUNS] = {};
