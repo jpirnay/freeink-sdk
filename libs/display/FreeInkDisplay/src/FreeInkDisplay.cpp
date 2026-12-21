@@ -448,7 +448,7 @@ FreeInkDisplay::RefreshMode FreeInkDisplay::resolveReleasedMode(RefreshMode mode
   // both planes and cannot ghost off a stale baseline. X3 keeps its baseline in the
   // controller (DTM1) and M5 uses a different model, so a host-side release never
   // degrades their fast path — no downgrade there.
-  if (mode == FAST_REFRESH && _panelSel == PanelSel::X4 && !frameBufferActive && !_singleBufferFastDiff) {
+  if (mode == FAST_REFRESH && fastRefreshNeedsHostFrame() && !frameBufferActive && !_singleBufferFastDiff) {
     return HALF_REFRESH;
   }
   return mode;

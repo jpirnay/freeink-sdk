@@ -211,6 +211,29 @@ static void testFastAfterGrayBaseDiffsAgainstIt() {
   BoardConfig::ACTIVE.board = board;
 }
 
+// A host asks fastRefreshNeedsHostFrame() whether a release costs it FAST refreshes. The answer per panel selection,
+// and the mode the facade then takes, with the same driver behind all three.
+static void testFastNeedsHostFrame() {
+  enum class Sel { X4, X3, M5 };
+  for (const Sel sel : {Sel::X4, Sel::X3, Sel::M5}) {
+    Uc8179Driver driver;
+    FreeInkDisplay display(12, 11, 13, 18, 14, 6);
+    if (sel == Sel::X3) display.setDisplayX3();
+    if (sel == Sel::M5) display.setDisplayM5PaperColor();
+    assert(display.fastRefreshNeedsHostFrame() == (sel == Sel::X4));
+    display._driver = &driver;
+    display.begin();
+    assert(display.releaseSecondaryBuffer());
+    assert(display.resolveReleasedMode(FreeInkDisplay::FAST_REFRESH) ==
+           (display.fastRefreshNeedsHostFrame() ? FreeInkDisplay::HALF_REFRESH : FreeInkDisplay::FAST_REFRESH));
+    assert(display.resolveReleasedMode(FreeInkDisplay::HALF_REFRESH) == FreeInkDisplay::HALF_REFRESH);
+    display.setSingleBufferFastDiff(true);
+    assert(display.resolveReleasedMode(FreeInkDisplay::FAST_REFRESH) == FreeInkDisplay::FAST_REFRESH);
+    display.releaseBuffers();
+    free(driver._grayBase);
+  }
+}
+
 // cleanupGrayscaleWithPreviousBuffer() only ever runs at the tail (or abort point) of a
 // grayscale plane pass, and those passes use the write framebuffer as plane scratch. So
 // frameBufferActive is the only thing that can be the displayed B/W frame: with the secondary
@@ -2178,6 +2201,7 @@ int main(int argc, char** argv) {
   testAsyncFrame<Uc8279X4Driver>();
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
   testFastAfterGrayBaseDiffsAgainstIt();
+  testFastNeedsHostFrame();
   testGrayCleanupBaseline();
 #endif
   std::puts("Pro plane bytes, transaction counts, clean refreshes, power state and async frame ownership passed");

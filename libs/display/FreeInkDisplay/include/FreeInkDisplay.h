@@ -303,6 +303,12 @@ class FreeInkDisplay {
   // syncRedRamFromFrameBuffer() before releasing. When clear, such a FAST refresh
   // downgrades to HALF (see resolveReleasedMode) so it can't ghost off a stale baseline.
   void setSingleBufferFastDiff(bool enabled) { _singleBufferFastDiff = enabled; }
+  // Whether that concerns this panel. True: a FAST diffs against a previous frame the HOST keeps, the secondary
+  // buffer or the RED plane seeded from it, so with the secondary away it needs the seed and the opt-in or runs as a
+  // HALF. False on the X3 and M5 panel paths, whose drivers keep their own baseline (the X3's in DTM1). Keyed on the
+  // panel selection, not the driver: the X4-family UltraChip drivers keep a DTM1 baseline too, but are fed the host
+  // frame. A question for builds with two frame buffers; a single-buffer build has no secondary to release.
+  bool fastRefreshNeedsHostFrame() const { return _panelSel == PanelSel::X4; }
   bool singleBufferFastDiff() const { return _singleBufferFastDiff; }
 
   // X3-only: pick the fast (community) vs accurate (OEM) grayscale LUT bank.
