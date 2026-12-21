@@ -1,5 +1,6 @@
 #include <cassert>
 #include <cstdio>
+#include <vector>
 
 #include "EpdBus.h"
 
@@ -27,6 +28,36 @@ static void schedule(uint64_t start, uint64_t end, int level = LOW) {
   begins = ends = slices = 0;
 }
 
+// A plane on the wire is its command under DC low in a CS pulse of its own, then every byte under DC high in one
+// CS-low burst (EpdBus.h: a UC8253 loses a DTM write whose CS toggles). How the bytes are grouped into SPI writes is
+// the bus's business; their order and number are not.
+static void checkPlaneOnWire(const std::vector<uint8_t>& expected) {
+  assert(sent.size() == expected.size() + 1);
+  assert(sent[0].value == 0x13 && sent[0].dc == LOW && sent[0].cs == LOW);
+  for (size_t i = 0; i < expected.size(); ++i) {
+    const auto& b = sent[i + 1];
+    assert(b.value == expected[i]);
+    assert(b.dc == HIGH && b.cs == LOW && b.burst == sent[0].burst + 1);
+  }
+  assert(pinLevel[CS_PIN] == HIGH);
+}
+
+static void checkPlaneWrites(EpdBus& bus, uint16_t height, uint16_t widthBytes) {
+  std::vector<uint8_t> plane(static_cast<size_t>(height) * widthBytes);
+  for (size_t i = 0; i < plane.size(); ++i) plane[i] = static_cast<uint8_t>((i * 31) ^ (i >> 7));
+  std::vector<uint8_t> bottomUp;
+  for (int y = height - 1; y >= 0; --y)
+    bottomUp.insert(bottomUp.end(), plane.begin() + y * widthBytes, plane.begin() + (y + 1) * widthBytes);
+
+  sent.clear();
+  bus.sendPlaneFlipped(0x13, plane.data(), height, widthBytes);
+  checkPlaneOnWire(bottomUp);
+
+  sent.clear();
+  bus.fillPlane(0x13, 0xA5, height, widthBytes);
+  checkPlaneOnWire(std::vector<uint8_t>(plane.size(), 0xA5));
+}
+
 int main(int argc, char** argv) {
   assert(argc == 2);
   const bool hooked = !strcmp(argv[1], "hook");
@@ -37,6 +68,11 @@ int main(int argc, char** argv) {
   assert(busyMode == INPUT_PULLUP);
   bus.setBusyWaitHooks(beginWait, endWait);
   if (hooked) bus.setBusyWaitSliceHook(slice);
+
+  // The X3, the 800x480 and 800x600 planes, the A4, a strip, one row, and rows around the 512-byte batch.
+  constexpr uint16_t planes[][2] = {{528, 99}, {480, 100}, {600, 100}, {552, 96}, {80, 99}, {1, 99},
+                                    {7, 256},  {3, 511},   {3, 512},   {3, 513},  {5, 1}};
+  for (const auto& p : planes) checkPlaneWrites(bus, p[0], p[1]);
 
   schedule(0, 0);
   assert(!bus.isBusy());
