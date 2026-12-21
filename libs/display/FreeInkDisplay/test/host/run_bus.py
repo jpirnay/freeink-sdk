@@ -16,6 +16,7 @@ with tempfile.TemporaryDirectory(prefix="freeink-bus-test-") as directory:
 #include <cstddef>
 #include <cstring>
 #include <algorithm>
+#include <vector>
 #define HIGH 1
 #define LOW 0
 #define INPUT 0
@@ -34,7 +35,18 @@ inline void delayMicroseconds(unsigned us) { nowUs += us; }
 inline int digitalRead(int) {
   return nowUs >= busyStartUs && nowUs < busyEndUs ? busyLevel : !busyLevel;
 }
-inline void digitalWrite(int, int) {}
+// What the panel sees: each byte with the DC and CS levels it went out under, and which CS-low burst it was in.
+constexpr int CS_PIN = 2, DC_PIN = 3;
+struct SentByte { uint8_t value; int dc, cs; unsigned burst; };
+inline std::vector<SentByte> sent;
+inline int pinLevel[8] = {};
+inline unsigned csBursts = 0;
+inline void digitalWrite(int pin, int level) {
+  if (pin < 0 || pin >= 8) return;
+  if (pin == CS_PIN && level == LOW && pinLevel[pin] != LOW) ++csBursts;
+  pinLevel[pin] = level;
+}
+inline void recordByte(uint8_t v) { sent.push_back({v, pinLevel[DC_PIN], pinLevel[CS_PIN], csBursts}); }
 inline void pinMode(int pin, int mode) { if (pin == 5) busyMode = mode; }
 inline int digitalPinToInterrupt(int pin) { return pin; }
 inline void attachInterrupt(int, void (*fn)(), int) { isr = fn; }
@@ -46,6 +58,7 @@ struct FakeSerial {
 inline FakeSerial Serial;
 ''')
     (root / "SPI.h").write_text('''#pragma once
+#include <Arduino.h>
 #include <cstdint>
 #define MSBFIRST 1
 #define SPI_MODE0 0
@@ -55,8 +68,10 @@ struct FakeSPI {
  void end() {}
  void beginTransaction(SPISettings) {}
  void endTransaction() {}
- uint8_t transfer(uint8_t v) { return v; }
- void writeBytes(const uint8_t*, uint16_t) {}
+ uint8_t transfer(uint8_t v) { recordByte(v); return v; }
+ void writeBytes(const uint8_t* d, uint32_t n) {
+  for (uint32_t i = 0; i < n; ++i) recordByte(d[i]);
+ }
 };
 inline FakeSPI SPI;
 ''')
