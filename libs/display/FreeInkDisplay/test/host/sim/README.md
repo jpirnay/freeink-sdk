@@ -63,7 +63,8 @@ Each sequence starts from a page shown with a HALF. The operations (`Ops.h`) use
 `FreeInkDisplay.h` says a host may: a `WriteBufferHolds::DisplayedFrame` word only where nothing was drawn since, a seed
 or the fast-diff opt-in only where `secondaryHoldsFrameOnScreen()`, a refresh finished before drawing into a buffer it
 still reads. So a failure is the facade's or a driver's, not the sequence's: pushes in each mode, async and deferred
-finishes, the trigger/complete split, the gray pass and its aborts, the gray frame, one-pass text, overlays through
+finishes, the trigger/complete split, the gray pass and its aborts, the gray frame, one-pass text and
+its mask given up, overlays through
 `restoreDisplayedFrame()` and `syncWriteBufferFromActive()`, borrows (quiet, drawing, pushing, during a refresh),
 `lendScratch`/`endScratchLend` both ways, release/realloc of the secondary and of all buffers, the build-storage lend,
 seeding, inversion, `requestResync`, `powerOffBetweenFrames`, and idle calls. Deep sleep with a wake (`begin()` again,

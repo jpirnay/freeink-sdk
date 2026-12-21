@@ -367,6 +367,40 @@ class Sim {
     checkGlass("displayOnePassFrame", false);
     return true;
   }
+  // A one-pass page the host does not see through. 0: another page goes up instead. 1: work that wants a buffer asks
+  // for one, gets none, and the pass goes on. 2: the page is brought back and goes up plain. False as onePassPage().
+  bool onePassGivenUp(const Bytes& p, const Bytes& other, int how) {
+    if (!fb()) return false;
+    draw(p);
+    uint8_t* const mask = d.beginOnePassMask();
+    settle("beginOnePassMask", false);
+    if (!mask) return false;
+    Bytes lsb, msb;
+    grayPlanes(p, lsb, msb);
+    for (size_t i = 0; i < N; ++i) mask[i] |= msb[i];
+    if (how == 0) {
+      draw(other);
+      displayBuffer(Mode::Fast, "push instead of the one-pass page");
+      return true;
+    }
+    if (how == 1) {
+#if SIM_DUAL  // a single-buffer build hands out no mask and has no such calls
+      if (uint8_t* lent = d.borrowSecondaryBuffer(nullptr)) std::memset(lent, 0xA5, N);
+      d.releaseSecondaryBuffer();
+#endif
+    } else {
+      d.syncWriteBufferFromActive();
+    }
+    settle("one-pass mask out", false);
+    shown = p;
+    shownInverted = d.isInverted();
+    shownKnown = true;
+    ++stats.fastAsked;
+    d.displayOnePassFrame(toSdk(Mode::Fast), turnOff);
+    settle("displayOnePassFrame", false);
+    checkGlass(how == 1 ? "one-pass page after a refused borrow" : "one-pass page as a plain one", false);
+    return true;
+  }
   // The single-push gray page: the planes, then one waveform.
   void grayFramePage(const Bytes& p, Mode mode, bool async) {
     if (!fb()) return;

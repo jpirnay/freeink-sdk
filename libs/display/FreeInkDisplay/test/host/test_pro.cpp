@@ -547,6 +547,120 @@ static void testComposedOnePass() {
   display.releaseBuffers();
   free(driver._grayBase);
 }
+
+// A mask the host does not see through to displayOnePassFrame(): whatever it does instead, the panel gets a frame the
+// host drew, the two buffers stay in place, and the next page may be composed again.
+static void testAbandonedOnePassMask() {
+  ComposingDriver driver;
+  FreeInkDisplay display(12, 11, 13, 18, 14, 6);
+  display._driver = &driver;
+  display.begin();
+  constexpr auto fast = FreeInkDisplay::FAST_REFRESH;
+  const Bytes before(48000, 0x0F), page(48000, 0x3C), other(48000, 0x5A);
+  const auto draw = [&](const Bytes& frame) { std::memcpy(display.getFrameBuffer(), frame.data(), frame.size()); };
+  const auto writeBufferIs = [&](const Bytes& f) { return std::equal(f.begin(), f.end(), display.getFrameBuffer()); };
+  const auto shown = [&](const Bytes& f) {
+    return display.displayedFrame() && std::equal(f.begin(), f.end(), display.displayedFrame());
+  };
+  // `before` on the glass, `page` drawn and set aside, its mask out.
+  const auto maskOut = [&] {
+    draw(before);
+    display.displayBuffer(fast);
+    draw(page);
+    uint8_t* const mask = display.beginOnePassMask();
+    assert(mask);
+    return mask;
+  };
+  const auto composesAgain = [&](const Bytes& onGlass) {
+    assert(shown(onGlass));
+    draw(page);
+    const auto frames = driver.frames;
+    uint8_t* const mask = display.beginOnePassMask();
+    assert(mask && mask[0] == uint8_t(onGlass[0] & page[0]));
+    display.displayOnePassFrame(fast);
+    assert(driver.frames == frames + 1 && driver.shown == page && shown(page));
+  };
+
+  // Another frame goes up instead, by any way there is to push one.
+  const std::function<void()> pushes[] = {
+      [&] { display.displayBuffer(fast); },
+      [&] { display.displayBufferAsync(fast); },
+      [&] { display.triggerDisplay(fast); },
+      [&] { display.displayGrayscaleFrame(fast); },
+  };
+  for (const auto& push : pushes) {
+    maskOut();
+    draw(other);
+    const auto frames = driver.frames;
+    push();
+    display.waitRefreshComplete();
+    assert(driver.frames == frames);
+    composesAgain(other);
+  }
+  // A two-pass page instead: its base ends the mask, and its cleanup finds no frame to restore from.
+  maskOut();
+  draw(other);
+  display.displayGrayscaleBase(fast);
+  assert(display.displayedFrame() == nullptr && display.beginOnePassMask() == nullptr);
+  display.displayBuffer(FreeInkDisplay::HALF_REFRESH);
+  composesAgain(other);
+
+  // Neither buffer is free while the mask is out, and the pass goes on where a lend was refused.
+  {
+    uint8_t* const mask = maskOut();
+    uint8_t* const pageBuffer = display.frameBufferActive;
+    size_t size = 1;
+    assert(!display.borrowSecondaryBuffer(&size) && !display.borrowSecondaryBufferDuringRefresh(&size));
+    assert(!display.lendScratch(FreeInkDisplay::LendKeeps::DisplayedFrame, &size));
+    assert(!display.lendScratch(FreeInkDisplay::LendKeeps::WriteBuffer, &size));
+    assert(!display.releaseSecondaryBuffer() && display.hasSecondaryBuffer());
+    assert(display.getFrameBuffer() == mask && display.frameBufferActive == pageBuffer);
+    const auto frames = driver.frames;
+    display.displayOnePassFrame(fast);
+    assert(driver.frames == frames + 1 && driver.shown == page && shown(page));
+    assert(display.borrowSecondaryBuffer(nullptr) != nullptr && display.returnSecondaryBuffer());
+  }
+
+  // What brings the page back, and what forbids a gray: the page then goes up as a plain one.
+  const auto plainPage = [&](const std::function<void()>& giveUp) {
+    uint8_t* const mask = maskOut();
+    giveUp();
+    assert(display.getFrameBuffer() == mask && writeBufferIs(page));  // no pointer of the host's moved
+    const auto frames = driver.frames;
+    display.displayOnePassFrame(fast);
+    display.waitRefreshComplete();
+    assert(driver.frames == frames && display.hasSecondaryBuffer() && shown(page));
+  };
+  plainPage([&] { display.syncWriteBufferFromActive(); });
+  composesAgain(page);
+  plainPage([&] { display.cleanupGrayscaleWithPreviousBuffer(); });
+  composesAgain(page);
+  plainPage([&] { display.setInverted(true); });
+  display.setInverted(false);
+  // Our firmware's release: the page back first, then the block to the heap.
+  maskOut();
+  display.syncWriteBufferFromActive();
+  assert(display.releaseSecondaryBuffer() && writeBufferIs(page));
+  display.displayOnePassFrame(fast);
+  assert(writeBufferIs(page) && display.reallocSecondaryBuffer());
+
+  // A swap of the host's own makes no frame of the mask.
+  display.displayBuffer(FreeInkDisplay::HALF_REFRESH);
+  maskOut();
+  display.swapBuffers();
+  assert(display.displayedFrame() == nullptr && writeBufferIs(page) && display.beginOnePassMask() == nullptr);
+
+  // All the storage gone with a mask out.
+  maskOut();
+  display.releaseBuffers();
+  assert(display.reallocBuffers() && display.beginOnePassMask() == nullptr);
+  assert(display.getFrameBuffer() == display.frameBuffer0 && display.frameBufferActive == display.frameBuffer1);
+  maskOut();
+  display.displayOnePassFrame(fast);
+  composesAgain(page);
+  display.releaseBuffers();
+  free(driver._grayBase);
+}
 #endif
 
 // A driver with no grayscale implementation must never advertise support.
@@ -3695,6 +3809,7 @@ int main(int argc, char** argv) {
   testGrayEntriesReplaceDisplayedFrame();
   testGrayCleanupBaseline();
   testComposedOnePass();
+  testAbandonedOnePassMask();
   testSsdComposedOnePass();
   testX4GrayKeepsPanelVcom();
   testSsdLabFrame();
