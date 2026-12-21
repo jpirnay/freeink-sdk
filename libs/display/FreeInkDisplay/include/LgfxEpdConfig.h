@@ -65,4 +65,19 @@ struct LgfxEpdConfig {
   bool cleanBankNeedsFreshBackground = false;
 };
 
+// Panel_EPD keeps a pixel's place in its waveform as (lut_block << 8) | level in 16 bits, and
+// its refresh task takes a value with bit 15 set for "idle". The five banks together must
+// therefore fit in 128 blocks: a pixel that reaches block 128 stops there, in mid-waveform, and
+// nothing reports it.
+inline constexpr size_t LGFX_EPD_LUT_BLOCKS_MAX = 128;
+
+// The blocks this config takes: Panel_EPD's own eraser bank (4), and for each bank the config's
+// table or, where it has none, the stock one. Mirrors Panel_EPD::init_intenal() (M5GFX 0.2.20
+// to 0.3.1).
+constexpr size_t lgfxEpdLutBlocks(const LgfxEpdConfig& c) {
+  return 4 + (c.lutQuality && c.lutQualityStep ? c.lutQualityStep : 32) +
+         (c.lutText && c.lutTextStep ? c.lutTextStep : 32) + (c.lutFast && c.lutFastStep ? c.lutFastStep : 10) +
+         (c.lutFastest && c.lutFastestStep ? c.lutFastestStep : 7);
+}
+
 }  // namespace freeink

@@ -311,6 +311,10 @@ void LgfxEpdDriver::begin(EpdBus& bus) {
   g_dev.setEpdMode(lgfx::epd_mode::epd_fast);
   g_cleanBankNeedsFreshBackground = _cfg.cleanBankNeedsFreshBackground;
   g_noDriveBankAvailable = _cfg.lutFastest != nullptr && _cfg.lutFastestStep == 1 && _cfg.lutFastest[0] == 0u;
+  if (const size_t blocks = lgfxEpdLutBlocks(_cfg); blocks > LGFX_EPD_LUT_BLOCKS_MAX) {
+    Serial.printf("[epd] waveform tables take %u of %u blocks: refreshes will stop short, shorten a bank\n",
+                  static_cast<unsigned>(blocks), static_cast<unsigned>(LGFX_EPD_LUT_BLOCKS_MAX));
+  }
   allocCanvas(BoardConfig::ACTIVE.displayWidth, BoardConfig::ACTIVE.displayHeight);
 #endif
 }
