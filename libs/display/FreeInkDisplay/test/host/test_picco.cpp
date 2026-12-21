@@ -1,5 +1,6 @@
 // Onyx Picco: panel-ID probe picks the stock per-panel SSD1677 tables.
 // Run once per panel (the driver is a process-wide singleton): yrd | depg | opm | unknown.
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -1425,6 +1426,120 @@ static double piccoTargetL(const int gray) {
 }
 
 // Ported from Free-Ink 10b7ae5 (Julia Nguyen): the table-driven packPixels against the per-bit reference.
+// A 16-level image's owed drive carried across a deep sleep: exported before it, imported into a fresh driver after
+// begin() or after frames of the new session, given back once by the next frame with the codes it was drawn with, even
+// when the woken driver's config differs. From Free-Ink #223 (Katie Paxton-Fear); the import after other frames, the
+// fast turn and the refusal over an image of this session are this fork's.
+static void expectGray16SleepCarry() {
+  auto lutsOf = [](const EpdBus& bus) {
+    std::vector<Bytes> out;
+    for (const auto& w : bus.writes)
+      if (w.command == 0x20) out.push_back(w.bytes);
+    return out;
+  };
+  auto framesOf = [](const EpdBus& bus) {
+    std::vector<Bytes> out;
+    for (const auto& w : bus.writes)
+      if (w.command == 0x10) out.push_back(w.bytes);
+    return out;
+  };
+  auto asBytes = [](const unsigned char* l) { return Bytes(l, l + 535); };
+  auto codeAt = [](const Bytes& frame, uint32_t pixel) { return (frame[pixel / 4] >> (6 - 2 * (pixel % 4))) & 3; };
+  auto levelAt = [](int x) { return static_cast<uint8_t>((x / 50) % 16); };
+  Bytes levels(400 * 480);
+  for (int y = 0; y < 480; ++y)
+    for (int x = 0; x < 800; x += 2) levels[y * 400 + x / 2] = static_cast<uint8_t>(levelAt(x) << 4 | levelAt(x + 1));
+  const Bytes page(48000, 0xFF), white(levels.size(), 0x00);
+  EpdBus bus;
+
+  // Drawn with other paths than the woken driver's, so the codes in the state are what tells them apart.
+  Ssd2677Driver s;
+  s.begin(bus);
+  uint8_t paths[16][3];
+  memcpy(paths, kGray16DefaultPaths, sizeof(paths));
+  paths[5][0] = 0, paths[5][1] = 0, paths[5][2] = 1;  // deep black alone (as expectGray16Image)
+  assert(s.setGray16Levels(bus, paths));
+  const size_t size = s.gray16StateSize();
+  assert(size == 58 + levels.size());
+  Bytes state(size);
+  assert(s.exportGray16State(state.data(), size) == 0);  // nothing on the glass: nothing owed
+  assert(s.displayGray16Image(bus, levels.data(), RefreshMode::Half, true));
+  assert(s.exportGray16State(state.data(), size - 1) == 0);  // too small
+  assert(s.exportGray16State(state.data(), size) == size);
+  const auto drawn = s._g16;
+  assert(!s.importGray16State(state.data(), size));  // this image owes its own drive, and there is one copy of levels
+
+  // What the frame after the import sends first: the give-back with the draw-time codes, then the full clear.
+  auto expectGivenBack = [&](const EpdBus& sent) {
+    std::vector<Bytes> want;
+    if (drawn.useBalanceDeep) want.push_back(asBytes(lut_picco_se0400_gray16_deep_balance));
+    want.push_back(asBytes(lut_picco_se0400_gray16_balance));
+    want.push_back(asBytes(lut_picco_se0400_gray16_balance_fine));
+    want.push_back(asBytes(lut_picco_se0400_full));
+    const auto luts = lutsOf(sent);
+    assert(luts.size() >= want.size() && std::equal(want.begin(), want.end(), luts.begin()));
+    const auto f = framesOf(sent);
+    const size_t base = drawn.useBalanceDeep ? 1 : 0;
+    for (uint32_t x = 0; x < 800; ++x) {
+      const uint8_t l = levelAt(x);
+      if (drawn.useBalanceDeep) assert(codeAt(f[0], x) == drawn.balanceDeep[l]);
+      assert(codeAt(f[base], x) == drawn.balanceCoarse[l] && codeAt(f[base + 1], x) == drawn.balanceFine[l]);
+    }
+  };
+
+  // Wake, imported before the first frame. A state that is not ours is refused and changes nothing.
+  {
+    Ssd2677Driver woken;
+    woken.begin(bus);
+    assert(!woken.importGray16State(state.data(), size - 1));
+    for (const size_t at : {size_t{0}, size_t{4}, size_t{5}, size_t{7}}) {  // magic, version, width, height
+      Bytes bad = state;
+      bad[at] ^= 1;
+      assert(!woken.importGray16State(bad.data(), size));
+    }
+    for (const size_t at : {size_t{9}, size_t{10}, size_t{57}}) {  // useDeep, the first and the last code
+      Bytes bad = state;
+      bad[at] = 7;
+      assert(!woken.importGray16State(bad.data(), size));
+    }
+    assert(!woken._gray16OnGlass && !woken._useImportedBalance);
+    assert(woken.importGray16State(state.data(), size));
+    // Nothing drawn before the next sleep: the same debt goes on.
+    Bytes again(size);
+    assert(woken.exportGray16State(again.data(), size) == size && again == state);
+    assert(!woken.importGray16State(state.data(), size));  // and not twice
+    bus.clear();
+    woken.display(bus, page.data(), nullptr, RefreshMode::Fast, false);
+    expectGivenBack(bus);
+    // A driver's first frame clears twice, give-back or not: glass it does not know, then the frame itself.
+    assert(lutsOf(bus).size() == (drawn.useBalanceDeep ? 5u : 4u) && lutsOf(bus).back() == asBytes(lut_picco_se0400_full));
+    assert(!woken._gray16OnGlass && !woken._useImportedBalance);
+    assert(woken.exportGray16State(again.data(), size) == 0);  // given back
+  }
+
+  // Wake, pages first, imported right before the next image: that image gives it back and draws clean, also when it
+  // asked for the fast turn (what is on the glass is a page, not the imported image). It then owes its own drive only.
+  for (const RefreshMode mode : {RefreshMode::Half, RefreshMode::Fast}) {
+    Ssd2677Driver woken;
+    woken.begin(bus);
+    assert(woken.setGray16Turn(3));
+    woken.display(bus, page.data(), nullptr, RefreshMode::Half, false);
+    bus.clear();
+    woken.display(bus, page.data(), nullptr, RefreshMode::Fast, false);
+    assert(lutsOf(bus) != std::vector<Bytes>({asBytes(lut_picco_se0400_full)}));  // no clear owed before the import
+    assert(woken.importGray16State(state.data(), size));
+    bus.clear();
+    assert(woken.displayGray16Image(bus, white.data(), mode, true));
+    expectGivenBack(bus);
+    const auto luts = lutsOf(bus);
+    assert(luts.size() == (drawn.useBalanceDeep ? 7u : 6u) && luts.back() == asBytes(woken._lutPull));
+    assert(std::find(luts.begin(), luts.end(), asBytes(woken._lutDissolve)) == luts.end());
+    Bytes own(size);
+    assert(woken._gray16OnGlass && !woken._useImportedBalance && woken.exportGray16State(own.data(), size) == size);
+    assert(!memcmp(own.data() + 10, woken._g16.balanceDeep, 16) && Bytes(own.begin() + 58, own.end()) == white);
+  }
+}
+
 // The 8-bit canvas on top of the 16-level image (this fork): white is level 0, black level 15, a flat gray dithers to
 // levels whose mean L* sits on piccoTargetL(); the canvas goes up as the 16-level image and is packed in place.
 static void expectGray8Canvas(Ssd2677Driver& s) {
@@ -1781,8 +1896,9 @@ int main(int argc, char** argv) {
     expectDeferredRefresh2677(s);
     expectSe0400PageTurnPower(s);
     expectGray16Image(s);
+    expectGray16SleepCarry();
     expectGray8Canvas(s);
-    std::printf("Picco se0400: probe, init, packing, refresh and its deferral, 16-level image passed\n");
+    std::printf("Picco se0400: probe, init, packing, refresh and its deferral, 16-level image and its sleep carry passed\n");
     return 0;
   }
   checkController("SSD1677");

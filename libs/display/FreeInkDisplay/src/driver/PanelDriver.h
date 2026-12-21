@@ -446,6 +446,26 @@ class PanelDriver {
     (void)scrubEvery;
     return false;
   }
+  // Deep sleep loses the driver's copy of a 16-level image still on the glass, so its drive is never given back and
+  // adds up sleep after sleep. exportGray16State() packs that image's levels and the give-back codes it was drawn
+  // with into `out` (gray16StateSize() bytes; 0 = nothing owed, or `len` too small), and the caller keeps them across
+  // the sleep (on SD, say). importGray16State() hands them back after begin(): the next frame gives the drive back
+  // first, with those codes, then clears. That costs the frame up to three more refreshes, so a caller that wants
+  // its wake quick imports later, just before a frame that may take longer (the next sleep picture): the glass may
+  // show anything by then, only an image of this session still owing its own drive refuses. False = rejected (that,
+  // or wrong size, panel or format); nothing changed.
+  // Ported from Free-Ink #223 (Katie Paxton-Fear).
+  virtual size_t gray16StateSize() const { return 0; }
+  virtual size_t exportGray16State(uint8_t* out, size_t len) const {
+    (void)out;
+    (void)len;
+    return 0;
+  }
+  virtual bool importGray16State(const uint8_t* in, size_t len) {
+    (void)in;
+    (void)len;
+    return false;
+  }
   // Calibration: the three doses (frames) of the coarse-black and pull-back
   // passes, and the fast-turn erase (frames toward white on old ink). Gives
   // any image on the glass its drive back first. False = unsupported, or a

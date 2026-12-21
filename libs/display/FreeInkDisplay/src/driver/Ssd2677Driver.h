@@ -124,6 +124,11 @@ class Ssd2677Driver : public PanelDriver {
   // paths[l] = {black dose index 0..3, white dose index 0..3, deep 0/1}.
   bool setGray16Levels(EpdBus& bus, const uint8_t (*paths)[3]) override;
   bool setGray16Passes(EpdBus& bus, const uint8_t black[3], const uint8_t white[3], uint8_t erase) override;
+  // A displayGray16Image() image's owed drive, carried across a sleep (PanelDriver::exportGray16State). Not a text
+  // page's: the next B/W frame clears that one.
+  size_t gray16StateSize() const override;
+  size_t exportGray16State(uint8_t* out, size_t len) const override;
+  bool importGray16State(const uint8_t* in, size_t len) override;
   bool canUpdateGrayscaleWindow() const override { return _grayPending && _textAa.canUpdateWindow(); }
   bool displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w, uint16_t h) override;
 #if FREEINK_DEVICE_PICCO
@@ -213,8 +218,16 @@ class Ssd2677Driver : public PanelDriver {
   // Levels of the 16-level image on the glass (W*H/2 bytes, PSRAM), kept for
   // exitGray16's balance passes. Allocated on first use.
   uint8_t* _gray16 = nullptr;
+  // Give-back codes of an image carried over a sleep: its drive goes back with the codes it was drawn with, which the
+  // config in force may not match. While they are set, _gray16 holds that image, and the glass shows something else.
+  struct Gray16Balance {
+    uint8_t deep[16], coarse[16], fine[16];
+    bool useDeep;
+  };
+  Gray16Balance _importedBalance{};
+  bool _useImportedBalance = false;
   uint8_t* _canvas = nullptr;  // borrowGray8Canvas(): W*H bytes, PSRAM, allocated on the first borrow and kept
-  bool _gray16OnGlass = false;
+  bool _gray16OnGlass = false;  // _gray16's drive is owed: drawn this session, or imported
   bool _textBaseUp = false;  // beginGray16Text ran; finishGray16Text owes the passes
   bool _textOnGlass = false;    // a 16-level text page is up; its levels are in _gray16
   bool _textDissolved = false;  // this text turn's base was the cross-dissolve

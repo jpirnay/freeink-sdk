@@ -1102,17 +1102,83 @@ void Ssd2677Driver::exitGray16(EpdBus& bus) {
 void Ssd2677Driver::balanceGray16(EpdBus& bus) {
   if (!_gray16OnGlass) return;
   _gray16OnGlass = false;
+  const bool imported = _useImportedBalance;
+  _useImportedBalance = false;
   // Each level got deep + coarse frames toward black and pull-back frames to
   // white; give the net back toward white (deep 0/8/16/24, coarse 0/4/8/12,
   // fine 0/1/2/3) so the pixels end balanced.
-  if (_g16.useBalanceDeep) {
-    sendLevelCodes(bus, _gray16, _g16.balanceDeep);
+  if (imported ? _importedBalance.useDeep : _g16.useBalanceDeep) {
+    sendLevelCodes(bus, _gray16, imported ? _importedBalance.deep : _g16.balanceDeep);
     refreshWith(bus, lut_picco_se0400_gray16_deep_balance, false);
   }
-  sendLevelCodes(bus, _gray16, _g16.balanceCoarse);
+  sendLevelCodes(bus, _gray16, imported ? _importedBalance.coarse : _g16.balanceCoarse);
   refreshWith(bus, lut_picco_se0400_gray16_balance, false);
-  sendLevelCodes(bus, _gray16, _g16.balanceFine);
+  sendLevelCodes(bus, _gray16, imported ? _importedBalance.fine : _g16.balanceFine);
   refreshWith(bus, lut_picco_se0400_gray16_balance_fine, false);
+}
+
+// The state carried across a sleep, little-endian: magic "G16S", version, width, height, the give-back codes (useDeep,
+// deep[16], coarse[16], fine[16]), then the levels as displayGray16Image() takes them. Free-Ink #223's layout (Katie
+// Paxton-Fear), so either firmware reads the other's file.
+namespace {
+constexpr uint8_t kStateMagic[4] = {'G', '1', '6', 'S'};
+constexpr uint8_t kStateVersion = 1;
+constexpr size_t kStateCodes = 4 + 1 + 2 + 2 + 1;  // offset of deep[]
+constexpr size_t kStateHeader = kStateCodes + 3 * 16;
+
+void putU16(uint8_t* p, uint16_t v) {
+  p[0] = static_cast<uint8_t>(v);
+  p[1] = static_cast<uint8_t>(v >> 8);
+}
+uint16_t getU16(const uint8_t* p) { return static_cast<uint16_t>(p[0] | p[1] << 8); }
+}  // namespace
+
+size_t Ssd2677Driver::gray16StateSize() const {
+  if (!supportsGray16Image()) return 0;
+  const PanelGeometry g = geometry();
+  return kStateHeader + static_cast<size_t>(g.width / 2) * g.height;
+}
+
+size_t Ssd2677Driver::exportGray16State(uint8_t* out, size_t len) const {
+  const size_t size = gray16StateSize();
+  if (!out || !size || len < size || !_gray16OnGlass || !_gray16) return 0;
+  const PanelGeometry g = geometry();
+  const bool imported = _useImportedBalance;  // nothing drawn since the import: still owed with those codes
+  memcpy(out, kStateMagic, 4);
+  out[4] = kStateVersion;
+  putU16(out + 5, g.width);
+  putU16(out + 7, g.height);
+  out[9] = (imported ? _importedBalance.useDeep : _g16.useBalanceDeep) ? 1 : 0;
+  memcpy(out + kStateCodes, imported ? _importedBalance.deep : _g16.balanceDeep, 16);
+  memcpy(out + kStateCodes + 16, imported ? _importedBalance.coarse : _g16.balanceCoarse, 16);
+  memcpy(out + kStateCodes + 32, imported ? _importedBalance.fine : _g16.balanceFine, 16);
+  memcpy(out + kStateHeader, _gray16, size - kStateHeader);
+  return size;
+}
+
+bool Ssd2677Driver::importGray16State(const uint8_t* in, size_t len) {
+  const size_t size = gray16StateSize();
+  if (!in || !size || len != size || memcmp(in, kStateMagic, 4) != 0 || in[4] != kStateVersion) return false;
+  // One copy of levels, so one debt: an image drawn since begin() needs its own.
+  if (_gray16OnGlass) return false;
+  const PanelGeometry g = geometry();
+  if (getU16(in + 5) != g.width || getU16(in + 7) != g.height || in[9] > 1) return false;
+  // Pixel codes are 2 bits (sendLevelCodes); anything else is not our state.
+  for (size_t i = kStateCodes; i < kStateHeader; ++i)
+    if (in[i] > 3) return false;
+  const size_t bytes = size - kStateHeader;
+  if (!_gray16) _gray16 = static_cast<uint8_t*>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!_gray16) return false;
+  _importedBalance.useDeep = in[9] != 0;
+  memcpy(_importedBalance.deep, in + kStateCodes, 16);
+  memcpy(_importedBalance.coarse, in + kStateCodes + 16, 16);
+  memcpy(_importedBalance.fine, in + kStateCodes + 32, 16);
+  memcpy(_gray16, in + kStateHeader, bytes);
+  _useImportedBalance = true;
+  _gray16OnGlass = true;  // the next frame's exitGray16() gives the drive back, then clears
+  _textOnGlass = false;   // a text page's levels were in _gray16
+  _needsInitialFull = true;
+  return true;
 }
 
 bool Ssd2677Driver::setGray16Turn(uint8_t scrubEvery) {
@@ -1170,7 +1236,8 @@ bool Ssd2677Driver::displayGray16Image(EpdBus& bus, const uint8_t* levels, Refre
   // Fast is the dissolve turn, and only from a 16-level image already up;
   // Half and Full both draw clean.
   const bool fast = mode == RefreshMode::Fast;
-  if (fast && _gray16OnGlass && _g16FastTurns < _g16ScrubEvery) {
+  // An imported image is not on the glass, so there is nothing of it to dissolve: its drive goes back below.
+  if (fast && _gray16OnGlass && !_useImportedBalance && _g16FastTurns < _g16ScrubEvery) {
     // Fast turn: one dissolve erases the old image's ink and lays the new deep
     // blacks, no full clears. The fixed erase does not return each pixel's
     // exact drive; the full turn every _g16ScrubEvery turns resets the glass.
