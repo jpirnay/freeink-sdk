@@ -92,8 +92,7 @@ followed), and the Gray3 refresh follows from that base.
 One-pass text (`supportsOnePassText()`) is this same path for a host that pushes
 a page and its masks together: `displayGrayFrame()` stashes the page and runs
 the gray pass, so a page turn is one refresh. A host that instead paints the
-B/W page first and adds the gray afterwards resets the controller twice a page,
-because the B/W paint leaves the Gray3 session.
+B/W page first and adds the gray afterwards takes two refreshes a page.
 
 Full images (absolute/direct planes) follow the stock V1.0.3 lockscreen
 sequence. First a pre-clear in the B/W session: black to DTM2, no DTM1 write,
@@ -106,11 +105,25 @@ LSB to DTM2, so black/dark/light/white are 00/01/10/11. The white record
 B/W and Gray3 refreshes leave the panel powered, as stock V1.0.3 does: it
 boots with panel power hold on, skips POWER_OFF after every refresh while the
 hold is set, and clears the hold only around its lockscreen paint. The panel is
-powered off before a controller reset (switching between B/W and gray
-sessions), after a four-gray image, and before deep sleep. Builds that powered
-off after every refresh showed static screens fuzzing while idle; leaving the
-panel powered into a four-gray paint, without that reset, showed earlier
-screens as ghosts.
+powered off before a controller reset, after a four-gray image, and before
+deep sleep. Builds that powered off after every refresh showed static screens
+fuzzing while idle; leaving the panel powered into a four-gray paint, without
+the reset, showed earlier screens as ghosts.
+
+B/W and Gray3 follow each other without a reset: their registers are the same,
+and each refresh sends both planes, the interval and all five LUT records.
+Measured on one unit (2026-12-21), that saves about 270 ms where a page follows
+a B/W screen and 165 ms where a B/W screen follows a page; photographs of the
+settled screens with and without the reset did not differ. Four-gray images
+reset on the way in and out. Straight after a Gray3 page the way in needs its
+reset before the pre-clear too: the pre-clear writes no DTM1, and would take
+that page's codes for the previous picture. A refresh whose BUSY never came, or
+never ended, also makes the next change between B/W and Gray3 reset.
+
+A wake shows the page's base in two full passes, its inverse and then the page.
+One flashing pass (OLD = NEW) saves 0.9 s but leaves more of the sleep screen:
+bars held for a minute showed through at 2.3 % of the black-to-white span,
+against 0.8 % after two passes (camera, one unit, 2026-12-21).
 
 `controllerIdle()` ends the hold between frames, as stock V1.0.3 does: 500 ms
 after a refresh, with nothing further pending, stock sends POWER_OFF (logged

@@ -344,14 +344,94 @@ int main(int argc, char** argv) {
   }
 
   {
-    // Gray3 page turns keep the panel powered, as stock's power hold does. The
-    // next B/W refresh powers the held panel off only to reset the controller.
-    const auto offs = bus.powerOffs;
+    // Gray3 page turns keep the panel powered, as stock's power hold does, and
+    // so does the B/W refresh after them: it takes the controller over as it is.
+    const auto offs = bus.powerOffs, resets = resetPulses;
     gray3Page(page.data(), RefreshMode::Fast);
     gray3Page(page.data(), RefreshMode::Fast);
     assert(bus.powerOffs == offs && "Gray3 page turns must not power off between pages");
     driver.display(bus, bw.data(), nullptr, RefreshMode::Fast, false);
-    assert(bus.powerOffs == offs + 1 && "B/W after Gray3: power off the held panel for the reset only");
+    assert(bus.powerOffs == offs && resetPulses == resets && "B/W after Gray3 must not reset the controller");
+  }
+
+  // B/W and Gray3 share the controller; four-gray and a failed refresh do not.
+  {
+    const unsigned pollsBefore = bus.busyPollsPerRefresh;
+    bus.busyPollsPerRefresh = 2;
+    const auto bwPage = [&](const RefreshMode mode) { driver.display(bus, page.data(), nullptr, mode, false); };
+    const auto resetsIn = [&](const auto& call) {
+      const auto before = resetPulses;
+      call();
+      return resetPulses - before;
+    };
+    const auto gray = [&] { gray3Page(page.data(), RefreshMode::Fast); };
+    const auto fourGray = [&] {
+      std::vector<uint8_t> planes(bytes, 0x5a);
+      driver.beginGrayscale(bus, bw.data(), GrayscaleMode::Direct, RefreshMode::Half, false);
+      driver.copyGrayscaleLsb(bus, planes.data());
+      driver.copyGrayscaleMsb(bus, planes.data());
+      driver.displayGray(bus, bw.data(), false, nullptr, true);
+    };
+
+    // The page after a B/W screen: its base and its Gray3 transition, and the latter sends all it needs.
+    driver.begin(bus);
+    bwPage(RefreshMode::Full);
+    bus.commands.clear();
+    const auto refreshes = bus.refreshes;
+    assert(resetsIn(gray) == 0 && bus.refreshes == refreshes + 2);
+    const std::vector<uint8_t> gray3Commands = {0x10, 0x13, 0x50, 0x20, 0x21, 0x22, 0x23, 0x24, 0x12};
+    assert(bus.commands.size() > gray3Commands.size() &&
+           std::equal(gray3Commands.rbegin(), gray3Commands.rend(), bus.commands.rbegin()));
+    assert(bus.interval == 0x00 && bus.oldAtRefresh.size() == 600 * 96 && bus.newAtRefresh.size() == 600 * 96);
+
+    // The B/W screen after it, FAST and with a full refresh: both planes, the interval and the LUT again.
+    for (const auto mode : {RefreshMode::Fast, RefreshMode::Full}) {
+      gray();
+      bus.commands.clear();
+      assert(resetsIn([&] { bwPage(mode); }) == 0);
+      for (const uint8_t c : {0x50, 0x20, 0x21, 0x22, 0x23, 0x24, 0x10, 0x13})
+        assert(std::count(bus.commands.begin(), bus.commands.end(), c) >= 1);
+      assert(std::count(bus.commands.begin(), bus.commands.end(), 0x00) == 0);
+      assert(bus.interval == (mode == RefreshMode::Fast ? 0xd7 : 0x97) && bus.newAtRefresh.size() == 600 * 96);
+    }
+
+    // The idle power-off between them costs a power-on, not a reset.
+    gray();
+    fakeMillis() += 600;
+    driver.controllerIdle(bus);
+    const auto ons = bus.powerOns;
+    assert(resetsIn([&] { bwPage(RefreshMode::Fast); }) == 0 && bus.powerOns == ons + 1);
+
+    // Four-gray resets on the way in and out. Straight after a Gray3 page the way in takes two: the pre-clear's OLD
+    // plane is the white the reset seeds, not that page's codes.
+    gray();
+    assert(resetsIn(fourGray) == 2 && "Gray3 to four-gray must reset before the pre-clear");
+    assert(std::all_of(bus.oldAtPrevRefresh.begin(), bus.oldAtPrevRefresh.end(), [](uint8_t b) { return b == 0xff; }));
+    assert(resetsIn(gray) == 1 && "four-gray to a page must reset");
+    bwPage(RefreshMode::Fast);
+    assert(resetsIn(fourGray) == 1);
+    assert(resetsIn([&] { bwPage(RefreshMode::Fast); }) == 1 && "four-gray to B/W must reset");
+
+    // A refresh whose BUSY never came, or never ended: the next change resets, once, whatever went well in between.
+    for (const bool stuck : {false, true}) {
+      const auto fail = [&](const auto& call) {
+        bus.busyPollsPerRefresh = stuck ? 2 : 0;
+        bus.stuck = stuck;
+        call();
+        bus.stuck = false;
+        bus.busyPolls = 0;
+        bus.busyPollsPerRefresh = 2;
+      };
+      fail([&] { bwPage(RefreshMode::Fast); });
+      bwPage(RefreshMode::Fast);
+      assert(resetsIn(gray) == 1 && resetsIn(gray) == 0 && "a failed B/W refresh must reset before Gray3");
+      fail(gray);
+      gray();
+      assert(resetsIn([&] { bwPage(RefreshMode::Fast); }) == 1 && "a failed Gray3 refresh must reset before B/W");
+      assert(resetsIn(gray) == 0 && "the reset clears the failure");
+    }
+    bwPage(RefreshMode::Fast);
+    bus.busyPollsPerRefresh = pollsBefore;
   }
 
   {
