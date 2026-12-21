@@ -1,5 +1,7 @@
 #include "EpdBus.h"
 
+#include "PlaneBatching.h"
+
 #include <BoardConfig.h>
 #include <driver/gpio.h>
 #if defined(ARDUINO) && defined(CONFIG_PM_ENABLE) && CONFIG_PM_ENABLE
@@ -564,7 +566,7 @@ void EpdBus::sendPlaneFlipped(uint8_t ramCmd, const uint8_t* plane, uint16_t hei
   // Batch reversed rows into a 512-byte stack buffer so ESP32-C3 SPI streams
   // full 64-byte hardware FIFO bursts instead of per-row HAL calls.
   constexpr uint16_t BATCH_BYTES = 512;
-  if (widthBytes > 0 && widthBytes <= BATCH_BYTES) {
+  if (batchPlaneWrites && widthBytes > 0 && widthBytes <= BATCH_BYTES) {
     alignas(4) uint8_t batch[BATCH_BYTES];  // the core's SPI write loads it word by word
     const uint16_t rowsPerBatch = BATCH_BYTES / widthBytes;
     int y = static_cast<int>(height) - 1;
@@ -578,8 +580,9 @@ void EpdBus::sendPlaneFlipped(uint8_t ramCmd, const uint8_t* plane, uint16_t hei
     }
     return;
   }
+  // txn.writeBytes(), which sets DC for each row, as before the batching: the comparison wants the old cost.
   for (int y = static_cast<int>(height) - 1; y >= 0; y--) {
-    SPI.writeBytes(plane + static_cast<uint32_t>(y) * widthBytes, widthBytes);
+    txn.writeBytes(plane + static_cast<uint32_t>(y) * widthBytes, widthBytes);
   }
 }
 
@@ -611,6 +614,16 @@ void EpdBus::fillPlane(uint8_t ramCmd, uint8_t fillByte, uint16_t height, uint16
   memset(chunk, fillByte, sizeof(chunk));
   cmd(ramCmd);
   auto txn = beginTxn();
+  if (!batchPlaneWrites) {
+    for (uint16_t y = 0; y < height; y++) {
+      for (uint16_t left = widthBytes; left > 0;) {
+        const uint16_t n = left < 128 ? left : 128;
+        txn.writeBytes(chunk, n);
+        left = static_cast<uint16_t>(left - n);
+      }
+    }
+    return;
+  }
   digitalWrite(_pins.dc, HIGH);
   uint32_t remaining = static_cast<uint32_t>(height) * widthBytes;
   while (remaining > 0) {
