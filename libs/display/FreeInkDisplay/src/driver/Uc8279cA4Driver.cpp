@@ -61,6 +61,7 @@ void Uc8279cA4Driver::hardwareReset(EpdBus& bus) {
   delay(10);
   digitalWrite(rst, HIGH);
   delay(100);
+  _refreshFailed = false;
 }
 
 void Uc8279cA4Driver::initController(EpdBus& bus, const Session session) {
@@ -92,7 +93,7 @@ void Uc8279cA4Driver::initController(EpdBus& bus, const Session session) {
   bus.cmd(CMD_POWER_ON);
   bus.waitBusy(" A4 power-on");
   _screenOn = true;
-  _grayControllerMode = session != Session::Bw;
+  _fourGraySession = session == Session::FourGray;
 }
 
 void Uc8279cA4Driver::ensurePowerOn(EpdBus& bus) {
@@ -100,6 +101,16 @@ void Uc8279cA4Driver::ensurePowerOn(EpdBus& bus) {
   bus.cmd(CMD_POWER_ON);
   bus.waitBusy(" A4 power-on");
   _screenOn = true;
+}
+
+void Uc8279cA4Driver::beginPowerOn(EpdBus& bus) {
+  if (_screenOn || _pending != PendingRefresh::None) return;
+  // The refresh's first write waits for the power-on (EpdBus::settle).
+  bus.cmdNoWait(CMD_POWER_ON, " A4 early power-on");
+  _screenOn = true;
+  // The idle delay starts over. Counted from the last refresh it would be over already, and the rails would go down
+  // again before the page is drawn; and if no refresh follows, controllerIdle() still powers off after it.
+  _lastRefreshMs = millis();
 }
 
 void Uc8279cA4Driver::loadFullLut(EpdBus& bus) {
@@ -198,30 +209,41 @@ void Uc8279cA4Driver::fillControllerRam(EpdBus& bus, const uint8_t command, cons
   bus.fillPlane(command, fill, CONTROLLER_HEIGHT, _widthBytes);
 }
 
-void Uc8279cA4Driver::refresh(EpdBus& bus, const uint8_t* bwBaseline, const bool runIdleHook) {
+bool Uc8279cA4Driver::fireRefresh(EpdBus& bus) {
   ensurePowerOn(bus);
   bus.cmd(CMD_DISPLAY_REFRESH);
-  bool refreshDone = false;
+  // BUSY takes a moment to assert. Seen here, BUSY back up is the whole answer later: a wait that comes after the
+  // waveform's end then waits for nothing, where waitBusy() would first look for a BUSY to wait on.
+  constexpr unsigned long BUSY_ASSERT_MS = 100;
+  const unsigned long fired = millis();
+  bool running = bus.isBusy();
+  while (!running && millis() - fired < BUSY_ASSERT_MS) {
+    delay(1);
+    running = bus.isBusy();
+  }
+  if (!running) _refreshFailed = true;
+  return running;
+}
+
+void Uc8279cA4Driver::waitRefresh(EpdBus& bus, const bool sawBusy) {
+  if (!sawBusy || bus.isBusy()) {
+    bus.waitBusy(" A4 refresh");
+    if (bus.isBusy()) _refreshFailed = true;  // the wait gave up
+  }
+  _lastRefreshMs = millis();
+}
+
+void Uc8279cA4Driver::refresh(EpdBus& bus, const uint8_t* bwBaseline, const bool runIdleHook) {
+  const bool running = fireRefresh(bus);
   if (runIdleHook && _idleHook) {
     const auto hook = _idleHook;
     const auto ctx = _idleHookCtx;
     clearIdleHook();
-    // BUSY takes a moment to assert. Run the hook only once the waveform is
-    // confirmed running, so a refresh that ends during it is not mistaken for
-    // one that never started.
-    const unsigned long start = millis();
-    bool running = bus.isBusy();
-    while (!running && millis() - start < 100) {
-      delay(1);
-      running = bus.isBusy();
-    }
-    if (running) {
-      hook(ctx);
-      refreshDone = !bus.isBusy();
-    }
+    // Only once the waveform is confirmed running, so a refresh that ends during the hook is not mistaken for one that
+    // never started.
+    if (running) hook(ctx);
   }
-  if (!refreshDone) bus.waitBusy(" A4 refresh");
-  _lastRefreshMs = millis();
+  waitRefresh(bus, running);
   // The next differential update diffs against this baseline.
   if (bwBaseline) writeFrame(bus, CMD_DTM1, bwBaseline);
   // Stock V1.0.3 boots with panel power hold on and leaves the rails up after
@@ -230,18 +252,7 @@ void Uc8279cA4Driver::refresh(EpdBus& bus, const uint8_t* bwBaseline, const bool
 }
 
 void Uc8279cA4Driver::startRefresh(EpdBus& bus, const PendingRefresh kind) {
-  ensurePowerOn(bus);
-  bus.cmd(CMD_DISPLAY_REFRESH);
-  // BUSY takes a moment to assert. Seen here, BUSY back up is the whole answer at the finish: a finish that comes after
-  // the waveform's end then waits for nothing, where waitBusy() would first look for a BUSY to wait on.
-  constexpr unsigned long BUSY_ASSERT_MS = 100;
-  const unsigned long fired = millis();
-  bool running = bus.isBusy();
-  while (!running && millis() - fired < BUSY_ASSERT_MS) {
-    delay(1);
-    running = bus.isBusy();
-  }
-  _pendingSawBusy = running;
+  _pendingSawBusy = fireRefresh(bus);
   _pending = kind;
 }
 
@@ -249,8 +260,7 @@ void Uc8279cA4Driver::finishPending(EpdBus& bus) {
   const PendingRefresh kind = _pending;
   if (kind == PendingRefresh::None) return;
   _pending = PendingRefresh::None;
-  if (!_pendingSawBusy || bus.isBusy()) bus.waitBusy(" A4 refresh");
-  _lastRefreshMs = millis();
+  waitRefresh(bus, _pendingSawBusy);
   switch (kind) {
     case PendingRefresh::None:
       break;
@@ -337,12 +347,12 @@ bool Uc8279cA4Driver::displayBwStart(EpdBus& bus, const uint8_t* fb, const Refre
   finishPending(bus);
   // The Gray3 history, while valid, is what the panel shows.
   const bool afterGray3 = _gray3HistoryValid && _gray3Code;
+  const bool fromGray3Session = _gray3Session;
   // Any B/W refresh replaces what a Gray3 transition would start from.
   _gray3HistoryValid = false;
   _gray3Session = false;
   _basePending = false;
-  // Restore B/W controller registers after a grayscale pass.
-  if (_grayControllerMode) {
+  if (_fourGraySession || (fromGray3Session && _refreshFailed)) {
     hardwareReset(bus);
     initController(bus, Session::Bw);
   }
@@ -588,7 +598,7 @@ void Uc8279cA4Driver::loadGray3LightenLut(EpdBus& bus) {
 }
 
 Uc8279cA4Driver::Gray3Use Uc8279cA4Driver::sendGray3(EpdBus& bus, const bool inverted, const bool twoGrays) {
-  if (!_gray3Session) {
+  if (_fourGraySession || (!_gray3Session && _refreshFailed)) {
     hardwareReset(bus);
     initController(bus, Session::Gray3);
   } else {
@@ -748,13 +758,15 @@ void Uc8279cA4Driver::displayGray(EpdBus& bus, const uint8_t* fb, const bool tur
     return;
   }
   if (!_grayLsb || !_grayMsb) return;
+  const bool bwSession = !_fourGraySession && !_gray3Session;
   _gray3HistoryValid = false;
   _gray3Session = false;
 
   // Stock V1.0.3's lockscreen sequence. Pre-clear ("GC-black-2x-half") in the
   // B/W session: black to DTM2, no DTM1 write, two refreshes with the halved
-  // GC waveform.
-  if (_grayControllerMode) {
+  // GC waveform. The pre-clear takes DTM1 as its OLD plane as it is, so after a
+  // Gray3 page it needs the reset's white seed there, not that page's codes.
+  if (!bwSession) {
     hardwareReset(bus);
     initController(bus, Session::Bw);
   }

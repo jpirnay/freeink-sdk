@@ -29,6 +29,7 @@ class Uc8279cA4Driver : public PanelDriver {
     levels[3] = 255;
   }
   void deepSleep(EpdBus& bus) override;
+  void beginPowerOn(EpdBus& bus) override;
   void controllerIdle(EpdBus& bus) override;
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   // A B/W frame returns once its waveform runs; the DTM1 baseline the next differential frame needs goes out at the
@@ -82,6 +83,11 @@ class Uc8279cA4Driver : public PanelDriver {
 
  private:
   void hardwareReset(EpdBus& bus);
+  // B/W and Gray3 set the controller up alike, and each refresh of either sends both planes, the interval and all five
+  // LUT records. So one follows the other without a reset, which costs about 270 ms between a B/W base and its Gray3
+  // page and 165 ms before a B/W screen (measured on an A4). From Free-Ink/freeink-sdk#295 and #289 (aminezar).
+  // Four-gray keeps its reset on the way in and out: its LUT records are shorter, and without the reset earlier
+  // screens showed through the picture.
   enum class Session : uint8_t { Bw, Gray3, FourGray };
   void initController(EpdBus& bus, Session session);
   void ensurePowerOn(EpdBus& bus);
@@ -111,6 +117,10 @@ class Uc8279cA4Driver : public PanelDriver {
   void sendGray3Plane(EpdBus& bus, bool dtm1, const uint8_t* codes);
   void loadGray3Lut(EpdBus& bus, bool anyBlack, bool anyWhiteClear);
   void fillControllerRam(EpdBus& bus, uint8_t command, uint8_t fill);
+  // DRF, then BUSY confirmed (true) for up to 100 ms; and the wait for the waveform's end. Both record in _refreshFailed
+  // what did not go that way.
+  bool fireRefresh(EpdBus& bus);
+  void waitRefresh(EpdBus& bus, bool sawBusy);
   void refresh(EpdBus& bus, const uint8_t* bwBaseline = nullptr, bool runIdleHook = false);
   // What a deferred refresh leaves for finishPending() after the wait: a B/W frame's DTM1 baseline (from _grayBase),
   // nothing for a Gray3 transition (its planes went out before it), or a two-gray page's lighten pass.
@@ -134,11 +144,15 @@ class Uc8279cA4Driver : public PanelDriver {
   uint16_t _height;
   uint16_t _widthBytes;
   bool _screenOn = false;
-  unsigned long _lastRefreshMs = 0;  // millis() when the last refresh() finished
+  // millis() when the last refresh finished, or beginPowerOn() raised the rails: controllerIdle()'s delay counts from it
+  unsigned long _lastRefreshMs = 0;
   // startRefresh() fired a waveform finishPending() has not waited out (None: there is none).
   PendingRefresh _pending = PendingRefresh::None;
   bool _pendingSawBusy = false;  // BUSY was seen asserted after that DRF
-  bool _grayControllerMode = false;
+  bool _fourGraySession = false;  // controller is set up for the four-gray waveform
+  // BUSY never came after a refresh command, or never ended: the controller's state is unknown, and the next change
+  // between B/W and Gray3 resets it. Kept until a reset, so a later good refresh does not hide it.
+  bool _refreshFailed = false;
   bool _readerRefresh = false;  // the host is presenting book pages
   bool _onePassText = false;    // the host sends its pages through displayGrayFrame()
   bool _fullTone = false;       // overlay pages keep both gray levels
@@ -176,7 +190,7 @@ class Uc8279cA4Driver : public PanelDriver {
   uint8_t* _gray3Light = nullptr;
   uint8_t* _gray3Lighten = nullptr;
   bool _gray3HistoryValid = false;
-  bool _gray3Session = false;  // controller is already set up and powered for Gray3
+  bool _gray3Session = false;  // the last refresh was a Gray3 page's
   void (*_idleHook)(void* ctx) = nullptr;
   void* _idleHookCtx = nullptr;
 };

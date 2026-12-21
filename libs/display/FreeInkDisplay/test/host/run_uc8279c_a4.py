@@ -24,7 +24,8 @@ with tempfile.TemporaryDirectory(prefix="uc8279c-a4-test-") as directory:
 #include <cstdio>
 #define HIGH 1
 #define LOW 0
-inline void digitalWrite(int, int) {}
+inline unsigned resetPulses = 0;
+inline void digitalWrite(int, int level) { if (level == LOW) ++resetPulses; }
 #define PROGMEM
 #define log_e(...) std::fprintf(stderr, __VA_ARGS__)
 inline unsigned long& fakeMillis() { static unsigned long t; return t; }
@@ -82,11 +83,14 @@ public:
     cmd(c);
     (c==0x10 ? oldPlane : newPlane).assign(size_t(height)*widthBytes,value);
   }
-  void waitBusy(const char*) { ++busyWaits; busyPolls=0; }
-  // BUSY reads asserted for this many polls after each refresh command.
-  unsigned busyPollsPerRefresh=0, busyWaits=0;
+  unsigned noWaits=0;
+  void cmdNoWait(uint8_t c, const char* =nullptr, uint16_t =0) { cmd(c); ++noWaits; }
+  void waitBusy(const char*) { ++busyWaits; if(!stuck) busyPolls=0; }
+  // BUSY reads asserted for this many polls after each refresh command; 0: it never comes. With `stuck` it never ends.
+  unsigned busyPollsPerRefresh=2, busyWaits=0;
+  bool stuck=false;
   mutable unsigned busyPolls=0;
-  bool isBusy() const { if(busyPolls==0) return false; --busyPolls; return true; }
+  bool isBusy() const { if(busyPolls==0) return false; if(!stuck) --busyPolls; return true; }
   struct Pins { int8_t rst=0; };
   Pins pins() const { return {}; }
   struct Txn { EpdBus* b; void writeBytes(const uint8_t* p, size_t n) { b->rawWriteBytes(p, n); } };
