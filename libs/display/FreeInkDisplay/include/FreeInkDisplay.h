@@ -408,6 +408,10 @@ class FreeInkDisplay {
   // displayOnePassFrame() puts page and gray up in one refresh and makes the page the frame on
   // screen. Null when the frame on screen is not known, after a lend or a window update say: the
   // host then takes its two-pass path.
+  // A host that shows something else instead simply does: any other display, a change of polarity and
+  // syncWriteBufferFromActive() (which brings the page back) give the mask up, and
+  // displayOnePassFrame() is a plain displayBuffer() from then on. While the mask is out the page is in
+  // the second buffer, so nothing lends or releases that.
   bool composesOnePassText() const;
   uint8_t* beginOnePassMask();
   void displayOnePassFrame(RefreshMode mode, bool turnOffScreen = false);
@@ -592,8 +596,8 @@ class FreeInkDisplay {
   // refresh runs as a HALF so it can't ghost off a stale baseline (for a driver that
   // has not said what it diffs against: unless the caller opted in with
   // setSingleBufferFastDiff(true), see resolveReleasedMode). Grayscale AA is
-  // unavailable until restored with reallocSecondaryBuffer(). No-op if already released.
-  // Returns true if freed.
+  // unavailable until restored with reallocSecondaryBuffer(). No-op if already released,
+  // or while a one-pass mask is out (beginOnePassMask()). Returns true if freed.
   bool releaseSecondaryBuffer();
 
   // Reallocate the secondary buffer after releaseSecondaryBuffer(). Seeds it
@@ -616,8 +620,9 @@ class FreeInkDisplay {
   // Unlike release/realloc, the memory never enters the heap, so nothing can
   // allocate inside it and returnSecondaryBuffer() CANNOT fail — the
   // realloc-failure / fragmented-hole class of bugs is impossible by
-  // construction. Returns nullptr if there is no secondary buffer or it is
-  // already lent. *size receives the block size.
+  // construction. Returns nullptr if there is no secondary buffer, if it is
+  // already lent, or while it holds a page whose one-pass mask is out
+  // (beginOnePassMask()). *size receives the block size.
   uint8_t* borrowSecondaryBuffer(size_t* size);
 
   // borrowSecondaryBuffer() for a host that works while the refresh it just
@@ -655,8 +660,8 @@ class FreeInkDisplay {
   //    is lent, and with it the host's copy of the frame on the glass.
   // Before the host's copy goes, the controller's previous-frame plane takes that frame, where a FAST reads the plane
   // and it does not hold the frame already (oldPlaneCurrent(); never with RAM ping-pong on): one plane write. Pushes
-  // while lent are single-buffered, as after borrowSecondaryBuffer(). Returns nullptr when there is no secondary or it
-  // is lent already; *size receives the block size.
+  // while lent are single-buffered, as after borrowSecondaryBuffer(). Returns nullptr where borrowSecondaryBuffer()
+  // does; *size receives the block size.
   enum class LendKeeps : uint8_t { WriteBuffer, DisplayedFrame };
   uint8_t* lendScratch(LendKeeps keeps, size_t* size);
 
@@ -738,16 +743,21 @@ class FreeInkDisplay {
   bool _lentFrameShown = false;
   uint32_t _lentFrameDigest = 0;  // the framebuffer's at that point, built with FREEINK_CHECK_LEND_STATEMENTS
   // No host buffer is known to hold the frame on the glass: neither the secondary nor, while lent, the framebuffer.
-  // Everything that changes the glass or the host buffers without a known result says so here.
+  // Everything that changes the glass or the host buffers without a known result says so here. A one-pass mask was
+  // made from the frame that is going, so it goes too.
   void forgetDisplayedFrame() {
     _activeHoldsDisplayed = false;
     _lentFrameShown = false;
+    _onePassMask = false;
   }
   // The controller's previous-frame plane holds the frame on the glass: see oldPlaneCurrent().
   bool _oldPlaneCurrent = false;
   // What a full-frame push leaves in that plane, given the mode the driver was asked for and the `prev` it was handed.
   void noteFullFramePush(RefreshMode mode, const uint8_t* prev);
-  bool _onePassMask = false;  // between beginOnePassMask() and displayOnePassFrame()
+  // The write buffer is a one-pass mask and frameBufferActive its page: from beginOnePassMask() to
+  // displayOnePassFrame(), or to whatever gives the mask up before. Mutable: syncWriteBufferFromActive() is const and
+  // writes over the mask.
+  mutable bool _onePassMask = false;
 #ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
   // Frame submitted to the pending update: the shadow for redraw-safe async,
   // or the live frame for entry points requiring it to remain untouched.

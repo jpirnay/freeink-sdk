@@ -418,6 +418,7 @@ void FreeInkDisplay::setInverted(const bool inverted) {
   syncPendingAsync();
   _inverted = inverted;
   _inversionDirty = true;
+  if (_onePassMask) syncWriteBufferFromActive();  // the page, for a plain push: a mask knows no polarity
   forgetDisplayedFrame();
   _shadowValid = false;
   _oldPlaneCurrent = false;
@@ -444,7 +445,8 @@ void FreeInkDisplay::swapBuffers() {
   uint8_t* temp = frameBuffer;
   frameBuffer = frameBufferActive;
   frameBufferActive = temp;
-  _activeHoldsDisplayed = true;  // called right after a display: the frame it showed
+  _activeHoldsDisplayed = !_onePassMask;  // called right after a display: the frame it showed; a mask is none
+  _onePassMask = false;
 }
 
 FreeInkDisplay::RefreshMode FreeInkDisplay::resolveReleasedMode(RefreshMode mode) const {
@@ -523,6 +525,7 @@ void FreeInkDisplay::keepDisplayedCopy() {
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
   if (frameBuffer && frameBufferActive) memcpy(frameBufferActive, frameBuffer, bufferSize);
   _activeHoldsDisplayed = frameBuffer && frameBufferActive;
+  _onePassMask = false;
   if (!frameBufferActive) noteLentFrameShown();
 #endif
 }
@@ -538,6 +541,7 @@ void FreeInkDisplay::noteFullFramePush(RefreshMode mode, const uint8_t* prev) {
 void FreeInkDisplay::syncWriteBufferFromActive() const {
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
   if (frameBuffer && frameBufferActive) memcpy(frameBuffer, frameBufferActive, bufferSize);
+  _onePassMask = false;  // overwritten by its page: taken for a mask, it would keep the old page's ink under the white
 #endif
 }
 
@@ -653,7 +657,7 @@ bool fastDiffsOldPlane(const PanelDriver* driver) {
 // buffer out of internal DRAM during chapter compilation. allocFrameBufferStorage()
 // is PSRAM-first with a malloc fallback, so this is correct with or without PSRAM.
 bool FreeInkDisplay::releaseSecondaryBuffer() {
-  if (!frameBufferActive) return false;
+  if (!frameBufferActive || _onePassMask) return false;  // as in borrowSecondaryBuffer()
   if (fastDiffsOldPlane(_driver)) keepShownFrameInOldPlane();  // the next FAST then diffs against it, not a HALF
   forgetDisplayedFrame();
   // A deferred refresh is still reading these bytes: the last displayStart + swap parked the
@@ -727,7 +731,9 @@ const uint8_t* FreeInkDisplay::consumePrevFrameFor(RefreshMode effectiveMode) {
 bool FreeInkDisplay::hasSecondaryBuffer() const { return frameBufferActive != nullptr; }
 
 uint8_t* FreeInkDisplay::borrowSecondaryBuffer(size_t* size) {
-  if (!frameBufferActive || _secondaryLent) return nullptr;
+  // With a one-pass mask out the secondary holds the page that goes up next, and the host draws into the mask through
+  // a pointer it keeps: neither buffer is free, and neither may move.
+  if (!frameBufferActive || _secondaryLent || _onePassMask) return nullptr;
   if (fastDiffsOldPlane(_driver)) keepShownFrameInOldPlane();  // as in releaseSecondaryBuffer()
   forgetDisplayedFrame();
   // A deferred refresh is still reading these bytes (the last displayStart +
@@ -824,7 +830,7 @@ void FreeInkDisplay::keepShownFrameInOldPlane() {
 }
 
 uint8_t* FreeInkDisplay::lendScratch(LendKeeps keeps, size_t* size) {
-  if (!frameBufferActive || _secondaryLent) return nullptr;
+  if (!frameBufferActive || _secondaryLent || _onePassMask) return nullptr;  // as in borrowSecondaryBuffer()
   const bool keepShown = keeps == LendKeeps::DisplayedFrame && _activeHoldsDisplayed && frameBuffer;
   keepShownFrameInOldPlane();  // waits for a refresh in flight only when it writes the plane
   if (keepShown) {
@@ -1226,8 +1232,8 @@ uint8_t* FreeInkDisplay::beginOnePassMask() {
   if (!_activeHoldsDisplayed) return nullptr;
   for (uint32_t i = 0; i < bufferSize; i++) frameBufferActive[i] &= frameBuffer[i];  // white before and after
   std::swap(frameBuffer, frameBufferActive);
-  _onePassMask = true;
   forgetDisplayedFrame();  // until displayOnePassFrame() puts the page there
+  _onePassMask = true;
   return frameBuffer;
 #endif
 }
@@ -1748,8 +1754,7 @@ void FreeInkDisplay::cleanupGrayscaleWithPreviousBuffer() {
   // The write buffer holds a plane. The secondary, known or not, holds a B/W frame the host drew, the nearest it has
   // to the glass, and hosts draw over the write buffer as it is (a sleep screen over the page): it takes that frame
   // whether or not the driver could.
-  if (frameBuffer && frameBufferActive && frameBuffer != frameBufferActive)
-    memcpy(frameBuffer, frameBufferActive, bufferSize);
+  if (frameBuffer != frameBufferActive) syncWriteBufferFromActive();
 }
 #endif
 
