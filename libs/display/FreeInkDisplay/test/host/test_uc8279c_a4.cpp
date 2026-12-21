@@ -354,6 +354,42 @@ int main(int argc, char** argv) {
     assert(bus.powerOffs == offs && resetPulses == resets && "B/W after Gray3 must not reset the controller");
   }
 
+  // The host announces a page: the rails come up while it draws, and the refresh finds them up.
+  {
+    driver.begin(bus);
+    gray3Page(page.data(), RefreshMode::Fast);
+    const auto idleOff = [&] {
+      fakeMillis() += 600;
+      driver.controllerIdle(bus);
+    };
+    idleOff();
+    auto ons = bus.powerOns, offs = bus.powerOffs, waits = bus.busyWaits;
+    driver.beginPowerOn(bus);
+    assert(bus.powerOns == ons + 1 && bus.noWaits == 1 && bus.busyWaits == waits && "started, not waited for");
+    driver.beginPowerOn(bus);
+    driver.controllerIdle(bus);
+    assert(bus.powerOns == ons + 1 && bus.powerOffs == offs && "still up while the page is drawn");
+    gray3Page(page.data(), RefreshMode::Fast);
+    assert(bus.powerOns == ons + 1 && "the refresh powers nothing on again");
+
+    // Announced and never sent: the idle power-off still comes.
+    idleOff();
+    offs = bus.powerOffs;
+    driver.beginPowerOn(bus);
+    idleOff();
+    assert(bus.powerOffs == offs + 1 && "the rails must not stay up without a refresh");
+    idleOff();
+    assert(bus.powerOffs == offs + 1);
+
+    // Not while a waveform runs: it has the rails up.
+    ons = bus.powerOns;
+    assert(driver.displayStart(bus, page.data(), nullptr, RefreshMode::Fast, false));
+    const auto started = bus.powerOns;
+    driver.beginPowerOn(bus);
+    assert(started == ons + 1 && bus.powerOns == started);
+    driver.displayFinish(bus, page.data());
+  }
+
   // B/W and Gray3 share the controller; four-gray and a failed refresh do not.
   {
     const unsigned pollsBefore = bus.busyPollsPerRefresh;

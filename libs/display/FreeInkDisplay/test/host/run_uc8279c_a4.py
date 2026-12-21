@@ -83,6 +83,8 @@ public:
     cmd(c);
     (c==0x10 ? oldPlane : newPlane).assign(size_t(height)*widthBytes,value);
   }
+  unsigned noWaits=0;
+  void cmdNoWait(uint8_t c, const char* =nullptr, uint16_t =0) { cmd(c); ++noWaits; }
   void waitBusy(const char*) { ++busyWaits; if(!stuck) busyPolls=0; }
   // BUSY reads asserted for this many polls after each refresh command; 0: it never comes. With `stuck` it never ends.
   unsigned busyPollsPerRefresh=2, busyWaits=0;

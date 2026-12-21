@@ -103,6 +103,16 @@ void Uc8279cA4Driver::ensurePowerOn(EpdBus& bus) {
   _screenOn = true;
 }
 
+void Uc8279cA4Driver::beginPowerOn(EpdBus& bus) {
+  if (_screenOn || _pending != PendingRefresh::None) return;
+  // The refresh's first write waits for the power-on (EpdBus::settle).
+  bus.cmdNoWait(CMD_POWER_ON, " A4 early power-on");
+  _screenOn = true;
+  // The idle delay starts over. Counted from the last refresh it would be over already, and the rails would go down
+  // again before the page is drawn; and if no refresh follows, controllerIdle() still powers off after it.
+  _lastRefreshMs = millis();
+}
+
 void Uc8279cA4Driver::loadFullLut(EpdBus& bus) {
   const uint8_t* const lut[] = {A4_UC8279C_LUT_20, A4_UC8279C_LUT_21, A4_UC8279C_LUT_22, A4_UC8279C_LUT_23,
                                 A4_UC8279C_LUT_24};

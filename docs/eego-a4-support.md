@@ -131,7 +131,9 @@ after a refresh, with nothing further pending, stock sends POWER_OFF (logged
 panel on again. `controllerIdle()` sends that POWER_OFF once 500 ms have passed
 since the last refresh (it returns without acting before that, so a host can
 call it on every idle loop), and the controller keeps its registers and RAM,
-so the next paint is a normal differential update. A
+so the next paint is a normal differential update. The power-on takes 50 ms;
+`beginPowerOn()` starts it when the host knows that a page is coming, so it runs
+while the page is drawn. If none comes, the 500 ms count from there. A
 panel left powered on a static screen fuzzed and showed earlier screens.
 Whether a static image stays clean once powered off this way needs hardware
 validation.

@@ -29,6 +29,7 @@ class Uc8279cA4Driver : public PanelDriver {
     levels[3] = 255;
   }
   void deepSleep(EpdBus& bus) override;
+  void beginPowerOn(EpdBus& bus) override;
   void controllerIdle(EpdBus& bus) override;
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   // A B/W frame returns once its waveform runs; the DTM1 baseline the next differential frame needs goes out at the
@@ -143,7 +144,8 @@ class Uc8279cA4Driver : public PanelDriver {
   uint16_t _height;
   uint16_t _widthBytes;
   bool _screenOn = false;
-  unsigned long _lastRefreshMs = 0;  // millis() when the last refresh() finished
+  // millis() when the last refresh finished, or beginPowerOn() raised the rails: controllerIdle()'s delay counts from it
+  unsigned long _lastRefreshMs = 0;
   // startRefresh() fired a waveform finishPending() has not waited out (None: there is none).
   PendingRefresh _pending = PendingRefresh::None;
   bool _pendingSawBusy = false;  // BUSY was seen asserted after that DRF
