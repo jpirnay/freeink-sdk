@@ -2147,6 +2147,32 @@ static void testLentFastKeepsBaseline() {
   display.releaseBuffers();
   BoardConfig::ACTIVE.board = board;
 }
+
+// displayGrayscaleBase() shows a page without swapping the buffers. After the cleanup that ends the pass, that page
+// is what the next FAST has to diff against.
+static void testFastAfterAGrayBaseDiffsAgainstIt() {
+  const auto board = BoardConfig::ACTIVE.board;
+  BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4;
+  Ssd1677Driver driver;
+  FreeInkDisplay display(12, 11, 13, 18, 14, 6);
+  display._driver = &driver;
+  display.begin();
+  const auto draw = [&](const Bytes& page) { std::memcpy(display.getFrameBuffer(), page.data(), page.size()); };
+  draw(frame(11));
+  display.displayBuffer(FreeInkDisplay::HALF_REFRESH);
+  for (uint8_t seed = 22; seed < 60; seed += 11) {
+    draw(frame(seed));
+    display.displayGrayscaleBase(FreeInkDisplay::FAST_REFRESH);
+    display.cleanupGrayscaleBuffers(display.getFrameBuffer());
+    assert(glassAfter(display._bus) == frame(seed));
+  }
+  draw(frame(66));
+  display.displayBuffer(FreeInkDisplay::FAST_REFRESH);
+  bool differential = false;
+  assert(glassAfter(display._bus, &differential) == frame(66) && differential);
+  display.releaseBuffers();
+  BoardConfig::ACTIVE.board = board;
+}
 #else
 // The no-shadow caller rebuilds the baseline itself, so finishing its refresh writes no plane.
 static void testNoShadowFinishWritesNoPlane() {
@@ -2259,6 +2285,7 @@ int main(int argc, char** argv) {
   testAsyncFrame<Uc8279X4Driver>();
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
   testGrayCleanupBaseline();
+  testFastAfterAGrayBaseDiffsAgainstIt();
   testLentFastKeepsBaseline();
 #else
   testNoShadowFinishWritesNoPlane();
