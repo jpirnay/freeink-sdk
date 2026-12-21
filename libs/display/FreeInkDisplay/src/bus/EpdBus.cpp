@@ -565,7 +565,7 @@ void EpdBus::sendPlaneFlipped(uint8_t ramCmd, const uint8_t* plane, uint16_t hei
   // full 64-byte hardware FIFO bursts instead of per-row HAL calls.
   constexpr uint16_t BATCH_BYTES = 512;
   if (widthBytes > 0 && widthBytes <= BATCH_BYTES) {
-    uint8_t batch[BATCH_BYTES];
+    alignas(4) uint8_t batch[BATCH_BYTES];  // the core's SPI write loads it word by word
     const uint16_t rowsPerBatch = BATCH_BYTES / widthBytes;
     int y = static_cast<int>(height) - 1;
     while (y >= 0) {
@@ -607,7 +607,7 @@ void EpdBus::sendPlaneFlippedInverted(uint8_t ramCmd, const uint8_t* plane, uint
 
 void EpdBus::fillPlane(uint8_t ramCmd, uint8_t fillByte, uint16_t height, uint16_t widthBytes) {
   // Stream full 512-byte (8 x 64-byte FIFO) bursts across the plane.
-  uint8_t chunk[512];
+  alignas(4) uint8_t chunk[512];
   memset(chunk, fillByte, sizeof(chunk));
   cmd(ramCmd);
   auto txn = beginTxn();
