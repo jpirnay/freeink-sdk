@@ -332,6 +332,18 @@ class FreeInkDisplay {
   // display or write its frame buffer, and runs with the caller's locks held
   // (see PanelDriver::setRefreshIdleHook). Only drivers that support it run it.
   void setRefreshIdleHook(void (*hook)(void* ctx), void* ctx);
+  // One-pass text for a panel whose driver has no memory of its own for it (the X3 and the X4): a page and its gray
+  // in one refresh, composed in the second frame buffer. False on single-buffer builds, which have none.
+  //   if (uint8_t* mask = display.beginOnePassMask()) { drawGrayInto(mask); display.displayOnePassFrame(); }
+  // Call beginOnePassMask() with the finished B/W page in the write buffer, gray drawn black. The buffer with the
+  // frame on screen becomes the old plane, 1 where a pixel is white before and after, and getFrameBuffer() returns
+  // it. The host sets the bits of its gray pixels there and clears none. displayOnePassFrame() shows both and leaves
+  // the page in the write buffer. Null when the frame on screen is not known (after a lend or a window update, say):
+  // the host then takes its two-pass path, whose cleanupGrayscaleBuffers() makes the frame known again.
+  // A host that shows something else instead gives the mask up and gets a clean refresh.
+  bool composesOnePassText() const;
+  uint8_t* beginOnePassMask();
+  void displayOnePassFrame(RefreshMode mode = FAST_REFRESH, bool turnOffScreen = false);
   // Physical-pixel rectangle; restore=true removes the overlay from the retained gray image.
   bool displayRetainedGrayscaleOverlay(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool restore = false);
   void skipInitialResync();
@@ -509,6 +521,7 @@ class FreeInkDisplay {
   bool _refreshPending = false;
   uint8_t* _asyncShadow = nullptr;
   bool _shadowValid = false;
+  void forgetShownFrame(bool pageBack = false);
 #ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
   // Frame submitted to the pending update: the shadow for redraw-safe async,
   // or the live frame for entry points requiring it to remain untouched.
@@ -521,6 +534,11 @@ class FreeInkDisplay {
   // this points at is still owned by frameBuffer0/1; frameBufferActive is null
   // while lent so all released-mode display semantics apply unchanged.
   uint8_t* _secondaryLent = nullptr;
+  // frameBufferActive holds the frame on the glass, gray counted as black. Set where a display or a gray cleanup
+  // leaves it there, dropped by forgetShownFrame().
+  bool _activeMatchesGlass = false;
+  bool _onePassMask = false;  // between beginOnePassMask() and displayOnePassFrame()
+  void swapOnePassMask();
   // One-shot, armed by reallocSecondaryBuffer(): the controller's RED RAM still
   // holds the on-screen frame (host allocation never touches controller RAM),
   // while the fresh secondary may not — the host may have scribbled or cleared

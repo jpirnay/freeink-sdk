@@ -2,6 +2,7 @@
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <type_traits>
 #include <vector>
 // Inspect private state without adding test-only methods to the SDK API.
@@ -2148,6 +2149,171 @@ static void testLentFastKeepsBaseline() {
   BoardConfig::ACTIVE.board = board;
 }
 
+// One-pass text composed by the host. The frame on screen becomes the old plane, white before and after, the host draws
+// the page's gray into it, and the page becomes the frame on screen.
+class ComposingDriver : public Uc8279X4Driver {
+ public:
+  bool composesOnePassText() const override { return true; }
+  bool displayOnePassStart(EpdBus&, const uint8_t* oldPlane, const uint8_t* page, RefreshMode, bool) override {
+    old.assign(oldPlane, oldPlane + 48000);
+    shown.assign(page, page + 48000);
+    ++frames;
+    return false;
+  }
+  bool canUpdateGrayscaleWindow() const override { return true; }
+  bool displayGrayscaleWindow(EpdBus&, const uint8_t*, uint16_t, uint16_t, uint16_t, uint16_t) override { return true; }
+  bool displayRetainedGrayscaleOverlay(EpdBus&, const uint8_t*, uint16_t, uint16_t, uint16_t, uint16_t) override {
+    return true;
+  }
+  bool supportsGray16Image() const override { return true; }
+  bool displayGray16Image(EpdBus&, const uint8_t*, bool, bool, bool) override { return true; }
+  bool displayGray16ImageStart(EpdBus&, const uint8_t*, bool, bool, bool* consumed) override {
+    *consumed = true;
+    return false;
+  }
+  void requestResync(uint8_t passes) override {
+    ++resyncs;
+    Uc8279X4Driver::requestResync(passes);
+  }
+  void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool off) override {
+    resyncsAtDisplay = resyncs;
+    Uc8279X4Driver::display(bus, fb, prev, mode, off);
+  }
+  bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool off) override {
+    resyncsAtDisplay = resyncs;
+    return Uc8279X4Driver::displayStart(bus, fb, prev, mode, off);
+  }
+  Bytes old, shown;
+  unsigned frames = 0, resyncs = 0, resyncsAtDisplay = 0;
+};
+
+static void testComposedOnePass() {
+  ComposingDriver driver;
+  FreeInkDisplay display(12, 11, 13, 18, 14, 6);
+  display._driver = &driver;
+  display.begin();
+  constexpr auto fast = FreeInkDisplay::FAST_REFRESH;
+  assert(display.composesOnePassText());
+  assert(display.beginOnePassMask() == nullptr);  // nothing of ours on the glass yet
+  Bytes before(48000, 0xFF), page(48000, 0xFF);
+  before[0] = 0x0F;  // left half black on screen
+  page[0] = 0xF0;    // right half black on the new page
+  page[1] = 0x00;
+  const auto draw = [&](const Bytes& frame) { std::memcpy(display.getFrameBuffer(), frame.data(), frame.size()); };
+  const auto holds = [&](const Bytes& frame) {
+    return std::equal(frame.begin(), frame.end(), display.getFrameBuffer());
+  };
+  draw(before);
+  display.displayBuffer(fast);
+  draw(page);
+  uint8_t* mask = display.beginOnePassMask();
+  assert(mask && mask == display.getFrameBuffer());
+  assert(mask[0] == 0x00 && mask[1] == 0x00 && mask[2] == 0xFF);  // only white before and after rests
+  assert(display.beginOnePassMask() == nullptr);                  // one mask at a time
+  mask[1] = 0x01;                                                 // the host's gray
+  display.displayOnePassFrame();
+  assert(driver.frames == 1 && driver.shown == page);
+  assert(driver.old[0] == 0x00 && driver.old[1] == 0x01 && driver.old[2] == 0xFF);
+  assert(holds(page));                                                      // the write buffer keeps the page
+  assert(std::equal(page.begin(), page.end(), display.frameBufferActive));  // and it is the frame on screen
+  assert(display.beginOnePassMask() != nullptr);                            // so the next page may use it
+  display.displayOnePassFrame();
+  assert(driver.frames == 2);
+
+  // Whatever puts something else on the glass, or writes over the frame on screen, makes the frame unknown until the
+  // next display.
+  const auto unknownAfter = [&](const char* what, const std::function<void()>& step) {
+    display.displayBuffer(fast);
+    draw(page);
+    assert(display.beginOnePassMask() != nullptr);
+    display.displayOnePassFrame();
+    step();
+    const bool known = display.beginOnePassMask() != nullptr;
+    if (known) std::fprintf(stderr, "the frame counts as known after %s\n", what);
+    assert(!known);
+  };
+  unknownAfter("a lend", [&] {
+    assert(display.borrowSecondaryBuffer(nullptr) != nullptr);
+    assert(display.beginOnePassMask() == nullptr);
+    assert(display.returnSecondaryBuffer());
+  });
+  unknownAfter("a release", [&] { assert(display.releaseSecondaryBuffer() && display.reallocSecondaryBuffer()); });
+  unknownAfter("a build lend", [&] {
+    assert(display.lendBuildStorage(nullptr));
+    display.returnBuildStorage();
+  });
+  unknownAfter("fresh buffers", [&] { assert(display.reallocBuffers()); });
+  unknownAfter("a new start", [&] { display.begin(); });
+  unknownAfter("a window", [&] { display.displayWindow(0, 0, 8, 8); });
+  unknownAfter("dark mode", [&] {
+    display.setInverted(true);
+    display.displayBuffer(fast);
+    assert(display.beginOnePassMask() == nullptr);
+    display.setInverted(false);
+  });
+  unknownAfter("an overlay base", [&] { display.displayGrayscaleBase(fast); });
+  unknownAfter("an absolute base", [&] {
+    assert(display.displayGrayscaleBase(GrayscaleMode::Absolute, FreeInkDisplay::HALF_REFRESH));
+  });
+  unknownAfter("a gray window", [&] { assert(display.displayGrayscaleWindow(0, 0, 8, 8)); });
+  unknownAfter("a retained overlay", [&] { assert(display.displayRetainedGrayscaleOverlay(0, 0, 8, 8)); });
+  const Bytes levels(192000, 0x77);
+  unknownAfter("a 16-level image", [&] { assert(display.displayGray16Image(levels.data())); });
+  unknownAfter("a deferred 16-level image", [&] { assert(display.displayGray16ImageAsync(levels.data())); });
+  unknownAfter("a revert", [&] { display.grayscaleRevert(); });
+  unknownAfter("a calibration", [&] { display.displayGrayCalibration(0, 0, 8, 8); });
+  unknownAfter("a glass frame", [&] { display.setGlassFrame(before.data()); });
+  unknownAfter("a swap", [&] { display.swapBuffers(); });
+
+  // The cleanup of a two-pass page makes it the frame on screen.
+  display.displayGrayscaleBase(fast);
+  draw(before);
+  display.cleanupGrayscaleBuffers(page.data());
+  assert(holds(page) && display.beginOnePassMask() != nullptr);
+
+  // A host that shows something else instead of the page gets that, with a clean refresh: no baseline is left.
+  const auto giveUp = [&](const std::function<void()>& show) {
+    display.displayBuffer(fast);
+    draw(page);
+    assert(display.beginOnePassMask() != nullptr);
+    draw(before);
+    const auto resyncs = driver.resyncs;
+    show();
+    display.waitRefreshComplete();
+    assert(driver.resyncs == resyncs + 1 && driver.resyncsAtDisplay == driver.resyncs);  // before the display went out
+    assert(std::equal(before.begin(), before.end(), display.frameBufferActive));
+  };
+  giveUp([&] { display.displayBuffer(fast); });
+  giveUp([&] { display.displayBufferAsync(fast); });
+  giveUp([&] { display.triggerDisplay(fast); });
+  // What takes a buffer away gives the page back to the write buffer first, and it goes up as a plain page.
+  const auto pageBack = [&](const std::function<void()>& take, const std::function<void()>& giveBack) {
+    display.displayBuffer(fast);
+    draw(page);
+    assert(display.beginOnePassMask() != nullptr);
+    const auto resyncs = driver.resyncs;
+    take();
+    assert(holds(page) && driver.resyncs == resyncs + 1);
+    const auto frames = driver.frames;
+    display.displayOnePassFrame();
+    assert(driver.frames == frames);
+    giveBack();
+  };
+  pageBack([&] { assert(display.borrowSecondaryBuffer(nullptr)); }, [&] { assert(display.returnSecondaryBuffer()); });
+  pageBack([&] { assert(display.releaseSecondaryBuffer()); }, [&] { assert(display.reallocSecondaryBuffer()); });
+  pageBack([&] { display.setInverted(true); }, [&] { display.setInverted(false); });
+  // The whole storage gone, with a mask out: the next start is a clean one.
+  display.displayBuffer(fast);
+  assert(display.beginOnePassMask() != nullptr);
+  display.releaseBuffers();
+  assert(display.reallocBuffers() && display.beginOnePassMask() == nullptr);
+  assert(display.getFrameBuffer() == display.frameBuffer0 && display.frameBufferActive == display.frameBuffer1);
+  display.displayBuffer(fast);
+  assert(display.beginOnePassMask() != nullptr);
+  display.releaseBuffers();
+  free(driver._grayBase);
+}
+
 // displayGrayscaleBase() shows a page without swapping the buffers. After the cleanup that ends the pass, that page
 // is what the next FAST has to diff against.
 static void testFastAfterAGrayBaseDiffsAgainstIt() {
@@ -2174,6 +2340,18 @@ static void testFastAfterAGrayBaseDiffsAgainstIt() {
   BoardConfig::ACTIVE.board = board;
 }
 #else
+// With one frame buffer there is nowhere to compose a one-pass page, whatever the driver could do.
+static void testNoOnePassWithOneFrameBuffer() {
+  Uc8279X4Driver driver;
+  FreeInkDisplay display(12, 11, 13, 18, 14, 6);
+  display._driver = &driver;
+  display.begin();
+  display.displayBuffer(FreeInkDisplay::FAST_REFRESH);
+  assert(!display.composesOnePassText() && display.beginOnePassMask() == nullptr);
+  display.releaseBuffers();
+  free(driver._grayBase);
+}
+
 // The no-shadow caller rebuilds the baseline itself, so finishing its refresh writes no plane.
 static void testNoShadowFinishWritesNoPlane() {
   const auto board = BoardConfig::ACTIVE.board;
@@ -2286,9 +2464,11 @@ int main(int argc, char** argv) {
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
   testGrayCleanupBaseline();
   testFastAfterAGrayBaseDiffsAgainstIt();
+  testComposedOnePass();
   testLentFastKeepsBaseline();
 #else
   testNoShadowFinishWritesNoPlane();
+  testNoOnePassWithOneFrameBuffer();
 #endif
   std::puts("Pro plane bytes, transaction counts, clean refreshes, power state and async frame ownership passed");
 }

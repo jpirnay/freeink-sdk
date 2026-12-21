@@ -310,6 +310,16 @@ class PanelDriver {
     (void)hook;
     (void)ctx;
   }
+  // One-pass text where the host composes the planes, for a board with no memory to stage them:
+  // `oldPlane` is 1 where a pixel rests (white before and after) or turns gray, `page` is the B/W page
+  // with gray drawn black. (1,1) rests, (0,1) goes white, (1,0) gray, (0,0) black, in one waveform.
+  // Same deferral contract as displayStart(). See FreeInkDisplay::beginOnePassMask().
+  virtual bool composesOnePassText() const { return false; }
+  virtual bool displayOnePassStart(EpdBus& bus, const uint8_t* oldPlane, const uint8_t* page, RefreshMode mode,
+                                   bool turnOff) {
+    (void)oldPlane;
+    return displayStart(bus, page, nullptr, mode, turnOff);
+  }
   virtual void skipInitialResync() {}
   // The glass shows this B/W frame (for example an image left on the panel
   // before a reboot). Drivers that track the glass level of each pixel draw

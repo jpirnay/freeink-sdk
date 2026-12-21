@@ -159,7 +159,33 @@ int main() {
  d.beginGrayscale(bus, fb.data(), freeink::GrayscaleMode::Overlay, freeink::RefreshMode::Half, false);
  grayPass(false);                                                             // the gray bank stays loaded
  absoluteBaseScrubs();
- std::cout << "PASS: UC8253 cold power-on, warm Full, power-off/wake, absolute gray base scrubs, overlay base does not\\n";
+ // One-pass text composed by the host: one refresh with its bank, blocking, and DTM1 synced to the page.
+ // A clean refresh, and a page over gray that no cleanup has ended, keep the B/W path.
+ {
+   freeink::Uc8253X3Driver x;
+   freeink::EpdBus b;
+   x.begin(b);
+   std::vector<uint8_t> page(792 / 8 * 528, 0xF0), mask(792 / 8 * 528, 0x3C);
+   for (int i = 0; i < 3; i++) x.display(b, page.data(), nullptr, freeink::RefreshMode::Fast, false);
+   assert(x.composesOnePassText());
+   const std::vector<uint8_t> rest = {0x00, 24, 0, 0, 0, 1};
+   const auto onePass = [&](freeink::RefreshMode mode) {
+     const auto start = b.refreshes;
+     assert(!x.displayOnePassStart(b, mask.data(), page.data(), mode, false));
+     assert(b.oldPlane == page && b.newPlane == page);
+     const bool tookIt = std::vector<uint8_t>(b.lastBank.begin(), b.lastBank.begin() + 6) == rest;
+     if (tookIt) assert(b.refreshes == start + 1);
+     return tookIt;
+   };
+   assert(onePass(freeink::RefreshMode::Fast));
+   assert(!onePass(freeink::RefreshMode::Half));
+   x.copyGrayscaleLsb(b, page.data());
+   x.copyGrayscaleMsb(b, page.data());
+   x.displayGray(b, page.data(), false, nullptr, false);
+   assert(!onePass(freeink::RefreshMode::Fast));
+   assert(onePass(freeink::RefreshMode::Fast));
+ }
+ std::cout << "PASS: UC8253 cold power-on, warm Full, power-off/wake, absolute gray base scrubs, overlay base does not, one-pass text\\n";
 }
 """)
     exe = root / "test_uc8253_power"
