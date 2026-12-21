@@ -1661,6 +1661,20 @@ bool FreeInkDisplay::displayGray16Image(const uint8_t* levels, RefreshMode mode,
   return true;
 }
 
+size_t FreeInkDisplay::gray16StateSize() const { return supportsGray16Image() ? _driver->gray16StateSize() : 0; }
+
+size_t FreeInkDisplay::exportGray16State(uint8_t* out, size_t len) const {
+  return out && supportsGray16Image() ? _driver->exportGray16State(out, len) : 0;
+}
+
+bool FreeInkDisplay::importGray16State(const uint8_t* in, size_t len) {
+  if (!in || !supportsGray16Image()) return false;
+  // A refresh still running ends first: what it notes when it is over is about the frame it drew.
+  DisplayPmLock pmLock;
+  syncPendingAsync();
+  return _driver->importGray16State(in, len);
+}
+
 bool FreeInkDisplay::beginGray16Text(const uint8_t* base, const uint8_t* soft) {
   if (!base || !supportsGray16Image()) return false;
   cancelGrayscalePass();
