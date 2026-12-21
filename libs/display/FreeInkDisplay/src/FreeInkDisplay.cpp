@@ -19,6 +19,7 @@
 #include "esp_heap_caps.h"
 #endif
 
+#include "bus/PlaneBatching.h"
 #include "driver/PanelDriver.h"
 
 // Which panel drivers link is derived from the device set (-DFREEINK_DEVICE_*)
@@ -1787,6 +1788,56 @@ void FreeInkDisplay::controllerIdle() {
   DisplayPmLock pmLock;
   syncPendingAsync();
   _driver->controllerIdle(_bus);
+}
+
+void FreeInkDisplay::setBatchedPlaneWrites(const bool on) { batchPlaneWrites = on; }
+
+bool FreeInkDisplay::batchedPlaneWrites() const { return batchPlaneWrites; }
+
+bool FreeInkDisplay::benchPlaneWrites(const uint16_t rounds, PlaneWriteBench& out) {
+#if FREEINK_DRIVER_UC8253_X3
+  if (_driver != &uc8253X3Driver() || !frameBuffer || rounds == 0) return false;
+  constexpr uint8_t DTM1 = 0x10, DATA_STOP = 0x11;
+  DisplayPmLock pmLock;
+  syncPendingAsync();
+  _bus.settle();
+  out = {};
+  out.bytes = static_cast<uint32_t>(displayHeight) * displayWidthBytes;
+  out.spiHz = _bus.spiHz();
+  uint64_t sendUs[2] = {}, fillUs[2] = {};
+  const bool wasOn = batchPlaneWrites;
+  const auto timed = [](PlaneWriteTime& time, uint64_t& sum, const uint32_t started) {
+    const uint32_t us = micros() - started;
+    if (us < time.minUs) time.minUs = us;
+    sum += us;
+  };
+  for (uint16_t round = 0; round < rounds; ++round) {
+    for (uint8_t i = 0; i < 2; ++i) {
+      const uint8_t way = i ^ (round & 1);  // each way first in every other round
+      batchPlaneWrites = way == 1;
+      uint32_t started = micros();
+      _bus.sendPlaneFlipped(DTM1, frameBuffer, displayHeight, displayWidthBytes);
+      timed(out.send[way], sendUs[way], started);
+      _bus.cmd(DATA_STOP);
+      started = micros();
+      _bus.fillPlane(DTM1, 0xFF, displayHeight, displayWidthBytes);
+      timed(out.fill[way], fillUs[way], started);
+      _bus.cmd(DATA_STOP);
+    }
+  }
+  batchPlaneWrites = wasOn;
+  for (uint8_t way = 0; way < 2; ++way) {
+    out.send[way].avgUs = static_cast<uint32_t>(sendUs[way] / rounds);
+    out.fill[way].avgUs = static_cast<uint32_t>(fillUs[way] / rounds);
+  }
+  _driver->requestResync(1);
+  _oldPlaneCurrent = false;
+  return true;
+#else
+  (void)rounds;
+  (void)out;
+  return false;
+#endif
 }
 
 void FreeInkDisplay::requestCompleteWaveformNextRefresh() {

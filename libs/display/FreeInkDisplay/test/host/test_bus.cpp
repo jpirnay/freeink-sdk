@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "EpdBus.h"
+#include "PlaneBatching.h"
 
 // Supply board escape hatches for hosts without ELF weak-reference semantics.
 extern "C" void freeink_board_epd_power(bool) {}
@@ -72,7 +73,10 @@ int main(int argc, char** argv) {
   // The X3, the 800x480 and 800x600 planes, the A4, a strip, one row, and rows around the 512-byte batch.
   constexpr uint16_t planes[][2] = {{528, 99}, {480, 100}, {600, 100}, {552, 96}, {80, 99}, {1, 99},
                                     {7, 256},  {3, 511},   {3, 512},   {3, 513},  {5, 1}};
-  for (const auto& p : planes) checkPlaneWrites(bus, p[0], p[1]);
+  for (const bool batched : {false, true}) {
+    freeink::batchPlaneWrites = batched;
+    for (const auto& p : planes) checkPlaneWrites(bus, p[0], p[1]);
+  }
 
   schedule(0, 0);
   assert(!bus.isBusy());

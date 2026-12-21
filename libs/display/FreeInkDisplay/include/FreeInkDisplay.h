@@ -465,6 +465,23 @@ class FreeInkDisplay {
   bool hasPendingMaintenance() const;
   void controllerIdle();
 
+  // TEST ONLY: the batched plane writes on or off, and what a plane costs either way.
+  struct PlaneWriteTime {
+    uint32_t minUs = UINT32_MAX;
+    uint32_t avgUs = 0;
+  };
+  struct PlaneWriteBench {
+    PlaneWriteTime send[2];  // [0] row by row, [1] batched
+    PlaneWriteTime fill[2];
+    uint32_t bytes = 0;
+    uint32_t spiHz = 0;
+  };
+  void setBatchedPlaneWrites(bool on);
+  bool batchedPlaneWrites() const;
+  // Writes the frame buffer and a white fill into the controller's planes `rounds` times each way, with no refresh,
+  // then asks for a full sync, which rewrites both planes. Only on an X3 with the UC8253 driver; false elsewhere.
+  bool benchPlaneWrites(uint16_t rounds, PlaneWriteBench& out);
+
   // debug function
   void grayscaleRevert();
 
