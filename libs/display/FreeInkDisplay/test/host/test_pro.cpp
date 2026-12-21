@@ -2314,6 +2314,95 @@ static void testComposedOnePass() {
   free(driver._grayBase);
 }
 
+// The X4's one-pass through the facade and its real driver, replayed into a model of the glass: page in BW, the old
+// plane in RED, the exchanged X4 Pro table, one 0xCC activation, then both planes take the page.
+static void testOnePassPagesOnTheX4() {
+  const auto board = BoardConfig::ACTIVE.board;
+  BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4;
+  Ssd1677Driver driver;
+  FreeInkDisplay display(12, 11, 13, 18, 14, 6);
+  display._driver = &driver;
+  display.begin();
+  const auto draw = [&](const Bytes& page) { std::memcpy(display.getFrameBuffer(), page.data(), page.size()); };
+
+  Bytes bw(48000, 0xFF), red(48000, 0xFF), white(48000, 0xFF), gray(48000, 0x00), lut;
+  size_t read = 0;
+  unsigned refreshes = 0, onePasses = 0;
+  const auto replay = [&] {
+    display.waitRefreshComplete();
+    int ctrl1 = -1, ctrl2 = -1;
+    for (; read < display._bus.writes.size(); ++read) {
+      const auto& w = display._bus.writes[read];
+      if (w.command == 0x24 && w.bytes.size() == bw.size()) bw = w.bytes;
+      if (w.command == 0x26 && w.bytes.size() == red.size()) red = w.bytes;
+      if (w.command == 0x32) lut = w.bytes;
+      if (w.command == 0x21) ctrl1 = w.bytes[0];
+      if (w.command == 0x22) ctrl2 = w.bytes[0];
+      if (w.command != 0x20 || ctrl1 < 0) continue;
+      ++refreshes;
+      const bool onePass = ctrl2 == 0xCC;
+      onePasses += onePass;
+      if (onePass) {  // rows 0 black, 1 to white, 2 gray, 3 rest, as RED * 2 + BW
+        assert(lut.size() == 105 && lut[0] == 0x15 && lut[10] == 0x0A && lut[11] == 0xAA && lut[20] == 0xA9);
+        assert(lut[30] == 0x00 && lut[31] == 0x80);
+      }
+      for (size_t i = 0; i < white.size(); ++i) {
+        const uint8_t rests = onePass ? uint8_t(red[i] & bw[i]) : ctrl1 & 0x40 ? uint8_t(0) : uint8_t(~(bw[i] ^ red[i]));
+        const uint8_t lands = onePass ? uint8_t(red[i] & ~bw[i]) : uint8_t(0);
+        white[i] = uint8_t((white[i] & rests) | (bw[i] & ~rests));
+        gray[i] = uint8_t((gray[i] & rests) | lands);
+      }
+      ctrl1 = -1;
+    }
+  };
+  const auto turn = [&](unsigned seed, FreeInkDisplay::RefreshMode mode) {
+    const Bytes page = frame(seed), shades = frame(seed + 100);
+    draw(page);
+    uint8_t* mask = display.beginOnePassMask();
+    assert(mask);
+    Bytes want(48000);
+    for (size_t i = 0; i < want.size(); ++i) mask[i] |= want[i] = uint8_t(~page[i] & shades[i]);
+    display.displayOnePassFrame(mode);
+    replay();
+    assert(white == page && gray == (mode == FreeInkDisplay::FAST_REFRESH ? want : Bytes(48000, 0x00)));
+    assert(bw == page && red == page);  // what the next FAST diffs against
+  };
+  draw(frame(11));
+  display.displayBuffer(FreeInkDisplay::HALF_REFRESH);
+  replay();
+  for (unsigned seed = 12; seed < 20; ++seed) {
+    const unsigned before = refreshes;
+    turn(seed, FreeInkDisplay::FAST_REFRESH);
+    assert(refreshes == before + 1);
+  }
+  assert(onePasses == 8);
+  turn(20, FreeInkDisplay::HALF_REFRESH);  // a clean refresh takes the B/W path
+  assert(onePasses == 8);
+  // B/W screens in between, blocking and deferred, and back.
+  draw(frame(21));
+  display.displayBuffer(FreeInkDisplay::FAST_REFRESH);
+  replay();
+  assert(white == frame(21));
+  turn(22, FreeInkDisplay::FAST_REFRESH);
+  draw(frame(23));
+  display.displayBufferAsync(FreeInkDisplay::FAST_REFRESH);
+  turn(24, FreeInkDisplay::FAST_REFRESH);
+  // A mask given up for another screen: that screen comes up whole.
+  draw(frame(25));
+  assert(display.beginOnePassMask());
+  draw(frame(26));
+  display.displayBuffer(FreeInkDisplay::FAST_REFRESH);
+  replay();
+  assert(white == frame(26) && gray == Bytes(48000, 0x00));
+  turn(27, FreeInkDisplay::FAST_REFRESH);
+  assert(onePasses == 11);
+
+  display.releaseBuffers();
+  BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4Pro;
+  assert(!Ssd1677Driver().composesOnePassText());
+  BoardConfig::ACTIVE.board = board;
+}
+
 // displayGrayscaleBase() shows a page without swapping the buffers. After the cleanup that ends the pass, that page
 // is what the next FAST has to diff against.
 static void testFastAfterAGrayBaseDiffsAgainstIt() {
@@ -2465,6 +2554,7 @@ int main(int argc, char** argv) {
   testGrayCleanupBaseline();
   testFastAfterAGrayBaseDiffsAgainstIt();
   testComposedOnePass();
+  testOnePassPagesOnTheX4();
   testLentFastKeepsBaseline();
 #else
   testNoShadowFinishWritesNoPlane();
