@@ -107,6 +107,9 @@ class Uc8253X3Driver : public PanelDriver {
   void writeGrayscalePlaneStrip(EpdBus& bus, GrayPlane plane, const uint8_t* rows, uint16_t yStart,
                                 uint16_t numRows) override;
   void displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut, bool factoryMode) override;
+  // The overlay and absolute passes; a direct pass runs whole (its partial-window exit follows the waveform).
+  bool displayGrayStart(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut,
+                        bool factoryMode) override;
   void cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) override;
   void grayscaleRevert(EpdBus& bus, const uint8_t* fb) override;
 
@@ -184,6 +187,7 @@ private:
   bool _pendingDoFullSync = false;
   bool _pendingFastMode = false;
   bool _pendingOnePass = false;
+  bool _pendingGray = false;  // displayGrayStart(): the finish only waits the waveform out
   // BUSY was seen asserted after the trigger: the waveform ran, so BUSY idle afterwards means it has ended.
   bool _pendingStartSeen = false;
   unsigned long _pendingStartMs = 0;  // millis() at the trigger
@@ -199,6 +203,9 @@ private:
 
   // Both starts: count the refresh, and confirm its waveform began.
   void armPendingRefresh(EpdBus& bus);
+  // displayGray()'s bank for a pass that is not direct, and its state once the waveform has started.
+  void loadGrayBank(EpdBus& bus, bool factoryMode);
+  void grayStarted();
 };
 
 PanelDriver& uc8253X3Driver();

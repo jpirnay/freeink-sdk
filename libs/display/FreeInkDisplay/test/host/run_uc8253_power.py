@@ -453,7 +453,51 @@ int main() {
    assert(b.powerOffs == offs + 1 && delayed == 200);
    g_busyLevel = 0;
  }
- std::cout << "PASS: UC8253 cold power-on, warm Full, power-off/wake, idle power-off keeps FAST, gray base scrubs after AA and one-pass, early power-on, UI HALF bank, settle off the bus\\n";
+ // The gray pass split (displayGrayStart()): the same bank and refresh as displayGray(), its waveform left pending for
+ // displayFinish(), which waits it out with no settle and writes nothing; the cleanup then rebases as after a whole
+ // pass. A direct pass runs whole and leaves nothing pending.
+ {
+   const auto& cfg = freeink::uc8253X3DefaultConfig();
+   const std::vector<uint8_t> gcBank(cfg.gc.vcom, cfg.gc.vcom + 42);
+   freeink::Uc8253X3Driver x;
+   freeink::EpdBus b;
+   x.begin(b);
+   std::vector<uint8_t> page(792 / 8 * 528, 0xF0), plane(792 / 8 * 528, 0x5A);
+   x.display(b, page.data(), nullptr, freeink::RefreshMode::Full, false);
+   x.display(b, page.data(), nullptr, freeink::RefreshMode::Fast, false);
+   x.copyGrayscaleLsb(b, plane.data());
+   x.copyGrayscaleMsb(b, plane.data());
+   auto refreshes = b.refreshes;
+   const auto waits = b.refreshWaits, uploads = b.dtm1Uploads;
+   g_busyLevel = 0;
+   assert(x.displayGrayStart(b, page.data(), false, nullptr, false));
+   assert(b.refreshes == refreshes + 1 && b.lastBank == gcBank && b.refreshWaits == waits);
+   g_busyLevel = HIGH;
+   assert(!x.settlingAfterWaveform(b, g_now));                                // a gray keeps no settle
+   g_busyLevel = 0;
+   auto delayed = g_delayed;
+   x.displayFinish(b, page.data());
+   assert(b.refreshWaits == waits + 1 && g_delayed == delayed && b.refreshes == refreshes + 1);
+   assert(b.dtm1Uploads == uploads);                                          // nothing written after the waveform
+   x.displayFinish(b, page.data());                                           // nothing pending any more
+   assert(b.refreshWaits == waits + 1);
+   x.cleanupGrayscaleBuffers(b, page.data());
+   assert(b.oldPlane == page && b.newPlane == page);
+   // Planes not sent: nothing to show, nothing pending.
+   refreshes = b.refreshes;
+   assert(!x.displayGrayStart(b, page.data(), false, nullptr, false) && b.refreshes == refreshes);
+   // A direct pass: whole, as displayGray() runs it.
+   x.beginGrayscale(b, page.data(), freeink::GrayscaleMode::Direct, freeink::RefreshMode::Half, false);
+   x.copyGrayscaleLsb(b, plane.data());
+   x.copyGrayscaleMsb(b, plane.data());
+   refreshes = b.refreshes;
+   assert(!x.displayGrayStart(b, page.data(), false, nullptr, true));
+   assert(b.refreshes == refreshes + 1);
+   const auto vcom = cfg.directGray->vcom;
+   assert(b.lastBank == std::vector<uint8_t>(vcom, vcom + 42));
+   x.cleanupGrayscaleBuffers(b, page.data());
+ }
+ std::cout << "PASS: UC8253 cold power-on, warm Full, power-off/wake, idle power-off keeps FAST, gray base scrubs after AA and one-pass, early power-on, UI HALF bank, settle off the bus, gray split\\n";
 }
 """)
     exe = root / "test_uc8253_power"

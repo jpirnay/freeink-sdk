@@ -24,7 +24,7 @@ enum class OpKind : uint8_t {
   GrayAbortLsb,         // ... abandoned before the LSB copy
   GrayAbortMsb,         // ... abandoned before the MSB copy
   GrayStrips,           // ... the planes sent in 64-row strips (writeGrayscalePlaneStrip), where the board takes them
-  GrayOverFrame,        // the pass that names its baseline: cleanupGrayscaleBuffers(frame)
+  GrayOverFrame,        // the pass that names its baseline: cleanupGrayscaleBuffers(frame); odd arg: the gray async
   OnePassPage,          // beginOnePassMask() + displayOnePassFrame(); two passes where the mask is refused
   OnePassGivenUp,       // beginOnePassMask(), then (arg % 3) another page, a borrow, or the page brought back
   GrayFramePage,        // displayGrayscaleFrame() / triggerGrayscaleFrame()
@@ -183,7 +183,7 @@ class Runner {
         s.grayPassStrips();
         break;
       case OpKind::GrayOverFrame:
-        s.grayPassOverFrame(false);
+        s.grayPassOverFrame(false, (op.arg & 1) != 0);
         break;
       case OpKind::OnePassPage: {
         const Bytes p = fresh(op.arg);

@@ -335,7 +335,8 @@ bool Uc8253X3Driver::settlingAfterWaveform(EpdBus& bus, unsigned long nowMs) {
     _idleSinceMs.store(nowMs, std::memory_order_relaxed);
     _idleSeq.store(seq, std::memory_order_release);
   }
-  if (_pendingFastMode || _pendingTurnOff) return false;  // no settle, or one that follows the power-off (below)
+  // No settle after a FAST or a gray, and after a power-off one that follows the command (below).
+  if (_pendingFastMode || _pendingGray || _pendingTurnOff) return false;
   return nowMs - _idleSinceMs.load(std::memory_order_relaxed) < kSettleMs;
 }
 
@@ -347,6 +348,8 @@ void Uc8253X3Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
   const bool turnOff = _pendingTurnOff;
   const bool doFullSync = _pendingDoFullSync;
   const bool fastMode = _pendingFastMode;
+  const bool gray = _pendingGray;
+  _pendingGray = false;
 
   // ISR-backed wait: displayStart() already confirmed BUSY dropped LOW, so the
   // waveform is running and waitRefreshComplete() will wake on the exact
@@ -365,12 +368,17 @@ void Uc8253X3Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
                        static_cast<long>(_idleSinceMs.load(std::memory_order_relaxed) - _pendingStartMs) > 0 &&
                        !bus.isBusy();
   if (!endSeen) {
-    bus.waitRefreshComplete(doFullSync ? " X3_DRF_full" : onePass ? " X3_DRF_onepass" : fastMode ? " X3_DRF_fast" : " X3_DRF_half");
+    bus.waitRefreshComplete(gray         ? " X3_GRAY_DRF"
+                            : doFullSync ? " X3_DRF_full"
+                            : onePass    ? " X3_DRF_onepass"
+                            : fastMode   ? " X3_DRF_fast"
+                                         : " X3_DRF_half");
   }
   if (turnOff) {
     bus.cmdNoWait(CMD_POWER_OFF, " X3_POF");  // the next write waits it out
     _isScreenOn = false;
   }
+  if (gray) return;  // as displayGray() after its triggerRefresh(): no settle, and the planes stay gray for the cleanup
 
   // The settle: no panel command for kSettleMs after the waveform. Where the host spent part of it off the bus, only
   // the rest is left (measured from its first idle reading, never earlier than the waveform's end). After a power-off
@@ -652,6 +660,32 @@ void Uc8253X3Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
     return;
   }
 
+  loadGrayBank(bus, factoryMode);
+  triggerRefresh(bus, turnOff);
+  grayStarted();
+}
+
+bool Uc8253X3Driver::displayGrayStart(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut,
+                                      bool factoryMode) {
+  if (!_grayState.lsbValid) return false;
+  if (_directGrayPass) {
+    displayGray(bus, fb, turnOff, lut, factoryMode);
+    return false;
+  }
+  loadGrayBank(bus, factoryMode);
+  powerOnForRefresh(bus);
+  bus.cmd(CMD_DISPLAY_REFRESH);
+  armPendingRefresh(bus);
+  grayStarted();  // nothing reads this state before the finish: every display call finishes the refresh first
+  _pendingTurnOff = turnOff;
+  _pendingDoFullSync = false;
+  _pendingFastMode = false;
+  _pendingGray = true;
+  _pendingRefresh = true;
+  return true;
+}
+
+void Uc8253X3Driver::loadGrayBank(EpdBus& bus, bool factoryMode) {
   // Differential grayscale leaves the gray bank loaded, so the next BW turn must
   // revert first; factory absolute mode self-cleans.
   _inGrayscaleMode = _absoluteInput || !factoryMode;
@@ -667,8 +701,9 @@ void Uc8253X3Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
   } else {
     loadBankCdi(bus, 0x29, 0x07, _cfg.gc);  // OEM 4-level nudge bank
   }
-  triggerRefresh(bus, turnOff);
+}
 
+void Uc8253X3Driver::grayStarted() {
   _redRamSynced = false;
   _grayOnGlass = true;
   _forceFullSyncNext = false;

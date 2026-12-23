@@ -399,6 +399,15 @@ class PanelDriver {
     (void)factoryMode;
     display(bus, fb, nullptr, RefreshMode::Fast, turnOff);
   }
+  // displayGray() split as displayStart()/displayFinish() split display(): everything up to the waveform's start,
+  // which is left pending for displayFinish() to wait out. True when it is pending; false when the whole refresh ran
+  // here (the default) or nothing was shown. A driver that returns true reads neither fb nor the frame displayFinish()
+  // is handed for it: the host may draw into its frame buffer while the waveform runs.
+  virtual bool displayGrayStart(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut,
+                                bool factoryMode) {
+    displayGray(bus, fb, turnOff, lut, factoryMode);
+    return false;
+  }
   // Absolute 16-level image in one call (Picco SE0400NQW47). `levels` holds one
   // 4-bit level per pixel, 0 = white .. 15 = darkest, two pixels per byte (high
   // nibble = left pixel), panel-native rows like the framebuffer. The driver
