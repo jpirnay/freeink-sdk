@@ -221,7 +221,9 @@ class FreeInkDisplay {
   // cleanupGrayscaleBuffers() resyncs the baseline from the framebuffer.
   // In dual-buffer mode this is identical to displayBufferAsync().
   void displayBufferAsyncNoShadow(RefreshMode mode = FAST_REFRESH);
-  // True while an async refresh is still running on the panel.
+  // True while an async refresh is still running on the panel, and through any settle its driver keeps after the
+  // waveform before the next command (PanelDriver::settlingAfterWaveform()): a host that polls this off its bus lock
+  // spends that settle with the bus free, where the blocking finish would hold it.
   bool refreshBusy();
   // Block until a pending refresh completes (no-op when none is): the async
   // window drains via the ISR edge wait (finishDisplayAsync), a trigger/complete
@@ -393,6 +395,11 @@ class FreeInkDisplay {
   bool canUpdateGrayscaleWindow() const;
   bool displayGrayscaleWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h);
   void displayGrayBuffer(bool turnOffScreen = false, const unsigned char* lut = nullptr, bool factoryMode = false);
+  // displayGrayBuffer() without its wait, where the driver splits it (PanelDriver::displayGrayStart()): the gray
+  // waveform is left pending, as displayBufferAsync() leaves a B/W one. Poll refreshBusy(); any display call, the
+  // grayscale cleanup included, finishes it first. The frame buffer may be drawn into meanwhile: the controller drives
+  // the planes it holds. True when the refresh is pending; false when it ran whole, or showed nothing.
+  bool displayGrayBufferAsync(bool turnOffScreen = false);
   // Single-push grayscale: composes the framebuffer (B/W) with the staged
   // LSB/MSB planes and displays them as one waveform. Falls back to a plain
   // B/W displayBuffer() when the driver cannot, or when the output is inverted
@@ -695,6 +702,8 @@ class FreeInkDisplay {
   // Block until a pending async refresh completes (no-op when none is).
   // Every blocking panel operation calls this before touching the bus.
   void syncPendingAsync();
+  // displayGrayBuffer()'s body; leavePending asks the driver to split the refresh. True when it is pending.
+  bool grayBufferPass(bool turnOffScreen, const unsigned char* lut, bool factoryMode, bool leavePending);
   // After a single-push grayscale frame, which leaves frameBuffer as the write buffer
   // (no swap): copy it into frameBufferActive, the displayed frame the host keeps.
   void keepDisplayedCopy();

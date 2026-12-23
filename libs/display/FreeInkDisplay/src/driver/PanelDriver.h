@@ -144,6 +144,15 @@ class PanelDriver {
     (void)bus;
     (void)fb;
   }
+  // FreeInkDisplay::refreshBusy() asks this while a deferred refresh is pending and BUSY reads idle: true while
+  // displayFinish() would still keep the panel waiting before its next command (a settle after the waveform). A host
+  // that polls refreshBusy() without its bus lock spends that settle with the bus free as well, and displayFinish()
+  // then waits only what is left of it. Called from any task, without the bus lock. False by default: no settle.
+  virtual bool settlingAfterWaveform(EpdBus& bus, unsigned long nowMs) {
+    (void)bus;
+    (void)nowMs;
+    return false;
+  }
 
   // Re-seed the controller's host-managed previous-frame plane (SSD1677 RED RAM)
   // with `buf`, WITHOUT triggering a refresh. A dual-buffer fast refresh only
@@ -389,6 +398,15 @@ class PanelDriver {
     (void)lut;
     (void)factoryMode;
     display(bus, fb, nullptr, RefreshMode::Fast, turnOff);
+  }
+  // displayGray() split as displayStart()/displayFinish() split display(): everything up to the waveform's start,
+  // which is left pending for displayFinish() to wait out. True when it is pending; false when the whole refresh ran
+  // here (the default) or nothing was shown. A driver that returns true reads neither fb nor the frame displayFinish()
+  // is handed for it: the host may draw into its frame buffer while the waveform runs.
+  virtual bool displayGrayStart(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut,
+                                bool factoryMode) {
+    displayGray(bus, fb, turnOff, lut, factoryMode);
+    return false;
   }
   // Absolute 16-level image in one call (Picco SE0400NQW47). `levels` holds one
   // 4-bit level per pixel, 0 = white .. 15 = darkest, two pixels per byte (high

@@ -934,7 +934,8 @@ bool FreeInkDisplay::refreshBusy() {
   // false, call waitRefreshComplete() (or any blocking display op) to drain it.
   if (!_refreshPending) return false;
   DisplayPmLock pmLock;
-  return _refreshPending && _bus.isBusy();
+  // After the waveform, the driver's settle (settlingAfterWaveform()): the finish would wait it out with the bus held.
+  return _refreshPending && (_bus.isBusy() || _driver->settlingAfterWaveform(_bus, millis()));
 }
 
 void FreeInkDisplay::displayBuffer(RefreshMode mode, bool turnOffScreen) {
@@ -1398,6 +1399,15 @@ bool FreeInkDisplay::displayGrayscaleWindow(uint16_t x, uint16_t y, uint16_t w, 
 }
 
 void FreeInkDisplay::displayGrayBuffer(bool turnOffScreen, const unsigned char* lut, bool factoryMode) {
+  grayBufferPass(turnOffScreen, lut, factoryMode, /*leavePending=*/false);
+}
+
+bool FreeInkDisplay::displayGrayBufferAsync(bool turnOffScreen) {
+  return grayBufferPass(turnOffScreen, nullptr, false, /*leavePending=*/true);
+}
+
+bool FreeInkDisplay::grayBufferPass(bool turnOffScreen, const unsigned char* lut, bool factoryMode,
+                                    bool leavePending) {
 #if defined(SSD1677_PROBE_DEBUG) && SSD1677_PROBE_DEBUG
   Serial.printf("[EPD] displayGrayBuffer\n");
 #endif
@@ -1410,23 +1420,31 @@ void FreeInkDisplay::displayGrayBuffer(bool turnOffScreen, const unsigned char* 
     }
   } idleHookScope{_driver};
   // Inverted mode renders a crisp BW page unless the driver overlays masks on it.
-  if (!grayAllowed()) return;
+  if (!grayAllowed()) return false;
   DisplayPmLock pmLock;
   syncPendingAsync();
   _shadowValid = false;
   _oldPlaneCurrent = false;  // grayscale leaves RED holding a gray plane, not the BW baseline
-  if (_grayPassFailed) return;
+  if (_grayPassFailed) return false;
   if (_grayscaleMode != GrayscaleMode::Overlay) {
     if (_grayRows[0] != getDisplayHeight() || _grayRows[1] != getDisplayHeight() || lut != nullptr) {
       cancelGrayscalePass();
-      return;
+      return false;
     }
     _driver->displayGray(_bus, frameBuffer, turnOffScreen, nullptr, true);
     _inversionDirty = false;
     cancelGrayscalePass();
-    return;
+    return false;
+  }
+  if (leavePending) {
+    _refreshPending = _driver->displayGrayStart(_bus, frameBuffer, turnOffScreen, lut, factoryMode);
+#ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
+    _pendingSingleBufferFrame = nullptr;  // the driver's finish reads no frame for it
+#endif
+    return _refreshPending;
   }
   _driver->displayGray(_bus, frameBuffer, turnOffScreen, lut, factoryMode);
+  return false;
 }
 
 void FreeInkDisplay::displayGrayCalibration(uint16_t customX, uint16_t customY, uint16_t customW, uint16_t customH) {

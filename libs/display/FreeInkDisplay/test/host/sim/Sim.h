@@ -325,8 +325,10 @@ class Sim {
 #endif
     settle("cleanupGrayscaleWithPreviousBuffer", false);
   }
-  // The pass that names its baseline: the frame is drawn again into the write buffer and handed to the cleanup.
-  void grayPassOverFrame(bool abort) {
+  // The pass that names its baseline: the frame is drawn again into the write buffer and handed to the cleanup. async:
+  // the gray started with displayGrayBufferAsync(), the frame drawn again while its waveform runs (a chapter build's
+  // page, whose secondary buffer is the build's arena); the cleanup finishes it.
+  void grayPassOverFrame(bool abort, bool async = false) {
     if (!fb() || !shownKnown) return;
     Bytes lsb, msb;
     grayPlanes(shown, lsb, msb);
@@ -339,8 +341,13 @@ class Sim {
       clear(0x00);
       draw(msb);
       d.copyGrayscaleMsbBuffers(fb());
-      d.displayGrayBuffer(turnOff);
-      settle("displayGrayBuffer", false);
+      if (async) {
+        d.displayGrayBufferAsync(turnOff);
+        (void)d.refreshBusy();  // a host polling it off the bus
+      } else {
+        d.displayGrayBuffer(turnOff);
+      }
+      settle(async ? "displayGrayBufferAsync" : "displayGrayBuffer", false);
     }
     draw(shown);
     if (planeSent) d.cleanupGrayscaleBuffers(fb());

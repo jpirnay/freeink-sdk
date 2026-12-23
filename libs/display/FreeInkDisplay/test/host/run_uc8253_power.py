@@ -26,9 +26,12 @@ with tempfile.TemporaryDirectory(prefix="uc8253_power-test-") as directory:
 #define HIGH 1
 #define PROGMEM
 #define log_e(...) std::fprintf(stderr, __VA_ARGS__)
-inline unsigned long millis() { static unsigned long t; return ++t; }
-inline void delay(unsigned long) {}
-inline int digitalRead(int) { return 0; }
+// BUSY reads LOW (the waveform runs) unless a test sets g_busyLevel; delay() moves the clock and counts in g_delayed.
+inline unsigned long g_now = 0, g_delayed = 0;
+inline int g_busyLevel = 0;
+inline unsigned long millis() { return ++g_now; }
+inline void delay(unsigned long ms) { g_now += ms; g_delayed += ms; }
+inline int digitalRead(int) { return g_busyLevel; }
 ''')
     (root / "BoardConfig.h").write_text('''#pragma once
 namespace BoardConfig {
@@ -39,6 +42,7 @@ inline struct { unsigned short displayWidth=792, displayHeight=528; unsigned dis
 #include <cstdint>
 #include <cstddef>
 #include <vector>
+#include "Arduino.h"
 namespace freeink {
 enum class BusyPolarity { X3TwoPhase };
 class EpdBus {
@@ -82,7 +86,10 @@ public:
   }
   void reset(int) {}
   void waitBusy(const char*) { refreshEnds(); }
-  void waitRefreshComplete(const char*) { refreshEnds(); }
+  unsigned refreshWaits=0;
+  void waitRefreshComplete(const char*) { ++refreshWaits; refreshEnds(); }
+  // BUSY idle (HIGH): the waveform is over, and the controller has flipped its planes.
+  bool isBusy() { if (digitalRead(0) == HIGH) { refreshEnds(); return false; } return true; }
   struct Pins { int8_t busy=0; };
   Pins pins() const { return {}; }
   struct Transaction { void writeBytes(const uint8_t*, size_t) {} void end() {} };
@@ -370,7 +377,127 @@ int main() {
    y.display(c, next.data(), nullptr, freeink::RefreshMode::Half, false);
    assert(c.lastBank == halfBank);
  }
- std::cout << "PASS: UC8253 cold power-on, warm Full, power-off/wake, idle power-off keeps FAST, gray base scrubs after AA and one-pass, early power-on, UI HALF bank\\n";
+ // The settle after a non-FAST waveform (displayFinish()): no command for 200 ms after BUSY goes idle. A host that
+ // polls refreshBusy() off its bus lock (settlingAfterWaveform()) spends that settle with the bus free, and the finish
+ // waits only what is left of it, skipping the ISR wait whose 20 ms edge grace would follow an ended waveform.
+ {
+   freeink::Uc8253X3Driver x;
+   freeink::EpdBus b;
+   x.begin(b);
+   std::vector<uint8_t> page(792 / 8 * 528, 0xF0), next(792 / 8 * 528, 0x0F);
+   x.display(b, page.data(), nullptr, freeink::RefreshMode::Full, false);
+   const auto half = [&](const std::vector<uint8_t>& frame, freeink::RefreshMode mode, bool turnOff) {
+     g_busyLevel = 0;                                                         // the trigger asserts BUSY
+     assert(x.displayStart(b, frame.data(), nullptr, mode, turnOff));
+   };
+   const auto finish = [&](const std::vector<uint8_t>& frame, unsigned& waits) {
+     const unsigned w = b.refreshWaits;
+     const unsigned long delayed = g_delayed;
+     x.displayFinish(b, frame.data());
+     waits = b.refreshWaits - w;
+     return g_delayed - delayed;
+   };
+   unsigned waits = 0;
+   // A HALF polled out: busy during the waveform, settling for 200 ms from the first idle reading, then done. The
+   // finish 150 ms into the settle waits about the 50 ms left, and its DTM1 is the frame just drawn.
+   half(next, freeink::RefreshMode::Half, false);
+   assert(!x.settlingAfterWaveform(b, g_now));                                // BUSY asserted: not the settle
+   g_busyLevel = HIGH;
+   assert(x.settlingAfterWaveform(b, g_now));
+   g_now += 150;
+   assert(x.settlingAfterWaveform(b, g_now));
+   auto delayed = finish(next, waits);
+   assert(waits == 0 && delayed >= 40 && delayed <= 50 && b.oldPlane == next);
+   // Polled past the settle: done, and the finish waits nothing.
+   half(page, freeink::RefreshMode::Half, false);
+   g_busyLevel = HIGH;
+   assert(x.settlingAfterWaveform(b, g_now));
+   g_now += 250;
+   assert(!x.settlingAfterWaveform(b, g_now));
+   delayed = finish(page, waits);
+   assert(waits == 0 && delayed == 0);
+   // Not polled: the ISR wait and the whole settle, as before.
+   half(next, freeink::RefreshMode::Half, false);
+   delayed = finish(next, waits);
+   assert(waits == 1 && delayed == 200);
+   // A reading from the refresh before does not carry over: the next one waits whole.
+   half(page, freeink::RefreshMode::Half, false);
+   g_busyLevel = HIGH;
+   assert(x.settlingAfterWaveform(b, g_now));
+   g_now += 150;
+   finish(page, waits);
+   half(next, freeink::RefreshMode::Half, false);
+   g_busyLevel = HIGH;                                                        // idle again, never polled
+   delayed = finish(next, waits);
+   assert(waits == 1 && delayed == 200);
+   // BUSY never seen asserted after the trigger (a missed edge): idle says nothing about the waveform's end, so no
+   // settle is reported and the finish keeps its full wait.
+   g_busyLevel = HIGH;
+   assert(x.displayStart(b, page.data(), nullptr, freeink::RefreshMode::Half, false));
+   assert(!x.settlingAfterWaveform(b, g_now));
+   delayed = finish(page, waits);
+   assert(waits == 1 && delayed >= 200);
+   // FAST has no settle: done the moment BUSY goes idle.
+   half(next, freeink::RefreshMode::Fast, false);
+   g_busyLevel = HIGH;
+   assert(!x.settlingAfterWaveform(b, g_now));
+   delayed = finish(next, waits);
+   assert(waits == 0 && delayed == 0);
+   // turnOff: the power-off follows the waveform, and the whole settle follows the power-off.
+   half(page, freeink::RefreshMode::Half, true);
+   g_busyLevel = HIGH;
+   assert(!x.settlingAfterWaveform(b, g_now));
+   g_now += 150;
+   const auto offs = b.powerOffs;
+   delayed = finish(page, waits);
+   assert(b.powerOffs == offs + 1 && delayed == 200);
+   g_busyLevel = 0;
+ }
+ // The gray pass split (displayGrayStart()): the same bank and refresh as displayGray(), its waveform left pending for
+ // displayFinish(), which waits it out with no settle and writes nothing; the cleanup then rebases as after a whole
+ // pass. A direct pass runs whole and leaves nothing pending.
+ {
+   const auto& cfg = freeink::uc8253X3DefaultConfig();
+   const std::vector<uint8_t> gcBank(cfg.gc.vcom, cfg.gc.vcom + 42);
+   freeink::Uc8253X3Driver x;
+   freeink::EpdBus b;
+   x.begin(b);
+   std::vector<uint8_t> page(792 / 8 * 528, 0xF0), plane(792 / 8 * 528, 0x5A);
+   x.display(b, page.data(), nullptr, freeink::RefreshMode::Full, false);
+   x.display(b, page.data(), nullptr, freeink::RefreshMode::Fast, false);
+   x.copyGrayscaleLsb(b, plane.data());
+   x.copyGrayscaleMsb(b, plane.data());
+   auto refreshes = b.refreshes;
+   const auto waits = b.refreshWaits, uploads = b.dtm1Uploads;
+   g_busyLevel = 0;
+   assert(x.displayGrayStart(b, page.data(), false, nullptr, false));
+   assert(b.refreshes == refreshes + 1 && b.lastBank == gcBank && b.refreshWaits == waits);
+   g_busyLevel = HIGH;
+   assert(!x.settlingAfterWaveform(b, g_now));                                // a gray keeps no settle
+   g_busyLevel = 0;
+   auto delayed = g_delayed;
+   x.displayFinish(b, page.data());
+   assert(b.refreshWaits == waits + 1 && g_delayed == delayed && b.refreshes == refreshes + 1);
+   assert(b.dtm1Uploads == uploads);                                          // nothing written after the waveform
+   x.displayFinish(b, page.data());                                           // nothing pending any more
+   assert(b.refreshWaits == waits + 1);
+   x.cleanupGrayscaleBuffers(b, page.data());
+   assert(b.oldPlane == page && b.newPlane == page);
+   // Planes not sent: nothing to show, nothing pending.
+   refreshes = b.refreshes;
+   assert(!x.displayGrayStart(b, page.data(), false, nullptr, false) && b.refreshes == refreshes);
+   // A direct pass: whole, as displayGray() runs it.
+   x.beginGrayscale(b, page.data(), freeink::GrayscaleMode::Direct, freeink::RefreshMode::Half, false);
+   x.copyGrayscaleLsb(b, plane.data());
+   x.copyGrayscaleMsb(b, plane.data());
+   refreshes = b.refreshes;
+   assert(!x.displayGrayStart(b, page.data(), false, nullptr, true));
+   assert(b.refreshes == refreshes + 1);
+   const auto vcom = cfg.directGray->vcom;
+   assert(b.lastBank == std::vector<uint8_t>(vcom, vcom + 42));
+   x.cleanupGrayscaleBuffers(b, page.data());
+ }
+ std::cout << "PASS: UC8253 cold power-on, warm Full, power-off/wake, idle power-off keeps FAST, gray base scrubs after AA and one-pass, early power-on, UI HALF bank, settle off the bus, gray split\\n";
 }
 """)
     exe = root / "test_uc8253_power"
