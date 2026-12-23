@@ -144,6 +144,15 @@ class PanelDriver {
     (void)bus;
     (void)fb;
   }
+  // FreeInkDisplay::refreshBusy() asks this while a deferred refresh is pending and BUSY reads idle: true while
+  // displayFinish() would still keep the panel waiting before its next command (a settle after the waveform). A host
+  // that polls refreshBusy() without its bus lock spends that settle with the bus free as well, and displayFinish()
+  // then waits only what is left of it. Called from any task, without the bus lock. False by default: no settle.
+  virtual bool settlingAfterWaveform(EpdBus& bus, unsigned long nowMs) {
+    (void)bus;
+    (void)nowMs;
+    return false;
+  }
 
   // Re-seed the controller's host-managed previous-frame plane (SSD1677 RED RAM)
   // with `buf`, WITHOUT triggering a refresh. A dual-buffer fast refresh only

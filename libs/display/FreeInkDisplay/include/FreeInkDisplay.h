@@ -221,7 +221,9 @@ class FreeInkDisplay {
   // cleanupGrayscaleBuffers() resyncs the baseline from the framebuffer.
   // In dual-buffer mode this is identical to displayBufferAsync().
   void displayBufferAsyncNoShadow(RefreshMode mode = FAST_REFRESH);
-  // True while an async refresh is still running on the panel.
+  // True while an async refresh is still running on the panel, and through any settle its driver keeps after the
+  // waveform before the next command (PanelDriver::settlingAfterWaveform()): a host that polls this off its bus lock
+  // spends that settle with the bus free, where the blocking finish would hold it.
   bool refreshBusy();
   // Block until a pending refresh completes (no-op when none is): the async
   // window drains via the ISR edge wait (finishDisplayAsync), a trigger/complete

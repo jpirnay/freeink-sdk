@@ -16,6 +16,8 @@
 //
 // X3TwoPhase BUSY; SPI clock board-overridable (default 16 MHz).
 
+#include <atomic>
+
 #include "PanelDriver.h"
 
 namespace freeink {
@@ -79,6 +81,7 @@ class Uc8253X3Driver : public PanelDriver {
   // display() above is exactly displayStart()+displayFinish().
   bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   void displayFinish(EpdBus& bus, const uint8_t* fb) override;
+  bool settlingAfterWaveform(EpdBus& bus, unsigned long nowMs) override;
   bool supportsAsyncDisplay() const override { return true; }
   bool ghostsUnderFastRefresh() const override { return true; }
 
@@ -181,6 +184,21 @@ private:
   bool _pendingDoFullSync = false;
   bool _pendingFastMode = false;
   bool _pendingOnePass = false;
+  // BUSY was seen asserted after the trigger: the waveform ran, so BUSY idle afterwards means it has ended.
+  bool _pendingStartSeen = false;
+  unsigned long _pendingStartMs = 0;  // millis() at the trigger
+
+  // The settle after a non-FAST waveform (displayFinish()): no panel command for this long after BUSY goes idle.
+  static constexpr unsigned long kSettleMs = 200;
+  // Where a host polled refreshBusy() off its bus lock, the first idle reading it took: _idleSeq names the refresh it
+  // belongs to (_refreshSeq, counted up by every start under the lock), so a reading taken for a refresh another task
+  // has finished since never stands in for the next one. Written without the bus lock, hence atomic.
+  std::atomic<uint32_t> _refreshSeq{0};
+  std::atomic<uint32_t> _idleSeq{0};
+  std::atomic<unsigned long> _idleSinceMs{0};
+
+  // Both starts: count the refresh, and confirm its waveform began.
+  void armPendingRefresh(EpdBus& bus);
 };
 
 PanelDriver& uc8253X3Driver();

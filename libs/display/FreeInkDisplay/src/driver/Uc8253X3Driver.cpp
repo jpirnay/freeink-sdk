@@ -279,15 +279,7 @@ bool Uc8253X3Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*
   // no BUSY LOW edge, so the X3TwoPhase wait burns its 1000 ms ceiling.
   powerOnForRefresh(bus);
   bus.cmd(CMD_DISPLAY_REFRESH);
-  // Confirm the waveform actually started (BUSY dropped LOW) before handing the
-  // CPU back, so displayFinish()'s waitBusy() only rides out the second
-  // (LOW->HIGH) phase. Short timeout: a missed edge just falls through to the
-  // full two-phase wait in displayFinish().
-  {
-    const int8_t busyPin = bus.pins().busy;
-    const unsigned long t0 = millis();
-    while (digitalRead(busyPin) == HIGH && millis() - t0 < 50) delay(1);
-  }
+  armPendingRefresh(bus);
   _pendingTurnOff = turnOff;
   _pendingDoFullSync = doFullSync;
   _pendingFastMode = fastMode;
@@ -312,17 +304,39 @@ bool Uc8253X3Driver::displayOnePassStart(EpdBus& bus, const uint8_t* oldPlane, c
   bus.cmd(CMD_DATA_STOP);
   powerOnForRefresh(bus);
   bus.cmd(CMD_DISPLAY_REFRESH);
-  {
-    const int8_t busyPin = bus.pins().busy;
-    const unsigned long t0 = millis();
-    while (digitalRead(busyPin) == HIGH && millis() - t0 < 50) delay(1);
-  }
+  armPendingRefresh(bus);
   _pendingTurnOff = turnOff;
   _pendingDoFullSync = false;
   _pendingFastMode = true;
   _pendingOnePass = true;
   _pendingRefresh = true;
   return true;
+}
+
+void Uc8253X3Driver::armPendingRefresh(EpdBus& bus) {
+  _pendingStartMs = millis();
+  _refreshSeq.fetch_add(1, std::memory_order_acq_rel);  // a reading taken for the refresh before no longer counts
+  // Confirm the waveform actually started (BUSY dropped LOW) before handing the
+  // CPU back, so displayFinish()'s waitBusy() only rides out the second
+  // (LOW->HIGH) phase. Short timeout: a missed edge just falls through to the
+  // full two-phase wait in displayFinish().
+  const int8_t busyPin = bus.pins().busy;
+  const unsigned long t0 = millis();
+  while (digitalRead(busyPin) == HIGH && millis() - t0 < 50) delay(1);
+  _pendingStartSeen = digitalRead(busyPin) != HIGH;
+}
+
+bool Uc8253X3Driver::settlingAfterWaveform(EpdBus& bus, unsigned long nowMs) {
+  // The refresh first, then BUSY: a refresh started after this read counts up the sequence, and the reading is dropped.
+  const uint32_t seq = _refreshSeq.load(std::memory_order_acquire);
+  if (!_pendingRefresh || !_pendingStartSeen || bus.isBusy()) return false;
+  if (_idleSeq.load(std::memory_order_acquire) != seq) {
+    if (_refreshSeq.load(std::memory_order_acquire) != seq) return false;
+    _idleSinceMs.store(nowMs, std::memory_order_relaxed);
+    _idleSeq.store(seq, std::memory_order_release);
+  }
+  if (_pendingFastMode || _pendingTurnOff) return false;  // no settle, or one that follows the power-off (below)
+  return nowMs - _idleSinceMs.load(std::memory_order_relaxed) < kSettleMs;
 }
 
 void Uc8253X3Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
@@ -341,13 +355,31 @@ void Uc8253X3Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
   // refresh took is decided from four flags inside displayStart() and is otherwise invisible
   // from a serial log -- and "was that a real scrub or a single-pass drive?" is the first
   // question any ghosting report needs answered.
-  bus.waitRefreshComplete(doFullSync ? " X3_DRF_full" : onePass ? " X3_DRF_onepass" : fastMode ? " X3_DRF_fast" : " X3_DRF_half");
+  // A host that polled the waveform out off its bus lock (settlingAfterWaveform()) has seen its end already: BUSY
+  // asserted after the trigger and idle since, for this refresh. The ISR wait would only spend its 20 ms edge grace
+  // then. BUSY is read again here, so a reading that does not belong to this refresh can never cut a waveform short.
+  // The reading must also postdate the trigger: a poller preempted between its sequence check and its stores can
+  // leave its earlier time under this refresh's number.
+  const bool endSeen = _pendingStartSeen &&
+                       _idleSeq.load(std::memory_order_acquire) == _refreshSeq.load(std::memory_order_acquire) &&
+                       static_cast<long>(_idleSinceMs.load(std::memory_order_relaxed) - _pendingStartMs) > 0 &&
+                       !bus.isBusy();
+  if (!endSeen) {
+    bus.waitRefreshComplete(doFullSync ? " X3_DRF_full" : onePass ? " X3_DRF_onepass" : fastMode ? " X3_DRF_fast" : " X3_DRF_half");
+  }
   if (turnOff) {
     bus.cmdNoWait(CMD_POWER_OFF, " X3_POF");  // the next write waits it out
     _isScreenOn = false;
   }
 
-  if (!fastMode) delay(200);
+  // The settle: no panel command for kSettleMs after the waveform. Where the host spent part of it off the bus, only
+  // the rest is left (measured from its first idle reading, never earlier than the waveform's end). After a power-off
+  // the settle runs whole from the command, as it always has.
+  if (!fastMode) {
+    const unsigned long settled =
+        endSeen && !turnOff ? millis() - _idleSinceMs.load(std::memory_order_relaxed) : 0;
+    if (settled < kSettleMs) delay(kSettleMs - settled);
+  }
 
   uint8_t postConditionPasses = 0;
   if (doFullSync) {
