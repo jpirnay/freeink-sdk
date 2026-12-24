@@ -68,6 +68,7 @@ public:
     (c == 0x10 ? oldPlane : newPlane).assign(size_t(h)*wb,v);
   }
   void reset(int) {}
+  bool isBusy() const { return false; }
   void waitBusy(const char*) {}
   void waitRefreshComplete(const char*) {}
   struct Pins { int8_t busy=0; };

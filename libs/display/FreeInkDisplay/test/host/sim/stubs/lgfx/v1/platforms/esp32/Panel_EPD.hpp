@@ -410,6 +410,7 @@ class Panel_EPD {
   }
 
   config_t _cfg;
+  volatile bool _display_busy = false;  // Panel_EPD.hpp, private there too; no refresh outlasts display() here
   config_detail_t _detail;
   Bus_EPD* _bus = nullptr;
   int _w = 0, _h = 0, _pairsPerRow = 0;
