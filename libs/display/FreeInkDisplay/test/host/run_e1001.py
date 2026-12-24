@@ -72,6 +72,7 @@ public:
     if(command>=0x20 && command<=0x25) luts.back().insert(luts.back().end(), p, p+n);
   }
   void reset(int) { ++resets; }
+  bool isBusy() const { return false; }
   void waitBusy(const char*) {}
   void waitRefreshComplete(const char*) {}
   struct Txn { EpdBus* b; void writeBytes(const uint8_t* p, uint16_t n) { b->write(p, n); } };

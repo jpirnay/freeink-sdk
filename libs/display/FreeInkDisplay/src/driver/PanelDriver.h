@@ -144,6 +144,9 @@ class PanelDriver {
     (void)bus;
     (void)fb;
   }
+  // Whether a deferred refresh's waveform still runs, for FreeInkDisplay::refreshBusy(). Called from any task, without
+  // the bus lock. The BUSY pin; a driver whose panel has none answers from what clocks its waveform out.
+  virtual bool waveformRunning(EpdBus& bus) { return bus.isBusy(); }
   // FreeInkDisplay::refreshBusy() asks this while a deferred refresh is pending and BUSY reads idle: true while
   // displayFinish() would still keep the panel waiting before its next command (a settle after the waveform). A host
   // that polls refreshBusy() without its bus lock spends that settle with the bus free as well, and displayFinish()

@@ -107,8 +107,18 @@ class FreeInkBusEPD : public lgfx::Bus_EPD {
   bool _pwr_known = false;
 };
 
+// The flag Panel_EPD::waitDisplay() waits on. It is private, and the public displayBusy() answers for the queue instead,
+// so it is named through an explicit instantiation, which may name private members.
+volatile bool lgfx::Panel_EPD::* displayBusyFlag();
+template <volatile bool lgfx::Panel_EPD::* Flag>
+struct DisplayBusyFlag {
+  friend volatile bool lgfx::Panel_EPD::* displayBusyFlag() { return Flag; }
+};
+template struct DisplayBusyFlag<&lgfx::Panel_EPD::_display_busy>;
+
 class FreeInkLgfxEpd : public lgfx::LGFX_Device {
  public:
+  bool refreshRunning() const { return _panel.*displayBusyFlag(); }
   void setup(const LgfxEpdConfig& c, uint16_t w, uint16_t h) {
     auto bc = _bus.config();
     bc.bus_speed = c.busHz;
@@ -796,6 +806,15 @@ void LgfxEpdDriver::displayFinish(EpdBus& bus, const uint8_t* fb) {
     g_pendingTurnOff = false;
     g_dev.sleep();
   }
+#endif
+}
+
+bool LgfxEpdDriver::waveformRunning(EpdBus& bus) {
+  (void)bus;
+#if FREEINK_DRIVER_LGFX_EPD
+  return g_dev.refreshRunning();
+#else
+  return false;
 #endif
 }
 

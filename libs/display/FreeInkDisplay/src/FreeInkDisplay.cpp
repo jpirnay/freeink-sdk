@@ -935,7 +935,7 @@ bool FreeInkDisplay::refreshBusy() {
   if (!_refreshPending) return false;
   DisplayPmLock pmLock;
   // After the waveform, the driver's settle (settlingAfterWaveform()): the finish would wait it out with the bus held.
-  return _refreshPending && (_bus.isBusy() || _driver->settlingAfterWaveform(_bus, millis()));
+  return _refreshPending && (_driver->waveformRunning(_bus) || _driver->settlingAfterWaveform(_bus, millis()));
 }
 
 void FreeInkDisplay::displayBuffer(RefreshMode mode, bool turnOffScreen) {
