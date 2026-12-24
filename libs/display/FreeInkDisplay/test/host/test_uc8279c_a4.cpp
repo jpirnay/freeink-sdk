@@ -746,9 +746,10 @@ int main(int argc, char** argv) {
     driver.begin(bus);
     pendingThen([&] { driver.begin(bus); });
   }
-  // Async one-pass page: displayGrayFrameStart() leaves the page's last Gray3 transition running, and from the start
+  // Async one-pass page: displayGrayFrameStart() leaves the page's first refresh running, and from the start
   // through its finish the controller gets what the blocking displayGrayFrame() sends, plane for plane: the first
-  // page after a B/W screen, page turns, a cleanup page, two-gray pages (the lighten pass at the finish) and a B/W
+  // page after a B/W screen (its Gray3 transition at the finish), page turns, a cleanup page (the same, behind its
+  // inverse), two-gray pages (the lighten pass at the finish), a two-gray cleanup page and a B/W
   // frame after the gray, which also finishes the last page itself.
   {
     std::vector<uint8_t> frame(bytes), lsb(bytes), msb(bytes);
@@ -757,7 +758,8 @@ int main(int argc, char** argv) {
       bool fullTone;
     };
     const Step steps[] = {{RefreshMode::Fast, false}, {RefreshMode::Fast, false}, {RefreshMode::Half, false},
-                          {RefreshMode::Fast, true},  {RefreshMode::Fast, true},  {RefreshMode::Fast, false}};
+                          {RefreshMode::Fast, true},  {RefreshMode::Fast, true},  {RefreshMode::Half, true},
+                          {RefreshMode::Fast, false}};
     constexpr size_t stepCount = sizeof(steps) / sizeof(steps[0]);
     struct Trace {
       std::vector<uint8_t> commands;
@@ -765,7 +767,9 @@ int main(int argc, char** argv) {
       unsigned refreshes = 0;
     };
     unsigned lightenAtFinish = 0;
-    const auto run = [&](const bool deferred) {
+    // 0: the blocking call; 1: start, then finish; 2: start, then the next page's planes are staged with no finish
+    // between, which the driver has to finish the page for while its transition is still owed.
+    const auto run = [&](const int deferred) {
       Trace trace;
       driver.begin(bus);
       driver.setOnePassText(true);
@@ -787,23 +791,35 @@ int main(int argc, char** argv) {
           driver.displayGrayFrame(bus, frame.data(), steps[s].mode, false);
         } else {
           const auto waits = bus.busyWaits;
+          const auto startedAt = bus.refreshes;
           assert(driver.displayGrayFrameStart(bus, frame.data(), steps[s].mode, false));
           assert(bus.commands.back() == 0x12 && "the start ends with the page's DRF");
-          if (s == 1) assert(bus.busyWaits == waits && "a page turn's start waits for nothing");
+          const bool prelude = s == 0 || steps[s].mode != RefreshMode::Fast;
+          if (deferred == 1) {
+            assert(bus.busyWaits == waits && "no start waits for a waveform");
+            assert(bus.refreshes == startedAt + 1 && "one waveform is started");
+          }
           std::fill(frame.begin(), frame.end(), 0x5a);  // the host draws its next page while the waveform runs
-          if (s + 1 < stepCount) {
+          if (deferred == 1 && s + 1 < stepCount) {
             const auto refreshes = bus.refreshes;
             const auto commands = bus.commands.size();
             driver.displayFinish(bus, frame.data());
-            if (bus.refreshes == refreshes + 1) {
+            if (prelude) {
+              assert(bus.refreshes > refreshes && "the page's own transition runs at the finish");
+              const auto done = bus.commands.size();
+              driver.displayFinish(bus, frame.data());
+              assert(bus.commands.size() == done && "once");
+            } else if (bus.refreshes == refreshes + 1) {
               ++lightenAtFinish;
             } else {
               assert(bus.refreshes == refreshes && bus.commands.size() == commands && "a Gray3 page owes nothing");
             }
           }
         }
-        trace.oldAt.push_back(bus.oldAtRefresh);
-        trace.newAt.push_back(bus.newAtRefresh);
+        if (deferred != 2) {
+          trace.oldAt.push_back(bus.oldAtRefresh);
+          trace.newAt.push_back(bus.newAtRefresh);
+        }
       }
       for (size_t i = 0; i < bytes; ++i) frame[i] = static_cast<uint8_t>(i * 13);
       driver.display(bus, frame.data(), nullptr, RefreshMode::Fast, false);
@@ -815,8 +831,12 @@ int main(int argc, char** argv) {
       driver.setOnePassText(false);
       return trace;
     };
-    const Trace blocking = run(false);
-    const Trace deferred = run(true);
+    const Trace blocking = run(0);
+    const Trace deferred = run(1);
+    const Trace unfinished = run(2);
+    assert(unfinished.commands == blocking.commands && unfinished.refreshes == blocking.refreshes &&
+           unfinished.oldAt.back() == blocking.oldAt.back() && unfinished.newAt.back() == blocking.newAt.back() &&
+           "staging the next page finishes this one first");
     assert(lightenAtFinish > 0 && "a two-gray page's lighten pass ran at the finish");
     assert(deferred.refreshes == blocking.refreshes && deferred.commands == blocking.commands &&
            "the deferred page sends what the blocking one does");
