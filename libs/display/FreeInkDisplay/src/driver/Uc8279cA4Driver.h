@@ -39,6 +39,8 @@ class Uc8279cA4Driver : public PanelDriver {
   bool supportsAsyncDisplay() const override { return true; }
   bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   void displayFinish(EpdBus& bus, const uint8_t* fb) override;
+  // A clean page's own Gray3 transition, behind its B/W base or its inverse.
+  bool startNextWaveform(EpdBus& bus) override;
   // Overlay (anti-aliased text) uses stock's reader "Gray3" path: the B/W base
   // and its gray masks go out as a transition from the previous Gray3 page, so
   // a page turn drives only the pixels that change, in one refresh. A page has
@@ -134,8 +136,9 @@ class Uc8279cA4Driver : public PanelDriver {
   void finishPending(EpdBus& bus);
   // The pending refresh's finish still reads the staged masks: finish it before they change.
   void releaseStagedMasks(EpdBus& bus) {
-    if (_pending == PendingRefresh::BwThenPage || _pending == PendingRefresh::InverseThenPage) finishPending(bus);
+    if (pageOwed()) finishPending(bus);
   }
+  bool pageOwed() const { return _pending == PendingRefresh::BwThenPage || _pending == PendingRefresh::InverseThenPage; }
   // display() without ending the idle hook's lifetime, for use inside displayGray().
   void displayBw(EpdBus& bus, const uint8_t* fb, RefreshMode mode);
   // displayBw() up to its refresh, which it leaves running when it can (true): a baseline copy is needed for that.

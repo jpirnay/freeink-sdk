@@ -938,6 +938,12 @@ bool FreeInkDisplay::refreshBusy() {
   return _refreshPending && (_driver->waveformRunning(_bus) || _driver->settlingAfterWaveform(_bus, millis()));
 }
 
+bool FreeInkDisplay::startNextWaveform() {
+  if (!_refreshPending) return false;
+  DisplayPmLock pmLock;
+  return _driver->startNextWaveform(_bus);
+}
+
 void FreeInkDisplay::displayBuffer(RefreshMode mode, bool turnOffScreen) {
   cancelGrayscalePass();
   _grayPassFailed = false;

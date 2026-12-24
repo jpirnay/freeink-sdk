@@ -257,6 +257,7 @@ void Uc8279cA4Driver::startRefresh(EpdBus& bus, const PendingRefresh kind) {
 }
 
 void Uc8279cA4Driver::finishPending(EpdBus& bus) {
+  startNextWaveform(bus);
   const PendingRefresh kind = _pending;
   if (kind == PendingRefresh::None) return;
   _pending = PendingRefresh::None;
@@ -278,17 +279,23 @@ void Uc8279cA4Driver::finishPending(EpdBus& bus) {
       lightenGray3(bus);
       break;
     case PendingRefresh::BwThenPage:
-      writeFrame(bus, CMD_DTM1, _grayBase);  // as after any B/W frame
-      showGray3Start(bus, /*inverted=*/false, _pendingTwoGrays);
-      finishPending(bus);
-      break;
     case PendingRefresh::InverseThenPage:
-      // The inverse of a two-gray page gets its lighten pass like the page itself.
-      if (_pendingLighten) lightenGray3(bus);
-      showGray3Start(bus, /*inverted=*/false, _pendingTwoGrays);
-      finishPending(bus);
-      break;
+      break;  // startNextWaveform() made it a Gray3 one
   }
+}
+
+bool Uc8279cA4Driver::startNextWaveform(EpdBus& bus) {
+  if (!pageOwed()) return false;
+  const bool afterBase = _pending == PendingRefresh::BwThenPage;
+  _pending = PendingRefresh::None;
+  waitRefresh(bus, _pendingSawBusy);
+  if (afterBase) {
+    writeFrame(bus, CMD_DTM1, _grayBase);  // as after any B/W frame
+  } else if (_pendingLighten) {
+    lightenGray3(bus);  // the inverse of a two-gray page gets its lighten pass like the page itself
+  }
+  showGray3Start(bus, /*inverted=*/false, _pendingTwoGrays);
+  return true;
 }
 
 void Uc8279cA4Driver::begin(EpdBus& bus) {

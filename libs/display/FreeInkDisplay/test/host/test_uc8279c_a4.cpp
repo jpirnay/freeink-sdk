@@ -768,7 +768,8 @@ int main(int argc, char** argv) {
     };
     unsigned lightenAtFinish = 0;
     // 0: the blocking call; 1: start, then finish; 2: start, then the next page's planes are staged with no finish
-    // between, which the driver has to finish the page for while its transition is still owed.
+    // between, which the driver has to finish the page for while its transition is still owed; 3: start, then the
+    // next waveform once the first has ended, then finish.
     const auto run = [&](const int deferred) {
       Trace trace;
       driver.begin(bus);
@@ -800,6 +801,21 @@ int main(int argc, char** argv) {
             assert(bus.refreshes == startedAt + 1 && "one waveform is started");
           }
           std::fill(frame.begin(), frame.end(), 0x5a);  // the host draws its next page while the waveform runs
+          if (deferred == 3) {
+            const auto refreshes = bus.refreshes;
+            const auto commands = bus.commands.size();
+            while (bus.isBusy()) {
+            }
+            assert(driver.startNextWaveform(bus) == prelude && "only a clean page has a second waveform");
+            if (prelude) {
+              assert(bus.refreshes > refreshes && bus.commands.back() == 0x12 && "the page's transition is left running");
+            } else {
+              assert(bus.commands.size() == commands && "nothing is sent for the others");
+            }
+            const auto after = bus.commands.size();
+            assert(!driver.startNextWaveform(bus) && bus.commands.size() == after && "once");
+            driver.displayFinish(bus, frame.data());
+          }
           if (deferred == 1 && s + 1 < stepCount) {
             const auto refreshes = bus.refreshes;
             const auto commands = bus.commands.size();
@@ -834,6 +850,9 @@ int main(int argc, char** argv) {
     const Trace blocking = run(0);
     const Trace deferred = run(1);
     const Trace unfinished = run(2);
+    const Trace stepped = run(3);
+    assert(stepped.commands == blocking.commands && stepped.oldAt == blocking.oldAt && stepped.newAt == blocking.newAt &&
+           "started one by one, the waveforms are the blocking page's");
     assert(unfinished.commands == blocking.commands && unfinished.refreshes == blocking.refreshes &&
            unfinished.oldAt.back() == blocking.oldAt.back() && unfinished.newAt.back() == blocking.newAt.back() &&
            "staging the next page finishes this one first");
