@@ -257,6 +257,7 @@ void Uc8279cA4Driver::startRefresh(EpdBus& bus, const PendingRefresh kind) {
 }
 
 void Uc8279cA4Driver::finishPending(EpdBus& bus) {
+  startNextWaveform(bus);
   const PendingRefresh kind = _pending;
   if (kind == PendingRefresh::None) return;
   _pending = PendingRefresh::None;
@@ -277,7 +278,24 @@ void Uc8279cA4Driver::finishPending(EpdBus& bus) {
       // Short, and the page is not finished without it: the host counts on a settled panel after the finish.
       lightenGray3(bus);
       break;
+    case PendingRefresh::BwThenPage:
+    case PendingRefresh::InverseThenPage:
+      break;  // startNextWaveform() made it a Gray3 one
   }
+}
+
+bool Uc8279cA4Driver::startNextWaveform(EpdBus& bus) {
+  if (!pageOwed()) return false;
+  const bool afterBase = _pending == PendingRefresh::BwThenPage;
+  _pending = PendingRefresh::None;
+  waitRefresh(bus, _pendingSawBusy);
+  if (afterBase) {
+    writeFrame(bus, CMD_DTM1, _grayBase);  // as after any B/W frame
+  } else if (_pendingLighten) {
+    lightenGray3(bus);  // the inverse of a two-gray page gets its lighten pass like the page itself
+  }
+  showGray3Start(bus, /*inverted=*/false, _pendingTwoGrays);
+  return true;
 }
 
 void Uc8279cA4Driver::begin(EpdBus& bus) {
@@ -460,8 +478,8 @@ bool Uc8279cA4Driver::displayGrayFrameStart(EpdBus& bus, const uint8_t* fb, cons
 
 void Uc8279cA4Driver::writeGrayscalePlaneStrip(EpdBus& bus, const GrayPlane plane, const uint8_t* rows,
                                                const uint16_t yStart, const uint16_t numRows) {
-  (void)bus;
   if (!rows || numRows == 0 || yStart + numRows > _height) return;
+  releaseStagedMasks(bus);
   uint8_t*& target = plane == GrayPlane::Lsb ? _grayLsb : _grayMsb;
   if (!target) target = allocateGrayBuffer();
   if (target)
@@ -469,15 +487,15 @@ void Uc8279cA4Driver::writeGrayscalePlaneStrip(EpdBus& bus, const GrayPlane plan
 }
 
 void Uc8279cA4Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
-  (void)bus;
   if (!lsb) return;
+  releaseStagedMasks(bus);
   if (!_grayLsb) _grayLsb = allocateGrayBuffer();
   if (_grayLsb) memcpy(_grayLsb, lsb, static_cast<size_t>(_widthBytes) * _height);
 }
 
 void Uc8279cA4Driver::copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) {
-  (void)bus;
   if (!msb) return;
+  releaseStagedMasks(bus);
   if (!_grayMsb) _grayMsb = allocateGrayBuffer();
   if (_grayMsb) memcpy(_grayMsb, msb, static_cast<size_t>(_widthBytes) * _height);
 }
@@ -718,18 +736,33 @@ bool Uc8279cA4Driver::showOverlayGray(EpdBus& bus, const bool defer) {
     // history from it. Stock's history-less Gray3 drive clears too weakly
     // and leaves the previous screen ghosting.
     // displayBw(), not display(): the hook is still wanted for the Gray3 refresh below.
-    if (_basePending) displayBw(bus, _grayBase, RefreshMode::Half);
+    const bool baseRunning = _basePending && displayBwStart(bus, _grayBase, RefreshMode::Half);
+    if (baseRunning && !defer) finishPending(bus);
     _cleanupPage = false;
     memcpy(_gray3White, _grayBase, n);
     memset(_gray3Middle, 0, n);
     if (_gray3Light) memset(_gray3Light, 0, n);
     _gray3HistoryValid = true;
+    if (baseRunning && defer) {
+      // The host gets the long clean waveform for its own work; the page's Gray3 transition follows at the finish.
+      _pending = PendingRefresh::BwThenPage;
+      _pendingTwoGrays = twoGrays;
+      return true;
+    }
   }
   // Stock's periodic cleanup: the page with black and white swapped (grays
   // kept), then the page itself, both as Gray3 transitions.
-  if (_cleanupPage) showGray3(bus, /*inverted=*/true, twoGrays);
+  const bool cleanup = _cleanupPage;
   _basePending = false;
   _cleanupPage = false;
+  if (cleanup && defer) {
+    showGray3Start(bus, /*inverted=*/true, twoGrays);
+    _pendingLighten = _pending == PendingRefresh::Gray3ThenLighten;
+    _pending = PendingRefresh::InverseThenPage;
+    _pendingTwoGrays = twoGrays;
+    return true;
+  }
+  if (cleanup) showGray3(bus, /*inverted=*/true, twoGrays);
   if (defer) {
     showGray3Start(bus, /*inverted=*/false, twoGrays);
     return true;

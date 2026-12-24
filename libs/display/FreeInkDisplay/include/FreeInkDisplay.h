@@ -225,6 +225,10 @@ class FreeInkDisplay {
   // waveform before the next command (PanelDriver::settlingAfterWaveform()): a host that polls this off its bus lock
   // spends that settle with the bus free, where the blocking finish would hold it.
   bool refreshBusy();
+  // Once refreshBusy() reads false: starts the pending refresh's next long waveform, if it has one
+  // (PanelDriver::startNextWaveform()), and returns true; poll refreshBusy() again then. It sends planes, so a host
+  // that polls without its bus lock takes the lock for this call. The finish is still owed either way.
+  bool startNextWaveform();
   // Block until a pending refresh completes (no-op when none is): the async
   // window drains via the ISR edge wait (finishDisplayAsync), a trigger/complete
   // split via syncPendingAsync's displayFinish path.

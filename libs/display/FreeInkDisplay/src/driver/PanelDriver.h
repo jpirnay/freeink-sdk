@@ -144,6 +144,13 @@ class PanelDriver {
     (void)bus;
     (void)fb;
   }
+  // A deferred refresh of more than one waveform (a clean page, then its gray): called once the running one has ended,
+  // starts the next and returns true while it runs. displayFinish() is still owed, and does the same with a wait where
+  // the host never calls this. False, with nothing sent, where the finish has no long waveform left.
+  virtual bool startNextWaveform(EpdBus& bus) {
+    (void)bus;
+    return false;
+  }
   // Whether a deferred refresh's waveform still runs, for FreeInkDisplay::refreshBusy(). Called from any task, without
   // the bus lock. The BUSY pin; a driver whose panel has none answers from what clocks its waveform out.
   virtual bool waveformRunning(EpdBus& bus) { return bus.isBusy(); }
