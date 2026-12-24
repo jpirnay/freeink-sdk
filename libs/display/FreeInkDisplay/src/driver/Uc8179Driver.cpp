@@ -514,6 +514,21 @@ void Uc8179Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
     finishTextFrame(bus);
     return;
   }
+  if (_grayAfterPage) {
+    _grayAfterPage = false;
+    // The host may have drawn over its frame since: the page is the copy the start took.
+    finishBwRefresh(bus, _textAa.base());
+#if FREEINK_UC8179_TEXT_REST
+    _textAa.glassIs(_textAa.base());  // the page is up in B/W: only its gray moves now
+#endif
+    if (startTextFrame(bus, _grayTurnOff)) {
+      _pendingRefresh = _pendingTextFrame = false;
+      finishTextFrame(bus);
+    } else if (_grayTurnOff) {
+      powerOffBetweenFrames(bus);  // the page stays as it is, in B/W
+    }
+    return;
+  }
 #endif
   if (_pendingGrayBase) {
     _pendingGrayBase = false;
@@ -522,6 +537,11 @@ void Uc8179Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
     return;
   }
 
+  finishBwRefresh(bus, fb);
+}
+
+// A B/W refresh's end: wait it out, and make `fb` the plane the next one starts from.
+void Uc8179Driver::finishBwRefresh(EpdBus& bus, const uint8_t* fb) {
   bus.waitRefreshComplete(" 8179_DRF");
   if (_pendingPartial) bus.cmd(CMD_PARTIAL_OUT);  // PTOUT closes the partial window
   // Restore the idle CDI (border) after the refresh, as the OEM does.
@@ -887,16 +907,26 @@ bool Uc8179Driver::displayGrayFrameStart(EpdBus& bus, const uint8_t* fb, const R
   _directGrayPass = false;
   _directGrayPlanes = 0;
   _absoluteInput = false;
-  if (mode != RefreshMode::Fast || _needFullClear) {
-    display(bus, fb, nullptr, mode, false);
-#if FREEINK_UC8179_TEXT_REST
-    _textAa.glassIs(fb);  // a clean refresh put the page up in B/W: only its gray moves now
-#endif
+  if ((mode != RefreshMode::Fast || _needFullClear) && _textAa.ready()) {
+    // A clean refresh puts the page up in B/W first and its gray follows. The clean waveform is the long part
+    // (1.67 s on the X4 Classic), so the host gets it for its own work: displayFinish() sends the gray, from
+    // planes that are the driver's own by then.
+    displayStart(bus, fb, nullptr, mode, false);
+    _textAa.beginStaged(fb);
+    _grayAfterPage = true;
+    _grayTurnOff = turnOff;
+    return true;
   }
   _textAa.beginStaged(fb);
+  if (startTextFrame(bus, turnOff)) return true;
+  display(bus, fb, nullptr, RefreshMode::Half, turnOff);  // the page still goes up, in B/W
+  return false;
+}
+
+// The text pass for the base and planes _textAa holds. False, with nothing sent, where they do not make a page.
+bool Uc8179Driver::startTextFrame(EpdBus& bus, const bool turnOff) {
   if (!_textAa.compose()) {
     _textAa.invalidate();
-    display(bus, fb, nullptr, RefreshMode::Half, turnOff);  // the page still goes up, in B/W
     return false;
   }
   bus.waitBusy(" 8179_text_ready");

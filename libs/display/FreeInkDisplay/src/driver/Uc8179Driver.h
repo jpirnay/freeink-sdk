@@ -228,6 +228,7 @@ class Uc8179Driver : public PanelDriver {
   bool _pendingTurnOff = false;
   bool _pendingPartial = false;  // this refresh used the PTIN/PTOUT partial path
 
+  void finishBwRefresh(EpdBus& bus, const uint8_t* fb);
   void dropTextHistory() {
 #if FREEINK_ONE_PASS_TEXT_AA
     _textAa.dropHistory();
@@ -242,6 +243,10 @@ class Uc8179Driver : public PanelDriver {
 #endif
   bool _onePassText = false;
   bool _pendingTextFrame = false;  // the refresh in flight is a one-pass frame
+  // The refresh in flight is a clean B/W page whose gray follows it: displayFinish() sends the text pass.
+  bool _grayAfterPage = false;
+  bool _grayTurnOff = false;  // what the host asked for once the gray is up
+  bool startTextFrame(EpdBus& bus, bool turnOff);
 #endif
 };
 

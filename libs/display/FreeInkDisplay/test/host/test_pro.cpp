@@ -1492,6 +1492,9 @@ static void testRestTextFrame() {
   stage();
   bus.clear();
   assert(d.displayGrayFrameStart(bus, base.data(), RefreshMode::Half, false));
+  d.displayFinish(bus, base.data());
+  // The finish ends by writing the B/W baseline into both planes: drop that, to read what the gray pass was given.
+  while (bus.writes.back().command != 0x12) bus.writes.pop_back();
   assert(codesAt(0) == std::make_pair(uint8_t(0x9f), uint8_t(0x60)) && codesAt(1) == std::make_pair(uint8_t(0xff), uint8_t(0)));
   // Net drive per code, frames times polarity: to white -16, rest 0, gray -6 (white 8, black 4, white 2), to
   // black +12; 18 frames in every row.
@@ -1509,7 +1512,6 @@ static void testRestTextFrame() {
       }
     assert(net == dose[row - 1] && frames == 18);
   }
-  d.displayFinish(bus, base.data());
 
   // The same page again: every pixel rests, its gray too.
   stage();
@@ -1737,8 +1739,14 @@ static void testOnePassFrame() {
   stage();
   bus.clear();
   assert(d.displayGrayFrameStart(bus, base.data(), RefreshMode::Half, false));
-  assert(writesOf(bus, 0x12) == 2);
+  assert(writesOf(bus, 0x12) == 1 && bus.writes.back().command == 0x12);  // the clean waveform, left running
+  const Bytes reused(48000, 0x55);  // the host draws over its frame meanwhile
+  d.displayFinish(bus, reused.data());
+  assert(writesOf(bus, 0x12) == 2 && !d._pendingRefresh);  // the gray went out with the finish
+  assert(lastPlane(bus, 0x13)[479 * 100] == 0x1f && lastPlane(bus, 0x13)[479 * 100 + 1] == 0xff);  // from the page
+  bus.clear();
   d.displayFinish(bus, base.data());
+  assert(bus.writes.empty());  // once
 
   // Planes that never completed still get the page up, in B/W.
   d.copyGrayscaleLsb(bus, lsb.data());
