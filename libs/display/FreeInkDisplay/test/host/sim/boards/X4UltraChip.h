@@ -77,26 +77,26 @@ inline const RegisterBoard kX4Uc8279([] {
 #endif
 
 #if SIM_FLAVOUR_X4PRO
-// displaySpiHz: XTEINK_DISPLAY_SPI_HZ, 10 MHz (BoardConfig.h:1183, :2291).
+// displaySpiHz: XTEINK_DISPLAY_SPI_HZ, 16 MHz (BoardConfig.h:1183, :2291).
 inline const RegisterBoard kX4ProUc8179([] {
   return std::make_unique<X4UltraChipBoard>(BoardConfig::Board::XteinkX4Pro, UltraChipX4Model::Chip::Uc8179, "x4pro",
-                                            "Xteink X4 Pro", "x4pro", 10000000, true, true);
+                                            "Xteink X4 Pro", "x4pro", 16000000, true, true);
 });
 inline const RegisterBoard kX4ProUc8279([] {
   return std::make_unique<X4UltraChipBoard>(BoardConfig::Board::XteinkX4Pro, UltraChipX4Model::Chip::Uc8279, "x4pro",
-                                            "Xteink X4 Pro", "x4pro", 10000000, true, true);
+                                            "Xteink X4 Pro", "x4pro", 16000000, true, true);
 });
 #endif
 
 #if SIM_FLAVOUR_X4C
-// displaySpiHz: XTEINK_DISPLAY_SPI_HZ, 10 MHz (BoardConfig.h:2441). Experimental: built and published, never run here.
+// displaySpiHz: XTEINK_DISPLAY_SPI_HZ, 16 MHz (BoardConfig.h:2441). Experimental: built and published, never run here.
 inline const RegisterBoard kX4cUc8179([] {
   return std::make_unique<X4UltraChipBoard>(BoardConfig::Board::XteinkX4Classic, UltraChipX4Model::Chip::Uc8179, "x4c",
-                                            "Xteink X4 Classic", "x4c", 10000000, true, false);
+                                            "Xteink X4 Classic", "x4c", 16000000, true, false);
 });
 inline const RegisterBoard kX4cUc8279([] {
   return std::make_unique<X4UltraChipBoard>(BoardConfig::Board::XteinkX4Classic, UltraChipX4Model::Chip::Uc8279, "x4c",
-                                            "Xteink X4 Classic", "x4c", 10000000, true, false);
+                                            "Xteink X4 Classic", "x4c", 16000000, true, false);
 });
 #endif
 
