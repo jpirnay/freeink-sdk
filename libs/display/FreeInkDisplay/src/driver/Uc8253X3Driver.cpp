@@ -177,12 +177,9 @@ void Uc8253X3Driver::initController(EpdBus& bus) {
   bus.cmd(CMD_LV_SELECTION);
   bus.data(0x02);
 
-  // UC8253 has no auto-write RAM clear (unlike SSD1677); fill both planes white
-  // so the first differential refresh diffs against white, not stale content.
-  bus.fillPlane(CMD_DTM1, 0xFF, _h, _wb);
-  bus.cmd(CMD_DATA_STOP);
-  bus.fillPlane(CMD_DTM2, 0xFF, _h, _wb);
-  bus.cmd(CMD_DATA_STOP);
+  // Neither plane is written here, whatever they hold after a power-on or a deep sleep: begin() leaves _redRamSynced
+  // false and a full sync owed, so the first refresh writes both, DTM1 white and DTM2 with its frame. A white fill
+  // here only sent the two planes twice at every start.
 
   _isScreenOn = false;
   _earlyPowerOn = false;
