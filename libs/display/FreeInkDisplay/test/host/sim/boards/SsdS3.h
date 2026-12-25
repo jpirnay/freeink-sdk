@@ -1,8 +1,8 @@
 // Solomon controllers on the S3 boards other than the Picco. Evidence notes: models/SsdS3.md.
 //
-//  x4pro   Xteink X4 Pro, SSD1677       Board::XteinkX4Pro, BoardConfig.h:2276-2291 (pins :2290, 10 MHz :2291,
+//  x4pro   Xteink X4 Pro, SSD1677       Board::XteinkX4Pro, BoardConfig.h:2276-2291 (pins :2290, 16 MHz :2291,
 //                                       NO_FLIP :2361), the default driver config (Ssd1677Driver.cpp:1643-1647)
-//  x4c     Xteink X4 Classic, SSD1677   Board::XteinkX4Classic, BoardConfig.h:2430-2441 (pins :2440, 10 MHz :2441,
+//  x4c     Xteink X4 Classic, SSD1677   Board::XteinkX4Classic, BoardConfig.h:2430-2441 (pins :2440, 16 MHz :2441,
 //                                       NO_FLIP :2471), the default driver config (Ssd1677Driver.cpp:1653)
 //  sticky  Seeed reTerminal Sticky      Board::Sticky, BoardConfig.h:1931-1965 (pins :1938, SPI Hz 0 :1939, SD MISO
 //                                       :1945, NO_FLIP :1965). SSD1677 with ssd1677StickyTextConfig
@@ -64,7 +64,7 @@ inline constexpr SsdS3Profile kX4ProProfile{"x4pro-ssd1677",
                                             14,
                                             6,
                                             -1,
-                                            10000000,
+                                            16000000,
                                             40,
                                             0xFC};
 // BoardConfig.h:2430-2441.
@@ -79,7 +79,7 @@ inline constexpr SsdS3Profile kX4ClassicProfile{"x4c-ssd1677",
                                                 10,
                                                 18,
                                                 -1,
-                                                10000000,
+                                                16000000,
                                                 40,
                                                 0xFC};
 // BoardConfig.h:1931-1945.
