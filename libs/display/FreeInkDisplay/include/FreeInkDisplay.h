@@ -474,6 +474,8 @@ class FreeInkDisplay {
   void setRefreshIdleHook(void (*hook)(void* ctx), void* ctx);
   // Physical-pixel rectangle; restore=true removes the overlay from the retained gray image.
   bool displayRetainedGrayscaleOverlay(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool restore = false);
+  // After begin(): the caller vouches that the controller already holds the frame on the panel, so the first refresh
+  // need not be a clean one. begin() does not put one there: write it first (cleanupGrayscaleBuffers()).
   void skipInitialResync();
   void beginDisplayWork();
   void abortPostRefresh();

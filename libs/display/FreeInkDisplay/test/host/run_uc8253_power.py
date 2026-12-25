@@ -107,7 +107,22 @@ int main() {
  const auto caps = d.grayscaleCapabilities();
  assert(caps.supported() && caps.stripUploads && !caps.asyncBase && !caps.stagingWhileBusy);
  assert(d.grayscaleCapabilities(freeink::GrayscaleMode::Direct).base == freeink::GrayscaleBase::Combined);
- std::vector<uint8_t> fb(792/8*528, 0xAA); d.begin(bus);
+ std::vector<uint8_t> fb(792/8*528, 0xAA);
+ // begin() leaves both planes alone, whatever they hold after a power-on or a deep sleep: the first refresh after it is
+ // a full sync in every mode, which writes OLD white and NEW with the frame itself.
+ for (auto mode : {freeink::RefreshMode::Fast, freeink::RefreshMode::Half, freeink::RefreshMode::Full}) {
+   freeink::EpdBus wakeBus; freeink::Uc8253X3Driver wake;
+   const std::vector<uint8_t> noise(fb.size(), 0x5C);
+   wakeBus.oldPlane = noise; wakeBus.newPlane = noise;
+   wake.begin(wakeBus);
+   assert(wakeBus.oldPlane == noise && wakeBus.newPlane == noise);
+   wake.displayStart(wakeBus, fb.data(), nullptr, mode, false);
+   assert(wakeBus.refreshes == 1 && wakeBus.planesAtRefresh.back() == 2);  // OLD white, NEW not
+   assert(wakeBus.newPlane == fb);
+   wake.displayFinish(wakeBus, fb.data());
+   assert(wakeBus.oldPlane == fb && wakeBus.newPlane == fb);
+ }
+ d.begin(bus);
  d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Full,false);
  assert(bus.powerOns == 1);
  d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Full,false);
