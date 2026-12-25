@@ -10,12 +10,12 @@
 //  clear.
 //  - Any position between is a tone: grayMask set, and the glass bit says which rail is nearer (the harness does not
 //    judge a pixel whose grayMask is set).
-//  - Panel layout = host layout: the driver expands host bit 0x80 >> (x % 8) of byte x / 8 to canvas pixel x
-//    (LgfxEpdDriver.cpp:242-255) and rotation is 0, so no translation.
+//  - Panel layout = host layout: the driver expands host bit 0x80 >> (x % 8) of byte x / 8 to panel pixel x
+//    (PanelEpdFrame.h) and rotation is 0, so no translation.
 //
 // How a Panel_EPD refresh maps onto RefreshEvent kinds:
 //  - Other        the bank has no drive code (the T5S3's "fastest" slot, one end row): the request record is re-tagged
-//                 and no pixel moves (normalizeForCleanBank, LgfxEpdDriver.cpp:602-616).
+//                 and no pixel moves (normalizeForCleanBank).
 //  - Clean        every pair of the rectangle was requested.
 //  - Differential some pairs were skipped. The "old plane" is Panel_EPD's own request record, never a host buffer:
 //                 baselineMismatch counts skipped pixels whose record is not what the glass shows, leftWrong skipped

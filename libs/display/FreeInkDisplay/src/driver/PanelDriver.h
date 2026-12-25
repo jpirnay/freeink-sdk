@@ -381,9 +381,10 @@ class PanelDriver {
   // no allocation and no copy. Layout is panel-oriented, one byte per pixel
   // (0x00 = black, 0xFF = white), `stride` bytes per row, panel height rows.
   //
-  // The loan lasts until displayGray8Canvas() or the next ordinary display():
-  // every driver rebuilds this buffer from the 1-bpp framebuffer on a normal
-  // push, so a host that borrows and then abandons the frame corrupts nothing.
+  // The loan lasts until displayGray8Canvas() or the next ordinary display(): no
+  // driver shows this buffer on a normal push without rebuilding it from the
+  // 1-bpp framebuffer, so a host that borrows and then abandons the frame
+  // corrupts nothing. What it holds when lent is undefined: paint all of it.
   // Returns nullptr on a driver with no such buffer -- which is every driver
   // reporting grayLevels() == 4.
   virtual uint8_t* borrowGray8Canvas(uint16_t* stride) {

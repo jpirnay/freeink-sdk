@@ -49,7 +49,7 @@ class LgfxEpdDriver : public PanelDriver {
   bool waveformRunning(EpdBus& bus) override;
 
   // 16-gray path: the facade streams LSB/MSB 1-bpp planes (whole or in strips);
-  // displayGray combines them with the B/W base into the panel's 8-bit gray canvas.
+  // displayGray writes the pixels they select over the B/W base in the panel's 4-bpp buffer.
   GrayscaleCapabilities grayscaleCapabilities(GrayscaleMode mode = GrayscaleMode::Overlay) const override {
     if (mode != GrayscaleMode::Overlay) return {};
     return {GrayscaleEncoding::OverlayMasks, GrayscaleBase::Separate, true, false, false};
@@ -59,8 +59,8 @@ class LgfxEpdDriver : public PanelDriver {
   // (see ED047TC2Waveform.cpp); the generic two-push flow stays available for
   // callers that do not use it.
   bool supportsGrayFrame() const override { return true; }
-  // Inverted frames keep their anti-aliasing: the canvas is filled from the frame as the panel shows
-  // it, and on a dark background overlayCanvasGray() swaps the two greys (see the .cpp).
+  // Inverted frames keep their anti-aliasing: the panel's buffer is written from the frame as the panel
+  // shows it, and on a dark background overlayPanelGray() swaps the two greys (see the .cpp).
   bool invertsGrayFrame() const override { return true; }
   void setBackgroundHint(bool darkBackground) override;
   // Deferred single-push; see the .cpp for why the host framebuffer is free early.
@@ -73,7 +73,7 @@ class LgfxEpdDriver : public PanelDriver {
   void displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut, bool factoryMode) override;
   void cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) override;
 
-  // Native multi-level path. The composition canvas this driver already keeps is
+  // Native multi-level path. The canvas this driver keeps for it is
   // an 8-bit grayscale sprite, and Panel_EPD quantises it to the panel's 4-bpp
   // buffer with a Bayer cell on every write outside the fast modes -- so the
   // levels between the two AA greys cost nothing but a host willing to paint

@@ -30,7 +30,7 @@ struct LgfxEpdConfig {
   int8_t pinPwr;
   uint32_t busHz;
   uint8_t linePadding;
-  uint8_t rotation;
+  uint8_t rotation;  // 0: a 1-bpp frame goes into the panel's buffer unrotated (PanelEpdFrame.h)
   LgfxEpdPowerHooks power;
   const uint32_t* lutQuality = nullptr;
   size_t lutQualityStep = 0;

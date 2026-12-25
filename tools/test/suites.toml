@@ -80,6 +80,11 @@ expect = "display sim: all 16 builds passed"
 watches = ["libs/hardware/BoardT5S3/*"]
 
 [[suite]]
+id = "FreeInkDisplay:panel-epd-frame"
+cmd = ["python", "libs/display/FreeInkDisplay/test/host/run_panel_epd_frame.py"]
+expect = "PASS: frames written straight into Panel_EPD's buffer match its own quantiser"
+
+[[suite]]
 id = "FreeInkDisplay:text-aa"
 cmd = ["python", "libs/display/FreeInkDisplay/test/host/run_text_aa.py"]
 expect = "Text AA: scalar parity across 400 pages"
