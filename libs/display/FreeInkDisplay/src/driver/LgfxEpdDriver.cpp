@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstring>
 
+#include "PanelEpdFrame.h"
+
 #if FREEINK_DRIVER_LGFX_EPD
 #include <M5GFX.h>  // pulls LovyanGFX; added to lib_deps only on the LilyGo env
 #include <esp_heap_caps.h>
@@ -116,8 +118,16 @@ struct DisplayBusyFlag {
 };
 template struct DisplayBusyFlag<&lgfx::Panel_EPD::_display_busy>;
 
+// Panel_EPD with its 4-bpp buffer in reach: what the next refresh is asked to show (PanelEpdFrame.h). Null until
+// init().
+class FreeInkPanelEpd : public lgfx::Panel_EPD {
+ public:
+  uint8_t* frame() { return _buf; }
+};
+
 class FreeInkLgfxEpd : public lgfx::LGFX_Device {
  public:
+  uint8_t* panelFrame() { return _panel.frame(); }
   bool refreshRunning() const { return _panel.*displayBusyFlag(); }
   void setup(const LgfxEpdConfig& c, uint16_t w, uint16_t h) {
     auto bc = _bus.config();
@@ -169,7 +179,7 @@ class FreeInkLgfxEpd : public lgfx::LGFX_Device {
 
  private:
   FreeInkBusEPD _bus;
-  lgfx::Panel_EPD _panel;
+  FreeInkPanelEpd _panel;
 };
 
 FreeInkLgfxEpd g_dev;
@@ -218,17 +228,15 @@ lgfx::epd_mode::epd_mode_t epdModeFor(RefreshMode m) {
   }
 }
 
-// 8-bit gray canvas (PSRAM) the panel pushes from, plus the two 1-bpp planes the
-// facade streams for grayscale. Allocated once in begin().
+// 8-bit gray canvas (PSRAM) a host paints a 16-level picture on (borrowGray8Canvas()), plus the two 1-bpp planes the
+// facade streams for grayscale. Allocated once in begin(). A 1-bpp frame does not pass through the canvas.
 lgfx::LGFX_Sprite* g_canvas = nullptr;
 uint8_t* g_lsb = nullptr;
 uint8_t* g_msb = nullptr;
 uint16_t g_w = 0, g_h = 0, g_wb = 0;
 
-// 0x00 and 0xFF survive Panel_EPD's quantiser at both rails whatever the Bayer
-// cell (it clamps), so the two rails need no board input. The greys do -- see
+// The two rails need no board input (PanelEpdFrame.h). The greys do -- see
 // LgfxEpdConfig::grayDark.
-constexpr uint8_t kGrayBlack = 0x00, kGrayWhite = 0xFF;
 uint8_t g_grayDark = 0, g_grayLight = 0;
 // Dark mode (setBackgroundHint): the frame arrives inverted, its ink white.
 bool g_darkBackground = false;
@@ -248,23 +256,8 @@ void allocCanvas(uint16_t w, uint16_t h) {
   if (!g_msb) g_msb = static_cast<uint8_t*>(heap_caps_malloc(planeBytes, MALLOC_CAP_SPIRAM));
 }
 
-// Expand a 1-bpp B/W frame (bit set = white) into the 8-bit gray canvas.
-void fillCanvasBW(const uint8_t* fb) {
-  if (!g_canvas) return;
-  auto* dst = static_cast<uint8_t*>(g_canvas->getBuffer());
-  if (!dst) return;
-  for (uint16_t y = 0; y < g_h; ++y) {
-    const uint8_t* src = fb + static_cast<uint32_t>(y) * g_wb;
-    uint8_t* drow = dst + static_cast<uint32_t>(y) * g_w;
-    for (uint16_t bx = 0; bx < g_wb; ++bx) {
-      const uint8_t b = src[bx];
-      for (uint8_t bit = 0; bit < 8; ++bit) drow[bx * 8 + bit] = (b & (0x80 >> bit)) ? kGrayWhite : kGrayBlack;
-    }
-  }
-}
-
-// Overlay the buffered LSB/MSB planes onto the B/W canvas the base push left
-// behind, darkening only the pixels a plane actually selects.
+// Overlay the buffered LSB/MSB planes onto the B/W frame the base push left in the
+// panel's buffer, darkening only the pixels a plane actually selects.
 //
 // This used to take the base frame as an argument and rebuild every pixel from
 // it. That looked reasonable but could not work: displayGray() is handed
@@ -275,35 +268,19 @@ void fillCanvasBW(const uint8_t* fb) {
 // ever noticed that the buffer held a plane. Here it painted the whole background
 // black and left only the anti-aliased marks standing.
 //
-// The canvas already holds the B/W frame from the base push and is not cleared by
-// pushSprite(), so it IS the base. Reading it instead of a caller-supplied pointer
+// The panel's buffer already holds the B/W frame from the base push, and a refresh
+// only reads it, so it IS the base. Reading it instead of a caller-supplied pointer
 // removes the ambiguity rather than relying on the caller to resolve it.
 //
 // Both planes set mark a fringe pixel with more ink in it, the MSB alone one with less: on paper the
 // dark grey and the light one. On an inverted frame (dark mode) the ink is white, so the two swap: the
 // pixel with more ink is the light grey. The fast bank carries a column for each of the two greys and
 // nothing else, so mirroring means swapping them, not computing new levels.
-void overlayCanvasGray() {
-  if (!g_canvas || !g_lsb || !g_msb) return;
-  auto* dst = static_cast<uint8_t*>(g_canvas->getBuffer());
-  if (!dst) return;
-  const uint8_t moreInk = g_darkBackground ? g_grayLight : g_grayDark;
-  const uint8_t lessInk = g_darkBackground ? g_grayDark : g_grayLight;
-  for (uint16_t y = 0; y < g_h; ++y) {
-    const uint8_t* lrow = g_lsb + static_cast<uint32_t>(y) * g_wb;
-    const uint8_t* mrow = g_msb + static_cast<uint32_t>(y) * g_wb;
-    uint8_t* drow = dst + static_cast<uint32_t>(y) * g_w;
-    for (uint16_t bx = 0; bx < g_wb; ++bx) {
-      const uint8_t l = lrow[bx], m = mrow[bx];
-      if ((l | m) == 0) continue;  // no selector bits in this byte — leave the B/W run alone
-      for (uint8_t bit = 0; bit < 8; ++bit) {
-        const uint8_t mask = 0x80 >> bit;
-        const bool lb = (l & mask) != 0, mb = (m & mask) != 0;
-        if (!lb && !mb) continue;
-        drow[bx * 8 + bit] = (mb && !lb) ? lessInk : moreInk;
-      }
-    }
-  }
+void overlayPanelGray(panelepd::GrayRule rule) {
+  uint8_t* const frame = g_dev.panelFrame();
+  if (!frame || !g_lsb || !g_msb) return;
+  panelepd::overlayGray(frame, g_lsb, g_msb, g_wb, g_h, g_darkBackground ? g_grayLight : g_grayDark,
+                        g_darkBackground ? g_grayDark : g_grayLight, rule);
 }
 
 // --- panel optical response ------------------------------------------------
@@ -538,44 +515,12 @@ void settleDisplay() {
 // own waveform is still running.
 bool g_pendingTurnOff = false;
 
-// As pushCanvas(), but returns once the panel task owns the job rather than once
-// the waveform has finished. Split out rather than parameterised so the trace
-// build keeps attributing the two cases separately.
-void pushCanvasAsync(lgfx::epd_mode::epd_mode_t epdMode) {
-  if (!g_canvas) return;
-  g_dev.waitDisplay();
+// Queue a refresh of the whole panel from its buffer. Returns once the panel task owns the job; awaitDisplay() waits
+// for the waveform.
+void queueRefresh(lgfx::epd_mode::epd_mode_t epdMode) {
   g_dev.setEpdMode(epdMode);
-  g_canvas->pushSprite(0, 0);  // commits to the panel; Panel_EPD runs the refresh
+  g_dev.display(0, 0, g_w, g_h);
   ingestDisplay();
-}
-
-void pushCanvas(lgfx::epd_mode::epd_mode_t epdMode) {
-  if (!g_canvas) return;
-  g_dev.waitDisplay();
-#if defined(LGFX_EPD_PUSH_TRACE) && LGFX_EPD_PUSH_TRACE
-  const uint32_t tStart = millis();
-#endif
-  g_dev.setEpdMode(epdMode);
-  g_canvas->pushSprite(0, 0);  // commits to the panel; Panel_EPD runs the refresh
-#if defined(LGFX_EPD_PUSH_TRACE) && LGFX_EPD_PUSH_TRACE
-  const uint32_t tSprite = millis();
-#endif
-  settleDisplay();
-#if defined(LGFX_EPD_PUSH_TRACE) && LGFX_EPD_PUSH_TRACE
-  // The PLAIN push, traced alongside the graded one so the log shows EVERY
-  // refresh this panel is asked for. A second push nobody accounts for is
-  // indistinguishable from a slow waveform when only one of the two is traced.
-  //
-  // Split like the graded push, and for a sharper reason: this is the path every
-  // 1-bit UI frame takes, so it is where an unexplained refresh cost has to be
-  // attributed. sprite= is the canvas expanded into Panel_EPD's 4bpp buffer
-  // (PSRAM to PSRAM, per pixel) plus the queue send that auto-display performs;
-  // settle= is the waveform itself. A large sprite= means the cost was never the
-  // panel; a settle= near zero means settleDisplay() returned before the refresh
-  // began and the number above it is fiction, not speed.
-  Serial.printf("[epd] plain push: mode=%s sprite=%lums settle=%lums\n", epdModeName(epdMode),
-                (unsigned long)(tSprite - tStart), (unsigned long)(millis() - tSprite));
-#endif
 }
 
 // Re-tag every pixel so the clean-bank refresh that follows scrubs the whole
@@ -593,7 +538,7 @@ void pushCanvas(lgfx::epd_mode::epd_mode_t epdMode) {
 // word is a complete refresh that takes ONE frame and never touches the ink,
 // while still leaving its own offset behind, which is the whole point. A board
 // with a spare slot already holds exactly that, so this costs a frame and a
-// canvas copy rather than a whole waveform.
+// white fill rather than a whole waveform.
 //
 // It has to be epd_fastest rather than epd_quality, even though both slots tend
 // to be spare. The fast modes take the flg_fast branch, which writes
@@ -606,9 +551,9 @@ void pushCanvas(lgfx::epd_mode::epd_mode_t epdMode) {
 // page turn makes) and on the glass it reads as the white flash a scrub is
 // expected to open with.
 //
-// Either way this writes the panel's own buffer and not the canvas, so the frame
-// the caller is about to push survives untouched -- which matters for
-// displayGray8Canvas(), where the canvas holds grey levels.
+// Either way this writes the panel's own buffer, so it goes before the frame is
+// written there. The canvas survives untouched, which matters for
+// displayGray8Canvas(), where it holds grey levels.
 void normalizeForCleanBank() {
   if (!g_cleanBankNeedsFreshBackground || !lastPushUsedCleanBank()) return;
   const auto bank = g_noDriveBankAvailable ? lgfx::epd_mode::epd_fastest : lgfx::epd_mode::epd_fast;
@@ -640,20 +585,6 @@ void normalizeForCleanBank() {
 // pixels land (16 levels, no dither), fast when the refresh goes out (no eraser,
 // and the same LUT bank the B/W base used, so Panel_EPD's per-pixel diff still
 // skips everything that did not change).
-// As pushCanvasGraded(), but returns once the panel task owns the job rather than
-// once the waveform has finished. See ingestDisplay() for why the yield stays.
-void pushCanvasGradedAsync(lgfx::epd_mode::epd_mode_t refreshMode) {
-  if (!g_canvas) return;
-  g_dev.waitDisplay();
-  g_dev.setEpdMode(lgfx::epd_mode::epd_quality);
-  g_dev.setAutoDisplay(false);
-  g_canvas->pushSprite(0, 0);  // writes the panel buffer, queues no refresh
-  g_dev.setAutoDisplay(true);
-  g_dev.setEpdMode(refreshMode);
-  g_dev.display();  // covers the rect pushSprite accumulated
-  ingestDisplay();
-}
-
 void pushCanvasGraded(lgfx::epd_mode::epd_mode_t refreshMode) {
   if (!g_canvas) return;
   g_dev.waitDisplay();
@@ -686,6 +617,31 @@ void pushCanvasGraded(lgfx::epd_mode::epd_mode_t refreshMode) {
                 (unsigned long)(tSprite - tWait), (unsigned long)(tDisplay - tSprite),
                 (unsigned long)(millis() - tDisplay));
 #endif
+}
+
+// Write a 1-bpp frame, with the gray planes over it when asked, into the panel's buffer and queue its refresh. Returns
+// while the waveform runs.
+//
+// The write keeps 16 levels whatever the mode of the refresh. Pixels that are plain black or white come out the same
+// under either rule of the panel's quantiser, and the grays must not be dithered to the rails, see pushCanvasGraded().
+void pushFrame(const uint8_t* fb, lgfx::epd_mode::epd_mode_t epdMode, bool withGray) {
+  uint8_t* const frame = g_dev.panelFrame();
+  if (!frame || !fb) return;
+  // Blocking on purpose, and before the frame is written: this is a refresh of its own, and it paints through the
+  // buffer the frame goes into.
+  if (epdMode == lgfx::epd_mode::epd_text) normalizeForCleanBank();
+  g_lastBaseEpdMode = epdMode;
+  g_dev.waitDisplay();  // never write the buffer while a refresh may be reading it
+#if defined(LGFX_EPD_PUSH_TRACE) && LGFX_EPD_PUSH_TRACE
+  const uint32_t tWait = millis();
+#endif
+  panelepd::writeFrame(frame, fb, g_wb, g_h);
+  if (withGray) overlayPanelGray(panelepd::GrayRule::Levels);
+#if defined(LGFX_EPD_PUSH_TRACE) && LGFX_EPD_PUSH_TRACE
+  Serial.printf("[epd] frame push: mode=%s gray=%d write=%lums\n", epdModeName(epdMode), withGray,
+                (unsigned long)(millis() - tWait));
+#endif
+  queueRefresh(epdMode);
 }
 
 }  // namespace
@@ -750,6 +706,7 @@ void LgfxEpdDriver::begin(EpdBus& bus) {
                 static_cast<unsigned>(dmaFreeBefore),
                 static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL)));
   g_dev.setRotation(_cfg.rotation);
+  if (_cfg.rotation != 0) Serial.printf("[epd] rotation %u: 1-bpp frames are written unrotated\n", _cfg.rotation);
   g_dev.setEpdMode(lgfx::epd_mode::epd_fast);
   g_grayDark = _cfg.grayDark;
   g_grayLight = _cfg.grayLight;
@@ -779,13 +736,7 @@ bool LgfxEpdDriver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* 
   (void)bus;
   (void)prev;
 #if FREEINK_DRIVER_LGFX_EPD
-  fillCanvasBW(fb);  // expand the 1-bpp frame into the gray canvas
-  const auto epdMode = epdModeFor(mode);
-  // Blocking on purpose: this is a separate refresh that must complete before the
-  // one below is queued, and it settles itself.
-  if (epdMode == lgfx::epd_mode::epd_text) normalizeForCleanBank();
-  g_lastBaseEpdMode = epdMode;
-  pushCanvasAsync(g_lastBaseEpdMode);
+  pushFrame(fb, epdModeFor(mode), false);
   g_pendingTurnOff = turnOff;
   return true;
 #else
@@ -843,22 +794,18 @@ void LgfxEpdDriver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
 // while the waveform runs.
 //
 // Safe to hand the host framebuffer back this early because this panel does not
-// read it during the refresh: pushSprite() copies the canvas into Panel_EPD's own
-// 4bpp buffer synchronously, and the refresh walks that buffer and _step_framebuf.
+// read it during the refresh: pushFrame() writes it into Panel_EPD's own 4bpp
+// buffer synchronously, and the refresh walks that buffer and _step_framebuf.
 // That is the same property displayGrayscaleFrame() relies on when it deliberately
 // skips swapBuffers().
 bool LgfxEpdDriver::displayGrayFrameStart(EpdBus& bus, const uint8_t* fb, RefreshMode mode, bool turnOff) {
   (void)bus;
 #if FREEINK_DRIVER_LGFX_EPD
   if (!fb) return false;
-  g_dev.waitDisplay();  // never write the canvas while a refresh may be in flight
-  fillCanvasBW(fb);
-  overlayCanvasGray();
-  const auto epdMode = epdModeFor(mode);
-  // Blocking on purpose: a separate refresh that must finish before ours is queued.
-  if (epdMode == lgfx::epd_mode::epd_text) normalizeForCleanBank();
-  g_lastBaseEpdMode = epdMode;
-  pushCanvasGradedAsync(g_lastBaseEpdMode);
+  // HALF and FULL go out through the GC16-style clean table, whose columns land
+  // every level exactly, so the periodic scrub page carries its greys too. FAST
+  // takes the differential bank.
+  pushFrame(fb, epdModeFor(mode), true);
   g_pendingTurnOff = turnOff;
   return true;
 #else
@@ -869,28 +816,9 @@ bool LgfxEpdDriver::displayGrayFrameStart(EpdBus& bus, const uint8_t* fb, Refres
 #endif
 }
 
+// The blocking path is the deferred one plus its finish, as for display().
 void LgfxEpdDriver::displayGrayFrame(EpdBus& bus, const uint8_t* fb, RefreshMode mode, bool turnOff) {
-  (void)bus;
-#if FREEINK_DRIVER_LGFX_EPD
-  if (!fb) return;
-  g_dev.waitDisplay();  // never write the canvas while a refresh may be in flight
-  fillCanvasBW(fb);
-  overlayCanvasGray();
-  // HALF and FULL go out through the GC16-style clean table, whose columns land
-  // every level exactly, so the periodic scrub page carries its greys too. FAST
-  // takes the differential bank. Either way the write itself must be graded: a
-  // fast-mode write Bayer-dithers the greys to the rails before any LUT is
-  // consulted.
-  const auto epdMode = epdModeFor(mode);
-  if (epdMode == lgfx::epd_mode::epd_text) normalizeForCleanBank();
-  g_lastBaseEpdMode = epdMode;
-  pushCanvasGraded(g_lastBaseEpdMode);
-  if (turnOff) g_dev.sleep();
-#else
-  (void)fb;
-  (void)mode;
-  (void)turnOff;
-#endif
+  if (displayGrayFrameStart(bus, fb, mode, turnOff)) displayFinish(bus, fb);
 }
 
 void LgfxEpdDriver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
@@ -933,22 +861,18 @@ void LgfxEpdDriver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
   (void)lut;
   (void)factoryMode;
 #if FREEINK_DRIVER_LGFX_EPD
-  (void)fb;             // the canvas from the base push IS the base; see overlayCanvasGray()
-  overlayCanvasGray();  // darken only the pixels the planes select
+  (void)fb;  // the frame the base push left in the panel's buffer IS the base; see overlayPanelGray()
+  // On a board whose fast bank carries grey columns the greys go in as levels: dithered to the two rails they
+  // were black speckle. The other board gets what the panel's own quantiser writes under the base's mode.
+  const bool fastBase =
+      g_lastBaseEpdMode == lgfx::epd_mode::epd_fast || g_lastBaseEpdMode == lgfx::epd_mode::epd_fastest;
+  g_dev.waitDisplay();  // never write the buffer while a refresh may be reading it
+  overlayPanelGray(!_cfg.grayNudgeInFastBank && fastBase ? panelepd::GrayRule::Dithered : panelepd::GrayRule::Levels);
   // Refresh under the mode the base push used. Panel_EPD's per-pixel diff keys
   // on the epd_mode LUT offset, so switching modes here re-drives every pixel --
   // a full-screen flash on any page the host refreshed with HALF or FULL.
-  //
-  // The pixel write is a separate question from the refresh, and on a board
-  // whose fast bank carries grey columns it must not go out under a fast mode:
-  // _draw_pixels() Bayer-dithers to the two rails there, which is what turned
-  // the greys into black speckle. pushCanvasGraded() writes under a graded mode
-  // and refreshes under this one.
-  if (_cfg.grayNudgeInFastBank) {
-    pushCanvasGraded(g_lastBaseEpdMode);
-  } else {
-    pushCanvas(g_lastBaseEpdMode);
-  }
+  queueRefresh(g_lastBaseEpdMode);
+  awaitDisplay();
   if (turnOff) g_dev.sleep();
 #else
   (void)fb;
@@ -959,8 +883,10 @@ void LgfxEpdDriver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
 void LgfxEpdDriver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
   (void)bus;
 #if FREEINK_DRIVER_LGFX_EPD
-  if (!bw) return;
-  fillCanvasBW(bw);
+  uint8_t* const frame = g_dev.panelFrame();
+  if (!bw || !frame) return;
+  g_dev.waitDisplay();  // never write the buffer while a refresh may be reading it
+  panelepd::writeFrame(frame, bw, g_wb, g_h);
 #else
   (void)bw;
 #endif

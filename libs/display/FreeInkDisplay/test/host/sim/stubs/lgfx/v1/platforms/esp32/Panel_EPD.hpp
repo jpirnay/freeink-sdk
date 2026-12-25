@@ -11,6 +11,8 @@
 //  - _buf, 4 bpp, two pixels a byte, even x in the high nibble, 0xFF at init (:202, :364-370, :504-514)
 //  - the write-time quantiser, which reads _epd_mode when the pixels are WRITTEN (:349-357, :491-502)
 //  - the modified range and display(), which reads _epd_mode again when the refresh is QUEUED (:544-589)
+//  - _buf as a protected pointer (Panel_HasBuffer.hpp): the driver writes 1-bpp frames there itself and then displays
+//    the rectangle it wrote
 //  - the per-pair request record _step_framebuf[1] and the three request rules of task_update (:930-1018)
 //  - the chain eraser -> bank -> idle that blit_dmabuf runs for a requested pair (:806-883)
 //  - the 2-bit drive codes of a waveform row (:76-81) and the bank offsets (:261-283)
@@ -132,9 +134,10 @@ class Panel_EPD {
     _w = _cfg.panel_width;
     _h = _cfg.panel_height;
     _pairsPerRow = (_w + 1) >> 1;
-    _buf.assign(size_t(_pairsPerRow) * _h, 0xFF);  // :202
-    _d0.assign(_buf.size(), 0x8888);               // :256 "initial value: gray"; bit 15 set = idle (:822)
-    _d1.assign(_buf.size(), 0x8888);
+    _store.assign(size_t(_pairsPerRow) * _h, 0xFF);  // :202
+    _buf = _store.data();
+    _d0.assign(_store.size(), 0x8888);  // :256 "initial value: gray"; bit 15 set = idle (:822)
+    _d1.assign(_store.size(), 0x8888);
     resetRange();                      // :203-206
     _epdMode = epd_mode::epd_quality;  // :163
     _autoDisplay = true;               // :164
@@ -155,7 +158,7 @@ class Panel_EPD {
 
   // writeFillRectPreclipped (:338-373), rotation 0 (Panel_HasBuffer.cpp:140-150 leaves x, y alone).
   void fillRect(int x, int y, int w, int h, uint8_t raw) {
-    if (w <= 0 || h <= 0 || _buf.empty()) return;
+    if (w <= 0 || h <= 0 || !_buf) return;
     const int xs = std::max(0, x), ys = std::max(0, y), xe = std::min(_w, x + w) - 1, ye = std::min(_h, y + h) - 1;
     if (xs > xe || ys > ye) return;
     touch(xs, ys, xe, ye);
@@ -165,7 +168,7 @@ class Panel_EPD {
   }
   // writeImage of 8-bit gray rows (:476-531), as LGFX_Sprite::pushSprite(0, 0) of a grayscale_8bit sprite reaches it.
   void writeGray8(int x, int y, int w, int h, const uint8_t* src) {
-    if (w <= 0 || h <= 0 || !src || _buf.empty()) return;
+    if (w <= 0 || h <= 0 || !src || !_buf) return;
     for (int yy = 0; yy < h; ++yy) {
       const int py = y + yy;
       if (py < 0 || py >= _h) continue;
@@ -184,6 +187,7 @@ class Panel_EPD {
   // Panel_EPD::display (:553-589), then what task_update does with the queued rectangle (:904-1061).
   void display(int x = 0, int y = 0, int w = 0, int h = 0) {
     if (w > 0 && h > 0) {
+      if (x == 0 && y == 0 && w == _w && h == _h) ++_writesSince;  // the caller wrote _buf itself
       _left = std::min(_left, x);
       _right = std::max(_right, x + w - 1);
       _top = std::min(_top, y);
@@ -205,6 +209,9 @@ class Panel_EPD {
   }
   // Where a pixel resting at `start` ends when the bank of `mode` runs the column of `level` (mode 0 = lut_eraser).
   int simResponse(int mode, int level, int start) const { return _resp[mode][level][start]; }
+
+ protected:
+  uint8_t* _buf = nullptr;  // 4 bpp, what the next refresh is asked to show
 
  private:
   static constexpr uint8_t kBayer[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};  // :74
@@ -314,7 +321,7 @@ class Panel_EPD {
 
   // task_update, one queued rectangle (:912-1019), run to completion as blit_dmabuf would over the following frames.
   void runUpdate(int x, int y, int w, int h, epd_mode_t mode) {
-    if (_buf.empty()) return;
+    if (!_buf) return;
     const bool fast = mode == epd_mode::epd_fastest || mode == epd_mode::epd_fast;  // :912-913
     uint16_t lutOffset = uint16_t(_offset[mode] << 8);                              // :920
     if (fast) lutOffset = uint16_t(lutOffset + 0x8000);                             // :922
@@ -414,7 +421,7 @@ class Panel_EPD {
   config_detail_t _detail;
   Bus_EPD* _bus = nullptr;
   int _w = 0, _h = 0, _pairsPerRow = 0;
-  std::vector<uint8_t> _buf;       // 4 bpp, what the next refresh is asked to show
+  std::vector<uint8_t> _store;     // what _buf points at
   std::vector<uint16_t> _d0, _d1;  // _step_framebuf: running step, last request
   std::vector<uint8_t> _pos;       // the glass
   std::vector<uint8_t> _requested, _recordBefore, _posBefore, _target;

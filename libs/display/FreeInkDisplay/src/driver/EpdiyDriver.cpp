@@ -103,7 +103,7 @@ uint8_t* planeBuffer(GrayPlane plane) {
 
 // Paint the planes' grey pixels over the B/W base the last display() left in
 // the front buffer. The facade's framebuffer holds the last plane by now, not
-// the page (see LgfxEpdDriver's overlayCanvasGray), so it is not used.
+// the page (see LgfxEpdDriver's overlayPanelGray), so it is not used.
 // Returns false when the planes select no pixel.
 bool overlayGray() {
   if (!g_lsb || !g_msb) return false;

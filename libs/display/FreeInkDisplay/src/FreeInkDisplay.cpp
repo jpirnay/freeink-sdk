@@ -1745,9 +1745,9 @@ bool FreeInkDisplay::getGray16Levels(uint8_t (*paths)[3]) const {
 void FreeInkDisplay::cleanupGrayscaleWithPreviousBuffer() {
   cancelGrayscalePass();
   // The baseline must be the frame that is ON THE PANEL: drivers restore their diff state from it
-  // (LgfxEpdDriver seeds its canvas with fillCanvasBW(), and that canvas is what Panel_EPD diffs
-  // the next push against). Handing over a frame that was never displayed makes the next refresh
-  // drive the wrong pixels -- ghosting, arriving one page later than the cause.
+  // (LgfxEpdDriver writes it into Panel_EPD's buffer, the base the next displayGray() darkens).
+  // Handing over a frame that was never displayed makes the next refresh drive the wrong pixels --
+  // ghosting, arriving one page later than the cause.
   //
   // frameBufferActive is the ONLY candidate, and only while it is known to be that frame (below).
   // frameBuffer is never a substitute, in either of the two ways the secondary can be away:

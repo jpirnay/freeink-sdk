@@ -36,8 +36,9 @@ class LGFX_Device {
   void waitDisplay() {
     if (_panel) _panel->waitDisplay();
   }
-  void display() {
-    if (_panel) _panel->display(0, 0, 0, 0);
+  void display() { display(0, 0, 0, 0); }
+  void display(int x, int y, int w, int h) {
+    if (_panel) _panel->display(x, y, w, h);
   }
   static uint32_t color888(uint8_t r, uint8_t g, uint8_t b) { return (uint32_t(r) << 16) | (uint32_t(g) << 8) | b; }
   // The panel takes 8-bit gray (Panel_EPD.cpp:171-176). Only white is ever filled (LgfxEpdDriver.cpp:608), and white
