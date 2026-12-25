@@ -1186,7 +1186,7 @@ constexpr SdmmcPins NO_SDMMC = {
 constexpr BatteryGaugeConfig NO_GAUGE = {PIN_UNASSIGNED, PIN_UNASSIGNED, 0, 0, 0};  // ADC battery
 
 // Shared display SPI default for every Xteink board and controller variant.
-constexpr uint32_t XTEINK_DISPLAY_SPI_HZ = 10000000u;
+constexpr uint32_t XTEINK_DISPLAY_SPI_HZ = 16000000u;  // 80 MHz APB / 5
 
 // X3 keeps the 20 MHz it was validated at. DELIBERATE FORK DEVIATION.
 //
