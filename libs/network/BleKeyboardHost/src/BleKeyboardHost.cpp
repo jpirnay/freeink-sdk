@@ -197,6 +197,9 @@ uint8_t g_lastGenericCode = 0;        // last non-zero code seen on the generic 
 // byte that has not changed since this report is not a code (see onReportIngest).
 constexpr size_t kShapedReportBytes = 32;
 uint8_t g_lastShapedReport[kShapedReportBytes] = {};
+// Whether a keyboard-shaped report of this connection has held a key or a modifier: then the device is a
+// keyboard, and a byte its reports always carry is never a code. Used on the report path only.
+bool g_shapedReportsType = false;
 volatile uint32_t g_lastReportMs = 0;  // millis() of the last HID notification (stale-release)
 // A keyboard whose Report Map has one Input item, a Keyboard-page array of 8- or
 // 16-bit slots (Flic Duo: four 16-bit slots, "4F 00 .." for Right Arrow), has no
@@ -403,6 +406,7 @@ bool setupHid(NimBLEClient* client) {
   g_bareKeys = {};
   g_lastGenericCode = 0;
   memset(g_lastShapedReport, 0, sizeof(g_lastShapedReport));
+  g_shapedReportsType = false;
   if (NimBLERemoteCharacteristic* rmap = hid->getCharacteristic(NimBLEUUID(kCharReportMap))) {
     if (rmap->canRead()) {
       NimBLEAttValue v = rmap->readValue();
@@ -810,6 +814,7 @@ bool BleKeyboardHost::end(uint32_t timeoutMs) {
   if (NimBLEDevice::isInitialized()) return false;
   g_lastGenericCode = 0;
   memset(g_lastShapedReport, 0, sizeof(g_lastShapedReport));
+  g_shapedReportsType = false;
   g_lastReportMs = 0;
 
   portENTER_CRITICAL(&g_mux);
@@ -1292,6 +1297,7 @@ void BleKeyboardHost::onReportIngest(const uint8_t* data, size_t len) {
     portEXIT_CRITICAL(&g_mux);
 
     memcpy(prevKeys_, keys, sizeof(prevKeys_));
+    if (cur != 0 || mod != 0) g_shapedReportsType = true;
   }
 
   // --- Generic fallback for non-keyboard remotes -----------------------------
@@ -1309,14 +1315,16 @@ void BleKeyboardHost::onReportIngest(const uint8_t* data, size_t len) {
     // keeps 0x39 in its reserved byte, which this path read as a key on every release (found by
     // Free-Ink/freeink-sdk PR #92, Mathias Karstaedt). That PR closes the path to keyboard-shaped
     // reports altogether; a code a remote puts in the reserved byte (testStreamedHeldKeyIsOnePress)
-    // still goes through here, as it changes from its release frame. A remote that repeats the same
-    // such report for each press, with no release report between, reads as one press.
+    // still goes through here, as it changes from its release frame. A remote may send no release at all and
+    // repeat the same report for each press: there the silence that ends a press (kReleaseTimeoutMs) also ends
+    // the comparison, unless the device has shown itself to be a keyboard.
     uint8_t changed[kShapedReportBytes];
     const uint8_t* scan = p;
     size_t scanLen = n;
     if (keyboardShaped) {
       scanLen = n < kShapedReportBytes ? n : kShapedReportBytes;
-      for (size_t i = 0; i < scanLen; ++i) changed[i] = p[i] != g_lastShapedReport[i] ? p[i] : 0;
+      const bool newPress = !g_shapedReportsType && now - lastMs > kReleaseTimeoutMs;
+      for (size_t i = 0; i < scanLen; ++i) changed[i] = newPress || p[i] != g_lastShapedReport[i] ? p[i] : 0;
       scan = changed;
     }
     size_t codeIdx = 0;
@@ -1652,6 +1660,7 @@ void BleKeyboardHost::onLinkDown() {
   memset(prevKeys_, 0, sizeof(prevKeys_));
   g_lastGenericCode = 0;
   memset(g_lastShapedReport, 0, sizeof(g_lastShapedReport));
+  g_shapedReportsType = false;
 }
 
 void BleKeyboardHost::onConnectFailed(const char* reason) {
