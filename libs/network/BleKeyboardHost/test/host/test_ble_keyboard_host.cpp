@@ -1337,13 +1337,40 @@ void testQuickReleaseWithAConstantBitIsARelease() {
   fakeble::advanceMillis(1000);
   host().poll();
   frame(in, {0x00, 0x12, 0x00});
-  // The key decoder takes the constant bits for a key of its own here (byte index 0xFF).
-  std::vector<freeink::RawButtonEvent> edges;
-  for (const freeink::RawButtonEvent& e : drainRaw()) {
-    if (e.byteIndex == 1) edges.push_back(e);
-  }
+  const std::vector<freeink::RawButtonEvent> edges = drainRaw();
   CHECK(edges.size() == 2);
   if (edges.size() == 2) CHECK(!edges[1].pressed && edges[1].atMs - edges[0].atMs == 1000);
+}
+
+// The release frame of a remote that keeps a bit set there is no key of its own, however long the button was held.
+void testReleaseWithAConstantBitIsNoKey() {
+  const int in = connectBareRemote(3);
+  const auto keysOf = [in](const uint32_t heldMs) {
+    frame(in, {0x00, 0x13, 0x00});
+    fakeble::advanceMillis(heldMs);
+    host().poll();
+    frame(in, {0x00, 0x12, 0x00});
+    fakeble::advanceMillis(400);
+    host().poll();
+    return drainKeys();
+  };
+  CHECK(keysOf(80) == 1);
+  CHECK(keysOf(1000) == 1);
+  CHECK(keysOf(80) == 1);
+  CHECK(keysOf(200) == 1);
+
+  // One that sends its presses only has no such frame: each is a key.
+  fakeble::peerDisconnect();
+  CHECK(fakeble::connectTo(kRemote));
+  host().setReportsPressesOnly();
+  int keys = 0;
+  for (const uint8_t code : {0x52, 0x50, 0x52, 0x50}) {
+    frame(in, {0x00, code, 0x00});
+    fakeble::advanceMillis(400);
+    host().poll();
+    keys += drainKeys();
+  }
+  CHECK(keys == 4);
 }
 
 // A press reported twice in a row is not a stream on a remote that sends its
@@ -1481,6 +1508,15 @@ void testAxisGamepadButtonComesAsOneTapNamedByItsZone() {
   if (edges.size() != 2) return;
   CHECK(edges[0].pressed && edges[0].code() == 0xFFFF43u && edges[0].keycode == 0x43);
   CHECK(!edges[1].pressed && edges[1].code() == 0xFFFF43u);
+
+  // Held in silence for longer than a stream's pause: the release frame still names it.
+  frame(in, {0x13, 0xD0, 0x07, 0x84, 0x03});
+  fakeble::advanceMillis(1000);
+  host().poll();
+  frame(in, {0x12, 0xD0, 0x07, 0x84, 0x03});
+  const std::vector<freeink::RawButtonEvent> held = drainRaw();
+  CHECK(held.size() == 2);
+  if (!held.empty()) CHECK(held[0].pressed && held[0].code() == 0xFFFF43u);
 }
 
 void testNextLinkStartsWithNoButtonHeld() {
@@ -1618,6 +1654,7 @@ int main() {
   testReleasingRemoteIsNeverCalledPressOnly();
   testPressOnlyButtonWithinTheLastOnesBits();
   testQuickReleaseWithAConstantBitIsARelease();
+  testReleaseWithAConstantBitIsNoKey();
   testPressSentTwiceIsHeldUntilItsRelease();
   testOverlappingKeysComeOnceEach();
   testStatusByteAtConnectIsFlaggedAsTheRest();

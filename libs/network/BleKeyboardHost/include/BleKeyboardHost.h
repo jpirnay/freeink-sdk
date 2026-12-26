@@ -246,6 +246,9 @@ class BleKeyboardHost {
   bool pushRawLocked(uint32_t code, bool pressed, uint32_t atMs, uint8_t keycode, uint8_t mods, uint8_t keep,
                      bool wasRest = false);
   void ingestRawEdge(const uint8_t* data, size_t len, uint32_t now, uint32_t lastMs);
+  // Whether this is the frame its report rests in, on a remote known to send releases: a byte it keeps set there is no
+  // button. False until the link's first release.
+  bool atRest(const uint8_t* data, size_t len) const;
   void enqueue(const KeyEvent& ev);    // ring push (spinlock-guarded)
   void emitUsage(uint8_t usage, uint8_t mods);  // translate + enqueue
   void persistBonds();
