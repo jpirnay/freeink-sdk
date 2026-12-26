@@ -1135,6 +1135,17 @@ spacing rather than using the smallest valid hit target as the row design.
 for every list item. Use `theme.listMinRowHeight` for a deliberate list minimum,
 or a positive `props.rowHeight` for a particular list.
 
+Two properties keep a row's texts whole where the panel is narrow or the text
+large. Both are off by default:
+
+- `valueBelowLabel = true` draws a value on a line of its own under the label
+  where one of the two would be cut beside the other. It applies to rows without
+  a subtitle whose label may wrap (`labelText.maxLines > 1`).
+- `fitFont` names a smaller face for a label, value or heading that is still cut
+  with all the room there is. `NO_FONT` (the default) leaves it cut.
+
+A text that fits is drawn as without them.
+
 Use `screen.syncListViewport(nav, props, count, selectionOffset)` before loading
 a virtualized window or calling `screen.list(props)`. It resolves the same fonts,
 padding and minimum as drawing, then computes the allocation bound and applies

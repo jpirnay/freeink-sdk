@@ -524,6 +524,8 @@ struct Paint {
 };
 
 using FontId = uint16_t;
+// No face: a property that names one only when it is wanted.
+static constexpr FontId NO_FONT = 0xFFFF;
 
 enum class TextAlign : uint8_t {
   Left,
