@@ -1373,6 +1373,31 @@ void testReleaseWithAConstantBitIsNoKey() {
   CHECK(keys == 4);
 }
 
+// A remote that only reports presses, before its kind is known: a button whose code has no bit of its own after the
+// last one's reads as a release there. Its next press is a key all the same, and a press in the raw stream.
+void testPressOnlyButtonThatReadsAsARestKeepsItsKey() {
+  const int in = connectBareRemote(3);
+  for (const std::vector<uint8_t>& codes :
+       {std::vector<uint8_t>{0x52, 0x50, 0x50}, {0x50, 0x52, 0x50, 0x50}, {0x52, 0x50, 0x52, 0x50, 0x52, 0x50}}) {
+    fakeble::peerDisconnect();
+    CHECK(fakeble::connectTo(kRemote));
+    drainRaw();
+    drainKeys();
+    int keys = 0;
+    size_t presses = 0;
+    for (const uint8_t code : codes) {
+      frame(in, {0x00, code, 0x00});
+      fakeble::advanceMillis(400);
+      host().poll();
+      keys += drainKeys();
+      // The last press stays open until the next one: nothing tells it from a held button yet.
+      for (const freeink::RawButtonEvent& e : drainRaw()) presses += e.pressed ? 1 : 0;
+    }
+    CHECK(keys == static_cast<int>(codes.size()));
+    CHECK(presses == codes.size());
+  }
+}
+
 // A press reported twice in a row is not a stream on a remote that sends its
 // releases: the hold lasts until the release frame.
 void testPressSentTwiceIsHeldUntilItsRelease() {
@@ -1655,6 +1680,7 @@ int main() {
   testPressOnlyButtonWithinTheLastOnesBits();
   testQuickReleaseWithAConstantBitIsARelease();
   testReleaseWithAConstantBitIsNoKey();
+  testPressOnlyButtonThatReadsAsARestKeepsItsKey();
   testPressSentTwiceIsHeldUntilItsRelease();
   testOverlappingKeysComeOnceEach();
   testStatusByteAtConnectIsFlaggedAsTheRest();

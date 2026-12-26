@@ -1456,7 +1456,7 @@ bool BleKeyboardHost::atRest(const uint8_t* data, const size_t len) const {
   if (rawEnds_ != RawEnds::Frame) return false;
   const RawFrame f = rawFrameOf(data, len);
   for (uint8_t i = 0; i < rawRestCount_; ++i) {
-    if (rawRest_[i].id == f.id) return rawRest_[i].known && memcmp(rawRest_[i].rest, f.bytes, sizeof(f.bytes)) == 0;
+    if (rawRest_[i].id == f.id) return rawRest_[i].released && memcmp(rawRest_[i].rest, f.bytes, sizeof(f.bytes)) == 0;
   }
   return false;
 }
@@ -1492,6 +1492,8 @@ void BleKeyboardHost::ingestRawEdge(const uint8_t* data, size_t len, const uint3
   // A keyboard's second key going down or up is neither, while the first is held.
   const bool keyStays = slots.holdsPressed(f, rawCode_, rawBehind_);
   if (clears && !adds && !keyStays && !nextPress) {
+    const bool atOnce = now - lastMs <= kReleaseTimeoutMs;
+    r.released = atOnce || (r.released && memcmp(r.rest, f.bytes, sizeof(r.rest)) == 0);
     memcpy(r.rest, f.bytes, sizeof(r.rest));
     r.known = true;
   }

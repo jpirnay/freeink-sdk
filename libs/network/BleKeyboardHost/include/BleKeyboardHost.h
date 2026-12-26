@@ -247,7 +247,8 @@ class BleKeyboardHost {
                      bool wasRest = false);
   void ingestRawEdge(const uint8_t* data, size_t len, uint32_t now, uint32_t lastMs);
   // Whether this is the frame its report rests in, on a remote known to send releases: a byte it keeps set there is no
-  // button. False until the link's first release.
+  // button. False until the link's first short click: after a longer one it can be another button of a remote that only
+  // reports presses.
   bool atRest(const uint8_t* data, size_t len) const;
   void enqueue(const KeyEvent& ev);    // ring push (spinlock-guarded)
   void emitUsage(uint8_t usage, uint8_t mods);  // translate + enqueue
@@ -312,6 +313,7 @@ class BleKeyboardHost {
     uint8_t id;
     uint8_t frames;  // frames seen, capped at 2: the first one may itself be the rest state
     bool known;      // rest is a frame the remote sent, not the all-zero guess
+    bool released;   // it came at once after a press: a release, not the next press of a remote that only reports those
     uint8_t rest[8];
     uint8_t prev[8];
   };
