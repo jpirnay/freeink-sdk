@@ -55,6 +55,9 @@ constexpr uint8_t kMaxInputReportChars = 4;
 // report arrives within this window, treat the key as released so one physical press
 // yields one event and the next press re-triggers.
 constexpr uint32_t kReleaseTimeoutMs = 150;
+// A press sent twice and then silent, on a remote that sends its releases: held, or its release was lost. Longer than
+// anyone holds a button for its long press.
+constexpr uint32_t kLostReleaseMs = 3000;
 constexpr uint32_t kReconnectBackoffMs = 4000;
 constexpr uint32_t kConnectTimeoutMs = 8000;
 constexpr uint32_t kTeardownConnectWaitMs = kConnectTimeoutMs + 500;
@@ -255,6 +258,45 @@ uint32_t rawButtonCode(const RawFrame& f, const uint8_t* rest) {
     if (f.bytes[i] != rest[i]) return f.bytes[i] | i << 8 | static_cast<uint32_t>(f.id) << 16;
   }
   return 0;
+}
+
+// Where a keyboard's report has its key slots, as the key decode reads them. step 0 = no such report: a remote whose
+// Report Map declares no keyboard can have anything in these bytes.
+struct KeySlots {
+  uint8_t first = 0;
+  uint8_t step = 0;
+
+  bool hold(const uint8_t* bytes, const uint8_t usage) const {
+    for (size_t i = first; step != 0 && i < sizeof(RawFrame::bytes); i += step) {
+      if (bytes[i] == usage && (step == 1 || i + 1 >= sizeof(RawFrame::bytes) || bytes[i + 1] == 0)) return true;
+    }
+    return false;
+  }
+  // The first key in `now` that `before` does not hold. 0 = none; 1 is ErrorRollOver, no key.
+  uint8_t added(const uint8_t* before, const uint8_t* now) const {
+    for (size_t i = first; step != 0 && i < sizeof(RawFrame::bytes); i += step) {
+      if (now[i] > 1 && hold(now, now[i]) && !hold(before, now[i])) return now[i];
+    }
+    return 0;
+  }
+  // Whether `f` still holds the button `code` names, one of these slots' keys, or the key behind it.
+  bool holdsPressed(const RawFrame& f, const uint32_t code, const uint8_t behind) const {
+    if (step == 0 || code == 0 || static_cast<uint8_t>(code >> 16) != f.id) return false;
+    if (static_cast<uint8_t>(code >> 8) < first) return false;
+    return hold(f.bytes, static_cast<uint8_t>(code)) || (behind != 0 && hold(f.bytes, behind));
+  }
+  bool same(const uint8_t* before, const uint8_t* now) const {
+    return step == 0 || memcmp(before + first, now + first, sizeof(RawFrame::bytes) - first) == 0;
+  }
+};
+
+KeySlots keySlotsOf(const uint8_t reportId, const size_t len) {
+  if (!g_hasKeyboardPage) return {};
+  const size_t n = len == 9 ? 8 : len;
+  if (isBareKeys(reportId, n)) return {0, g_bareKeys.slotBytes};
+  if (n >= 8) return {2, 1};
+  if (n == 7) return {1, 1};
+  return {};
 }
 
 BleKeyboardHost& self() { return BleKeyboardHost::getInstance(); }
@@ -831,6 +873,10 @@ bool BleKeyboardHost::end(uint32_t timeoutMs) {
   rawCode_ = 0;
   rawReports_ = 0;
   rawDropped_ = false;
+  rawBehind_ = 0;
+  rawPressed_ = false;
+  rawEnds_ = RawEnds::Unknown;
+  rawReleased_ = false;
   portEXIT_CRITICAL(&g_mux);
   rawRestCount_ = 0;
   connAddr_[0] = '\0';
@@ -862,11 +908,15 @@ void BleKeyboardHost::poll() {
     g_lastGenericCode = 0;
   }
 
-  // Silence ends a raw button only on a remote that was streaming it; one that
-  // sends a frame per edge is still holding and sends its own release. The
-  // release is dated by the last frame, which is when the button came up.
+  // Silence ends a raw button only on a remote that was streaming it or that never
+  // reports a release; one that sends a frame per edge is still holding and sends its
+  // own release. Two frames can be a press sent twice: on a remote known to send its
+  // releases that is held, until kLostReleaseMs. The release is dated by the last
+  // frame, which is when the button came up.
   portENTER_CRITICAL(&g_mux);
-  if (rawCode_ != 0 && rawReports_ > 1 && (millis() - g_lastReportMs) > kReleaseTimeoutMs) {
+  const uint8_t streamedFrom = rawEnds_ == RawEnds::Silence ? 1 : 2;
+  const uint32_t silenceMs = rawEnds_ == RawEnds::Frame && rawReports_ == 2 ? kLostReleaseMs : kReleaseTimeoutMs;
+  if (rawCode_ != 0 && rawReports_ >= streamedFrom && (millis() - g_lastReportMs) > silenceMs) {
     if (!rawDropped_) pushRawLocked(rawCode_, false, g_lastReportMs, 0, 0, 0);
     rawDropped_ = false;
     rawCode_ = 0;
@@ -1174,6 +1224,19 @@ bool BleKeyboardHost::pushRawLocked(const uint32_t code, const bool pressed, con
   return true;
 }
 
+bool BleKeyboardHost::reportsPressesOnly() const {
+  portENTER_CRITICAL(&g_mux);
+  const bool only = rawEnds_ == RawEnds::Silence && !rawReleased_;
+  portEXIT_CRITICAL(&g_mux);
+  return only;
+}
+
+void BleKeyboardHost::setReportsPressesOnly() {
+  portENTER_CRITICAL(&g_mux);
+  if (rawEnds_ == RawEnds::Unknown) rawEnds_ = RawEnds::Silence;
+  portEXIT_CRITICAL(&g_mux);
+}
+
 void BleKeyboardHost::enqueue(const KeyEvent& ev) {
   portENTER_CRITICAL(&g_mux);
   const uint8_t next = static_cast<uint8_t>((ringHead_ + 1) % kKeyQueueLen);
@@ -1402,18 +1465,30 @@ void BleKeyboardHost::ingestRawEdge(const uint8_t* data, size_t len, const uint3
   RawRest& r = rawRest_[slot];
   uint8_t adds = 0;
   uint8_t clears = 0;
+  bool emptied = false;
+  bool changed = false;
   for (uint8_t i = 0; i < 8; ++i) {
     adds |= f.bytes[i] & ~r.prev[i];
     clears |= r.prev[i] & ~f.bytes[i];
+    if (f.bytes[i] != r.prev[i]) (f.bytes[i] == 0 ? emptied : changed) = true;
   }
-  if (clears && !adds) {
+  const bool blank = emptied && !changed;
+  // On a remote that only reports presses, a frame after silence is the next press, also when its code has no bit of
+  // its own (Up 0x52, then Left 0x50): no rest frame to learn.
+  const bool nextPress = rawEnds_ == RawEnds::Silence && now - lastMs > kReleaseTimeoutMs && !blank;
+  const KeySlots slots = frameAxisPad_ ? KeySlots{} : keySlotsOf(f.id, len);
+  // A keyboard's second key going down or up is neither, while the first is held.
+  const bool keyStays = slots.holdsPressed(f, rawCode_, rawBehind_);
+  if (clears && !adds && !keyStays && !nextPress) {
     memcpy(r.rest, f.bytes, sizeof(r.rest));
     r.known = true;
   }
-  if (adds && !clears && r.frames == 1) {
+  if (adds && !clears && r.frames == 1 && !keyStays && !nextPress) {
     memcpy(r.rest, r.prev, sizeof(r.rest));
     r.known = true;
   }
+  const uint8_t added = keyStays ? slots.added(r.prev, f.bytes) : 0;
+  const bool otherKeyMoved = keyStays && !slots.same(r.prev, f.bytes);
   memcpy(r.prev, f.bytes, sizeof(r.prev));
   if (r.frames < 2) ++r.frames;
   // An axis-pair gamepad names its button only through the zone the decoder reads;
@@ -1422,6 +1497,15 @@ void BleKeyboardHost::ingestRawEdge(const uint8_t* data, size_t len, const uint3
 
   portENTER_CRITICAL(&g_mux);
   bool pressTried = false;
+  if (code != 0) {
+    rawPressed_ = true;
+  } else if (rawPressed_) {
+    rawPressed_ = false;
+    rawEnds_ = RawEnds::Frame;
+    // A code with no bit of its own reads as a release too, while the remote's kind is not known: not proof enough.
+    if (blank) rawReleased_ = true;
+  }
+  if (rawBehind_ != 0 && !slots.hold(f.bytes, rawBehind_)) rawBehind_ = 0;
   if (code != rawCode_) {
     // Release before press, so a swap of one button for another reads in that
     // order. A button held until now that was read against the zero guess, whose
@@ -1435,16 +1519,23 @@ void BleKeyboardHost::ingestRawEdge(const uint8_t* data, size_t len, const uint3
     }
     if (rawCode_ != 0 && !rawDropped_) pushRawLocked(rawCode_, false, now, 0, 0, 0, heldWasRest);
     pressTried = code != 0;
-    rawDropped_ = pressTried && !pushRawLocked(code, true, now, framePressUsage_, framePressMods_, 1);
+    // The key left when the other of two came up has had its press.
+    const uint8_t was = static_cast<uint8_t>(rawCode_);
+    const uint8_t usage = static_cast<uint8_t>(code);
+    const bool reported = code != 0 && usage == rawBehind_;
+    rawDropped_ =
+        pressTried && (reported || !pushRawLocked(code, true, now, framePressUsage_, framePressMods_, 1));
+    rawBehind_ = rawCode_ != 0 && was != usage && slots.hold(f.bytes, was) ? was : 0;
     rawCode_ = code;
     rawGuessed_ = !r.known;
     rawReports_ = 1;
-  } else if (code != 0) {
+  } else if (code != 0 && !otherKeyMoved) {
     if (now - lastMs > kReleaseTimeoutMs) {
       // The same frame after silence, with no release frame between: a remote that
       // only reports presses. Each such frame is a new press; the one before it is
       // settled first so every press keeps exactly one release.
       if (!rawDropped_) pushRawLocked(code, false, lastMs, 0, 0, 0);
+      rawEnds_ = RawEnds::Silence;
       pressTried = true;
       rawDropped_ = !pushRawLocked(code, true, now, framePressUsage_, framePressMods_, 1);
       rawReports_ = 1;
@@ -1452,15 +1543,19 @@ void BleKeyboardHost::ingestRawEdge(const uint8_t* data, size_t len, const uint3
       ++rawReports_;
     }
   }
-  if (framePressUsage_ != 0 && !pressTried) {
-    // The decoder read a key that no byte edge carries (the zone of an axis gamepad,
-    // a key added while another is held). It gets an identity of its own, byte index
-    // 0xFF (never a payload byte), as one tap.
+  // A key added while another is held comes as one tap, under the code it has alone:
+  // that of the first slot. A key the decoder read that no byte edge carries (the zone
+  // of an axis gamepad) gets an identity of its own, byte index 0xFF (never a payload
+  // byte).
+  const uint8_t tapped = keyStays ? added : framePressUsage_;
+  if (tapped != 0 && !pressTried) {
     const uint8_t open = rawCode_ != 0 && !rawDropped_ ? 1 : 0;
-    const uint32_t k = 0xFFFF00u | framePressUsage_;
-    if (pushRawLocked(k, true, now, framePressUsage_, framePressMods_, static_cast<uint8_t>(1 + open))) {
+    const uint32_t k = added != 0 ? static_cast<uint32_t>(f.id) << 16 | static_cast<uint32_t>(slots.first) << 8 | added
+                                  : 0xFFFF00u | tapped;
+    if (pushRawLocked(k, true, now, tapped, framePressMods_, static_cast<uint8_t>(1 + open))) {
       pushRawLocked(k, false, now, 0, 0, open);
     }
+    rawBehind_ = added;
   }
   portEXIT_CRITICAL(&g_mux);
 }
@@ -1653,6 +1748,10 @@ void BleKeyboardHost::onLinkDown() {
   rawCode_ = 0;
   rawReports_ = 0;
   rawDropped_ = false;
+  rawBehind_ = 0;
+  rawPressed_ = false;
+  rawEnds_ = RawEnds::Unknown;
+  rawReleased_ = false;
   portEXIT_CRITICAL(&g_mux);
   rawRestCount_ = 0;
   // A link that drops while a key is down never delivers its release. Forget the
