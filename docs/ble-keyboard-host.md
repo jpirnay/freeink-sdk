@@ -89,6 +89,8 @@ freeink::RawButtonEvent raw;            // each button edge as the report bytes 
 while (BleHid.popRawButton(raw)) {
   // raw.code() = value | byteIndex << 8 | reportId << 16, raw.pressed, raw.atMs
 }
+if (BleHid.reportsPressesOnly()) { /* keep that for this remote ... */ }
+BleHid.setReportsPressesOnly();         // ... and give it back after its next connect
 
 if (!BleHid.end(0)) { /* isStopping(): call end() again on a later pass */ }
 ```
