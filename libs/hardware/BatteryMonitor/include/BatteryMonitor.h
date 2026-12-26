@@ -142,6 +142,10 @@ public:
     // at their power-on defaults. A failed transfer is repeated once. Returns false
     // (and changes nothing) on other boards, or if the charger can't be reached.
     static bool configureCharger();
+    // The last configureCharger() stopped at a transfer that failed: call it again
+    // later. An AW32001 does not charge until it has gone through. False on boards
+    // without such a charger, and before the first call.
+    static bool chargerSetupOwed();
 
 private:
     bool hasAdcBackend() const;

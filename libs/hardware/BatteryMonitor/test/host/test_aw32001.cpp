@@ -28,7 +28,11 @@ unsigned writes = 0;
 // Transfers with the AW32001, and the one to lose (0 = none).
 unsigned transfers = 0;
 unsigned lostTransfer = 0;
-bool lost() { return ++transfers == lostTransfer; }
+bool lostTwice = false;  // its repeat too
+bool lost() {
+  ++transfers;
+  return transfers == lostTransfer || (lostTwice && transfers == lostTransfer + 1);
+}
 
 // Charging off and the watchdog on, as the charger powers up.
 void powerUp() {
@@ -120,6 +124,38 @@ int main() {
     CHECK(transfers == sound + 1);
     CHECK(regs[0x05] == 0x1A && regs[0x01] == 0xA4);
     CHECK(regs[0x02] == 0x0F && regs[0x04] == 0xA3 && regs[0x06] == 0xC0);
+  }
+  lostTransfer = 0;
+
+  // The bus dead at boot, for the check of the chip too: the setup is still owed, and done by the next call that gets
+  // through. Before, the reader took the charger for an SGM41562 from then on.
+  CHECK(!BatteryMonitor::chargerSetupOwed());
+  powerUp();
+  activeChargerState = {};
+  present = false;
+  CHECK(!BatteryMonitor::configureCharger());
+  CHECK(BatteryMonitor::chargerSetupOwed());
+  CHECK(!bm.readStatus().chargingKnown);
+  present = true;
+  regs[0x08] = 0x0A;
+  CHECK(bm.isCharging());
+  CHECK(BatteryMonitor::chargerSetupOwed());
+  CHECK(BatteryMonitor::configureCharger());
+  CHECK(!BatteryMonitor::chargerSetupOwed());
+  CHECK(regs[0x05] == 0x1A && regs[0x01] == 0xA4);
+
+  // Both tries of any one transfer lost: owed as well.
+  for (lostTransfer = 1; lostTransfer <= sound; ++lostTransfer) {
+    powerUp();
+    activeChargerState = {};
+    transfers = 0;
+    lostTwice = true;
+    CHECK(!BatteryMonitor::configureCharger());
+    CHECK(BatteryMonitor::chargerSetupOwed());
+    lostTwice = false;
+    CHECK(BatteryMonitor::configureCharger());
+    CHECK(!BatteryMonitor::chargerSetupOwed());
+    CHECK(regs[0x05] == 0x1A && regs[0x01] == 0xA4);
   }
   lostTransfer = 0;
 
