@@ -1182,7 +1182,154 @@ void testPressOnlyFramesAfterSilenceAreNewPresses() {
     (e.pressed ? presses : releases)++;
   }
   CHECK(presses == 3);
-  CHECK(releases == 2);  // the third is still open
+  CHECK(releases == 3);
+}
+
+// Such a remote is known once it has pressed the same button twice: from then on
+// silence ends each press, and the last one does not wait for another.
+void testPressOnlyRemoteIsKnownByItsSecondPress() {
+  const int in = connectBareRemote(6);
+  const auto press = [in](uint8_t value) {
+    frame(in, {value});
+    fakeble::advanceMillis(200);
+    host().poll();
+    return drainRaw();
+  };
+  CHECK(!host().reportsPressesOnly());
+  CHECK(press(0x01).size() == 1);  // could be a button that is still held
+  const std::vector<freeink::RawButtonEvent> second = press(0x01);
+  CHECK(second.size() == 3);  // the first one's release, then the second whole
+  if (second.size() == 3) CHECK(!second[0].pressed && second[1].pressed && !second[2].pressed);
+  CHECK(host().reportsPressesOnly());
+  for (const uint8_t value : {0x01, 0x02, 0x02, 0x01}) {
+    const std::vector<freeink::RawButtonEvent> edges = press(value);
+    CHECK(edges.size() == 2);
+    if (edges.size() != 2) continue;
+    CHECK(edges[0].pressed && edges[0].value == value);
+    CHECK(!edges[1].pressed && edges[1].value == value);
+    CHECK(edges[1].atMs == edges[0].atMs);  // a tap: nothing says how long it was held
+  }
+
+  // The next link may be another remote's.
+  fakeble::peerDisconnect();
+  CHECK(fakeble::connectTo(kRemote));
+  CHECK(!host().reportsPressesOnly());
+  CHECK(press(0x01).size() == 1);
+
+  // An app that kept it says so, and the first press is whole.
+  fakeble::peerDisconnect();
+  CHECK(fakeble::connectTo(kRemote));
+  host().setReportsPressesOnly();
+  CHECK(press(0x01).size() == 2);
+}
+
+// A remote that repeats a held button slowly looks the same until its release
+// frame comes: from then on a silent hold is a hold again.
+void testReleaseFrameTakesPressOnlyBack() {
+  const int in = connectBareRemote(3);
+  for (int i = 0; i < 3; ++i) {
+    frame(in, {0x00, 0x02, 0x00});
+    fakeble::advanceMillis(500);
+    host().poll();
+  }
+  CHECK(host().reportsPressesOnly());
+  frame(in, {0x00, 0x00, 0x00});
+  CHECK(!host().reportsPressesOnly());
+  int open = 0;
+  for (const freeink::RawButtonEvent& e : drainRaw()) open += e.pressed ? 1 : -1;
+  CHECK(open == 0);
+
+  frame(in, {0x00, 0x02, 0x00});
+  const unsigned long pressedMs = fakeble::clockMs();
+  fakeble::advanceMillis(1200);
+  host().poll();
+  frame(in, {0x00, 0x00, 0x00});
+  const std::vector<freeink::RawButtonEvent> edges = drainRaw();
+  CHECK(edges.size() == 2);
+  if (edges.size() == 2) CHECK(edges[1].atMs - pressedMs == 1200);
+}
+
+// A press reported twice in a row is not a stream on a remote that sends its
+// releases: the hold lasts until the release frame.
+void testPressSentTwiceIsHeldUntilItsRelease() {
+  const int in = connectBareRemote(3);
+  const auto hold = [in](uint32_t ms) {
+    frame(in, {0x00, 0x02, 0x00});
+    const unsigned long pressedMs = fakeble::clockMs();
+    fakeble::advanceMillis(10);
+    frame(in, {0x00, 0x02, 0x00});
+    fakeble::advanceMillis(ms - 10);
+    host().poll();
+    frame(in, {0x00, 0x00, 0x00});
+    const std::vector<freeink::RawButtonEvent> edges = drainRaw();
+    CHECK(edges.size() == 2);
+    return edges.size() == 2 ? edges[1].atMs - pressedMs : 0;
+  };
+  CHECK(hold(100) == 100);
+  CHECK(hold(1200) == 1200);
+}
+
+std::vector<uint8_t> pressesOf(const std::vector<freeink::RawButtonEvent>& edges) {
+  std::vector<uint8_t> pressed;
+  int open = 0;
+  for (const freeink::RawButtonEvent& e : edges) {
+    if (e.pressed) pressed.push_back(e.value);
+    open += e.pressed ? 1 : -1;
+  }
+  CHECK(open == 0);
+  return pressed;
+}
+
+// Two keys of a keyboard report down at once: each comes once, under the code it
+// has alone, whichever slot it stands in, whichever comes up first, and however
+// long the first was held before.
+void testOverlappingKeysComeOnceEach() {
+  using Keys = std::vector<uint8_t>;
+  fakeble::resetWorld();
+  serveRemote(kKeyboardMap, sizeof kKeyboardMap);
+  CHECK(fakeble::beginHost());
+  CHECK(fakeble::connectTo(kRemote));
+  const auto keys = [](uint8_t a, uint8_t b, uint32_t ms) {
+    frame(g_inputReport, {0, 0, a, b, 0, 0, 0, 0});
+    fakeble::advanceMillis(ms);
+    host().poll();
+  };
+  for (const uint32_t ms : {40u, 400u}) {
+    keys(0x4F, 0, ms);  // the second key in the slot behind, the first up first
+    keys(0x4F, 0x50, ms);
+    keys(0x50, 0, ms);
+    keys(0, 0, ms);
+    std::vector<freeink::RawButtonEvent> edges = drainRaw();
+    for (const freeink::RawButtonEvent& e : edges) {
+      CHECK(e.byteIndex == 2 && e.reportId == 0);
+      if (e.pressed) CHECK(e.keycode == e.value);
+    }
+    CHECK((pressesOf(edges) == Keys{0x4F, 0x50}));
+
+    keys(0x4F, 0, ms);  // the second key up first
+    keys(0x4F, 0x50, ms);
+    keys(0x4F, 0, ms);
+    keys(0, 0, ms);
+    CHECK((pressesOf(drainRaw()) == Keys{0x4F, 0x50}));
+
+    keys(0x4F, 0, ms);  // the second key in the slot before
+    keys(0x50, 0x4F, ms);
+    keys(0x4F, 0, ms);
+    keys(0, 0, ms);
+    CHECK((pressesOf(drainRaw()) == Keys{0x4F, 0x50}));
+
+    keys(0x4F, 0, ms);  // the bits of the key that stays are all in the one that goes
+    keys(0x4F, 0x4B, ms);
+    keys(0x4B, 0, ms);
+    keys(0, 0, ms);
+    CHECK((pressesOf(drainRaw()) == Keys{0x4F, 0x4B}));
+
+    keys(0x4F, 0x50, ms);  // both in one report
+    keys(0x50, 0, ms);
+    keys(0, 0, ms);
+    CHECK((pressesOf(drainRaw()) == Keys{0x4F, 0x50}));
+    CHECK(!host().reportsPressesOnly());
+  }
 }
 
 void testStatusByteAtConnectIsFlaggedAsTheRest() {
@@ -1367,6 +1514,10 @@ int main() {
   testStreamedHoldIsOnePressAndOneRelease();
   testSilentHoldKeepsItsReleaseForTheReleaseFrame();
   testPressOnlyFramesAfterSilenceAreNewPresses();
+  testPressOnlyRemoteIsKnownByItsSecondPress();
+  testReleaseFrameTakesPressOnlyBack();
+  testPressSentTwiceIsHeldUntilItsRelease();
+  testOverlappingKeysComeOnceEach();
   testStatusByteAtConnectIsFlaggedAsTheRest();
   testFullRingDropsWholePressesNeverAReleaseAlone();
   testAxisGamepadButtonComesAsOneTapNamedByItsZone();

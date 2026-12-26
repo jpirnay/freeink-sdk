@@ -82,7 +82,8 @@ struct RawButtonEvent {
   uint32_t atMs = 0;  // millis() when the frame arrived, for hold timing
   // value | byteIndex << 8 | reportId << 16; never 0 for an edge. A key the decoder
   // read that no byte edge carries (an axis gamepad's zone) comes as one tap with
-  // byteIndex 0xFF and reportId 0xFF.
+  // byteIndex 0xFF and reportId 0xFF. A keyboard's key added while another is held is
+  // one tap too, under the code it has when pressed alone.
   uint32_t code() const {
     return static_cast<uint32_t>(value) | static_cast<uint32_t>(byteIndex) << 8 |
            static_cast<uint32_t>(reportId) << 16;
@@ -219,6 +220,13 @@ class BleKeyboardHost {
   // ring is full the whole press is dropped, never a release alone.
   bool popRawButton(RawButtonEvent& out);
 
+  // Some remotes report presses and never a release. Nothing tells a first press from a button still held, so its
+  // release edge waits for the next press; the same button pressed twice shows the remote's kind, and from then on each
+  // press is followed by its release after 150 ms of silence. True once this link has shown that. An app that keeps it
+  // for the remote gives it back after the next connect, and has the first press whole too.
+  bool reportsPressesOnly() const;
+  void setReportsPressesOnly();
+
   // --- Internal: called by the NimBLE backend (not for app use). These keep the
   // public header free of NimBLE types — the .cpp translates BLE objects into
   // these plain calls. -------------------------------------------------------
@@ -287,6 +295,12 @@ class BleKeyboardHost {
   uint8_t rawReports_ = 0;
   bool rawDropped_ = false;  // rawCode_'s press was dropped: its release is not sent either
   bool rawGuessed_ = false;  // rawCode_ was read against the all-zero guess, its rest not yet known
+  uint8_t rawBehind_ = 0;    // a key down beside rawCode_'s that has had its press edge already
+  bool rawPressed_ = false;  // a press came since the last rest frame
+  // How a press ends on this link, by what it has shown last: with a rest frame, or with nothing, the same frame coming
+  // again for the next press.
+  enum class RawEnds : uint8_t { Unknown, Frame, Silence };
+  RawEnds rawEnds_ = RawEnds::Unknown;
   // The rest frame and the last frame of each report id. Backend task only.
   struct RawRest {
     uint8_t id;
