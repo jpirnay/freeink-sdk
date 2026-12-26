@@ -3007,6 +3007,9 @@ bool InputManager::pollTma525c(const unsigned long now) {
   // INT low = report pending. Release comes from the lift-off record; the
   // controller can go quiet while a finger rests still, so the hold-over is only
   // a long safety net for a missed lift-off (it must outlast a long press).
+  static unsigned long probeLastPoll = 0;  // PROBE, not for a release
+  const unsigned long probeGap = now - probeLastPoll;
+  probeLastPoll = now;
   if (piccoNextTouchLen == 0 && t.irq >= 0 && digitalRead(t.irq) != LOW) {
     if (touchPressed && static_cast<int32_t>(now - touchReleaseAt) >= 0) {
 #if FREEINK_DEVICE_PICCO
@@ -3053,6 +3056,7 @@ bool InputManager::pollTma525c(const unsigned long now) {
       confirmReads = 0;
     }
   }
+  if (probeGap > 30) LOG_INF("INPUT", "probe late poll: %lu ms after the last, %u reads", probeGap, n);
   if (lifted) releaseTma525c(now);
   // A queued lift can turn a short tap into a long press after a slow poll.
   // Require actual contact data so a stuck-low INT alone cannot defer it.
@@ -3134,8 +3138,13 @@ InputManager::Tma525cReport InputManager::readTma525cReport(const unsigned long 
   const uint16_t tick = buf[3] | (buf[4] << 8);
   // No live contact: the caller confirms the lift before releasing.
   if (next.count == 0 && touchPressed) {
+    if (!lifted) LOG_INF("INPUT", "probe lift tick=%u ms=%lu", tick, millis());
     if (!lifted) piccoLiftTick = tick;
     return Tma525cReport::Lifted;
+  }
+  if (next.count != 0 && (!touchPressed || lifted)) {
+    LOG_INF("INPUT", "probe %s tick=%u ms=%lu, %u ticks after the lift", lifted ? "contact in the lift's batch" : "down",
+            tick, millis(), static_cast<unsigned>(static_cast<uint16_t>(tick - piccoLiftTick)));
   }
   if (lifted && next.count != 0 && static_cast<uint16_t>(tick - piccoLiftTick) > PICCO_DROPOUT_TICKS) {
     // One poll reports one tap, so this touch waits for the next.
