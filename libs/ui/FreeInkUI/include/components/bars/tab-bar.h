@@ -38,7 +38,12 @@ enum class TabBarLayout : uint8_t {
   EqualWidth,
   ContentWidth,
   SpaceBetween,
+  // EqualWidth until a label is wider than its slot: that tab takes what it
+  // needs and the others divide the rest. More than MAX_FAIR_TABS tabs are
+  // laid out as EqualWidth.
+  FairWidth,
 };
+static constexpr uint8_t MAX_FAIR_TABS = 8;
 
 struct TabBarProps {
   const TabItem* tabs = nullptr;
@@ -56,6 +61,9 @@ struct TabBarProps {
   // width tabs from the leading edge, falling back to EqualWidth if they do
   // not fit inside the bar.
   TabBarLayout layout = TabBarLayout::EqualWidth;
+  // The face FairWidth goes down to, for all tabs, where the bar is too narrow
+  // for their labels in `text`; NO_FONT for none.
+  FontId fitFont = NO_FONT;
   // SpaceBetween uses fixed slots; zero chooses the widest natural tab.
   int16_t distributedSlotWidth = 0;
   int16_t leadingInset = 0;
@@ -79,6 +87,83 @@ struct TabBarProps {
   Paint dividerPaint = Paint::solid(Color::Black);
 };
 
+struct TabContentMetrics {
+  BitmapRef icon;
+  int16_t labelWidth;
+  int16_t iconWidth;
+  int16_t indicatorWidth;
+  int16_t indicatorGap;
+
+  int16_t width() const {
+    const int16_t labelRowWidth = static_cast<int16_t>(labelWidth + indicatorGap + indicatorWidth);
+    return labelRowWidth > iconWidth ? labelRowWidth : iconWidth;
+  }
+};
+
+__attribute__((noinline)) inline TabContentMetrics measureTabContent(const DrawTarget& target, AssetResolver* assets,
+                                                                     const TabBarProps& props, const TextStyle text,
+                                                                     const TabItem& tab) {
+  TabContentMetrics metrics{};
+  metrics.labelWidth =
+      tab.label && tab.label[0] != '\0' ? target.measureText(text.font, tab.label, text).width : 0;
+  metrics.icon = tab.icon ? tab.icon : resolveBitmap(assets, tab.iconAsset);
+  const bool hasIcon = metrics.icon || props.iconPainter != nullptr;
+  metrics.iconWidth =
+      hasIcon ? (props.iconSize > 0 ? props.iconSize : static_cast<int16_t>(metrics.icon ? metrics.icon.width : 16))
+              : 0;
+  metrics.indicatorWidth = tab.indicator != TabIndicator::None && props.indicatorSize > 0 ? props.indicatorSize : 0;
+  metrics.indicatorGap =
+      metrics.labelWidth > 0 && metrics.indicatorWidth > 0 && props.indicatorGap > 0 ? props.indicatorGap : 0;
+  return metrics;
+}
+
+// The slots of a FairWidth bar `width` wide without its gaps, and in `text`
+// the face for its labels. False when equal slots do.
+__attribute__((noinline)) inline bool fairTabSlots(const DrawTarget& target, AssetResolver* assets,
+                                                   const TabBarProps& props, const int16_t width, TextStyle& text,
+                                                   int16_t (&slots)[MAX_FAIR_TABS]) {
+  if (props.layout != TabBarLayout::FairWidth || props.count > MAX_FAIR_TABS) return false;
+  constexpr int32_t AIR = 4;  // beside a label that fills its tab, both sides together
+  const int16_t insets = static_cast<int16_t>(props.tabInset.left + props.tabInset.right + props.contentInset.left +
+                                              props.contentInset.right);
+  int32_t spare;
+  while (true) {
+    spare = width;
+    bool equal = true;
+    for (uint8_t i = 0; i < props.count; ++i) {
+      slots[i] = static_cast<int16_t>(measureTabContent(target, assets, props, text, props.tabs[i]).width() + insets);
+      spare -= slots[i];
+      equal = equal && slots[i] <= width / props.count;
+    }
+    if (equal) return false;
+    if (spare >= AIR * props.count || props.fitFont == NO_FONT || text.font == props.fitFont) break;
+    text.font = props.fitFont;
+  }
+  const bool enough = spare >= 0;
+  const int32_t air = !enough ? 0 : spare / props.count < AIR ? spare / props.count : AIR;
+  for (uint8_t i = 0; i < props.count; ++i) slots[i] = static_cast<int16_t>(slots[i] + air);
+  // A tab that needs more than an even share gets it, and the others divide
+  // the rest. Where there is too little for all, the short ones get theirs.
+  int32_t rest = width;
+  uint8_t open = props.count;
+  bool given[MAX_FAIR_TABS] = {};
+  for (uint8_t i = 0; i < props.count;) {
+    const int32_t even = rest / open;
+    if (given[i] || (enough ? slots[i] <= even : slots[i] >= even)) {
+      ++i;
+      continue;
+    }
+    given[i] = true;
+    rest -= slots[i];
+    --open;
+    i = 0;
+  }
+  for (uint8_t i = 0; i < props.count; ++i) {
+    if (!given[i]) slots[i] = static_cast<int16_t>(rest / open);
+  }
+  return true;
+}
+
 template <size_t MaxInteractions>
 void tabBar(Frame<MaxInteractions>& frame, Rect rect, const TabBarProps& props) {
   if (!props.tabs || props.count == 0) return;
@@ -93,34 +178,12 @@ void tabBar(Frame<MaxInteractions>& frame, Rect rect, const TabBarProps& props) 
   const int16_t slotH = static_cast<int16_t>(rect.height - dividerH);
   const int16_t leadingInset = props.leadingInset > 0 ? props.leadingInset : 0;
   bool contentWidthLayout = props.layout == TabBarLayout::ContentWidth;
-  struct TabContentMetrics {
-    BitmapRef icon;
-    int16_t labelWidth;
-    int16_t iconWidth;
-    int16_t indicatorWidth;
-    int16_t indicatorGap;
-
-    int16_t width() const {
-      const int16_t labelRowWidth = static_cast<int16_t>(labelWidth + indicatorGap + indicatorWidth);
-      return labelRowWidth > iconWidth ? labelRowWidth : iconWidth;
-    }
-  };
+  TextStyle text = props.text;
+  int16_t fairSlots[MAX_FAIR_TABS];
+  const bool fair = fairTabSlots(frame.target(), frame.assets(), props,
+                                 static_cast<int16_t>(rect.width - gap * (props.count - 1)), text, fairSlots);
   const auto measureContent = [&](const TabItem& tab) {
-    TabContentMetrics metrics{};
-    metrics.labelWidth = tab.label && tab.label[0] != '\0'
-                             ? frame.target().measureText(props.text.font, tab.label, props.text).width
-                             : 0;
-    metrics.icon = tab.icon ? tab.icon : resolveBitmap(frame.assets(), tab.iconAsset);
-    const bool hasIcon = metrics.icon || props.iconPainter != nullptr;
-    metrics.iconWidth =
-        hasIcon ? (props.iconSize > 0 ? props.iconSize
-                                     : static_cast<int16_t>(metrics.icon ? metrics.icon.width : 16))
-                : 0;
-    metrics.indicatorWidth =
-        tab.indicator != TabIndicator::None && props.indicatorSize > 0 ? props.indicatorSize : 0;
-    metrics.indicatorGap =
-        metrics.labelWidth > 0 && metrics.indicatorWidth > 0 && props.indicatorGap > 0 ? props.indicatorGap : 0;
-    return metrics;
+    return measureTabContent(frame.target(), frame.assets(), props, text, tab);
   };
   const auto contentSlotWidth = [&](const TabItem& tab) {
     const TabContentMetrics metrics = measureContent(tab);
@@ -159,14 +222,17 @@ void tabBar(Frame<MaxInteractions>& frame, Rect rect, const TabBarProps& props) 
   int16_t nextSlotX = static_cast<int16_t>(rect.x + (contentWidthLayout ? leadingInset : 0));
   for (uint8_t i = 0; i < props.count; ++i) {
     const TabItem& tab = props.tabs[i];
-    const int16_t slotW = distribute ? distributedWidth : (contentWidthLayout ? contentSlotWidth(tab) : equalSlotW);
+    const int16_t slotW = distribute           ? distributedWidth
+                          : contentWidthLayout ? contentSlotWidth(tab)
+                          : fair               ? fairSlots[i]
+                                               : equalSlotW;
     const int16_t slotX = distribute
         ? static_cast<int16_t>(rect.x + (props.count > 1
             ? static_cast<int32_t>(i) * (rect.width - slotW) / (props.count - 1) : (rect.width - slotW) / 2))
-        : contentWidthLayout
+        : contentWidthLayout || fair
                               ? nextSlotX
                               : static_cast<int16_t>(rect.x + static_cast<int32_t>(i) * (equalSlotW + slotGap));
-    if (contentWidthLayout) nextSlotX = static_cast<int16_t>(slotX + slotW + slotGap);
+    if (contentWidthLayout || fair) nextSlotX = static_cast<int16_t>(slotX + slotW + slotGap);
     Rect slot{slotX, rect.y,
               static_cast<int16_t>(!distribute && !contentWidthLayout && i == props.count - 1 ? rect.right() - slotX : slotW), slotH};
     Rect pill = slot.inset(props.tabInset);
@@ -218,7 +284,7 @@ void tabBar(Frame<MaxInteractions>& frame, Rect rect, const TabBarProps& props) 
                                                   : 16);
       int16_t iconY = static_cast<int16_t>(content.y + (content.height - iconSize) / 2);
       if (hasLabel) {
-        const int16_t labelH = frame.target().lineHeight(props.text.font);
+        const int16_t labelH = frame.target().lineHeight(text.font);
         const int16_t stackH = static_cast<int16_t>(iconSize + 2 + labelH);
         iconY = static_cast<int16_t>(content.y + (content.height - stackH) / 2);
         if (iconY < content.y) iconY = content.y;
@@ -229,7 +295,7 @@ void tabBar(Frame<MaxInteractions>& frame, Rect rect, const TabBarProps& props) 
       if (!drawn && metrics.icon) frame.target().bitmap(iconRect, metrics.icon, BitmapMode::Center, style.foreground);
     }
     if (hasLabel || metrics.indicatorWidth > 0) {
-      TextStyle label = textStyleWithForeground(props.text, style.foreground);
+      TextStyle label = textStyleWithForeground(text, style.foreground);
       label.align = TextAlign::Center;
       Rect labelRect = content;
       if (hasIcon) {

@@ -1005,8 +1005,9 @@ e-reader chrome typically needs:
 - `triangle()` — selection markers, arrows, bookmark notches, battery bolts
 - `text()` honoring alignment, `maxLines` wrapping, and ellipsis truncation —
   and implementors don't write that algorithm: `layoutText()` provides
-  SDK-owned greedy word wrap, hard `\\n` breaks, character breaking for
-  over-wide words, ellipsis shrinking, alignment, and vertical centering,
+  SDK-owned greedy word wrap, hard `\\n` breaks, breaking of over-wide words
+  (after their last hyphen with room, else at any character), ellipsis
+  shrinking, alignment, and vertical centering,
   built only on `measureText`. A target's `text()` reduces to drawing the
   emitted single-line runs; targets with a native bidi/kerning-aware wrapping
   pipeline (like the `GfxRenderer` adapter) keep using their own
@@ -1014,7 +1015,9 @@ e-reader chrome typically needs:
   line × line count), built on `layoutText` so it agrees exactly with what
   renders. Use it to reserve space for wrapping titles, auto-size dialogs
   (`optionDialogHeight()` is sugar over it), or compute row heights — never
-  estimate line counts from single-line `measureText`
+  estimate line counts from single-line `measureText`. Its last argument,
+  `bool* whole`, says whether the lines hold all of the text with no word
+  broken inside; false calls for more room or a smaller face
 - `bitmap()` for icon masks
 
 Components build on these: `keyGrid`, `keyboard`, and `qwertyKeyboard` draw space-bar and
@@ -1131,6 +1134,17 @@ spacing rather than using the smallest valid hit target as the row design.
 `theme.rowHeight` sizes generic controls; it no longer reserves two text lines
 for every list item. Use `theme.listMinRowHeight` for a deliberate list minimum,
 or a positive `props.rowHeight` for a particular list.
+
+Two properties keep a row's texts whole where the panel is narrow or the text
+large. Both are off by default:
+
+- `valueBelowLabel = true` draws a value on a line of its own under the label
+  where one of the two would be cut beside the other. It applies to rows without
+  a subtitle whose label may wrap (`labelText.maxLines > 1`).
+- `fitFont` names a smaller face for a label, value or heading that is still cut
+  with all the room there is. `NO_FONT` (the default) leaves it cut.
+
+A text that fits is drawn as without them.
 
 Use `screen.syncListViewport(nav, props, count, selectionOffset)` before loading
 a virtualized window or calling `screen.list(props)`. It resolves the same fonts,
@@ -1695,7 +1709,14 @@ of tab slots. `distributedSlotWidth` specifies the slot width; zero uses the
 widest natural tab. Slot bounds include the tab insets, and touch targets and
 selection indicators follow the slots. A single tab is centered. If the slots
 and minimum `gap` do not fit, the bar falls back to equal-width slots.
-Existing default layouts are unchanged. Neither option allocates memory.
+
+Set `TabBarProps::layout` to `TabBarLayout::FairWidth` for tabs with labels of
+unequal length. The slots are equal until a label is wider than its slot; then
+that tab takes what it needs and the others divide the rest. Where the bar is
+too narrow for all labels, they go down together to `TabBarProps::fitFont`, when
+one is set. It lays out up to `MAX_FAIR_TABS` (8) tabs; more get equal slots.
+
+Existing default layouts are unchanged. None of these options allocates memory.
 
 
 ### Runtime composition and compact style overrides

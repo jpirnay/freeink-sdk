@@ -129,6 +129,14 @@ struct ListProps {
   // short, secondary value (such as a file extension) can disable this to
   // use the full width remaining before the value.
   bool balanceWrappedLabelWithValue = true;
+  // A label and a value string that would be cut beside each other: draw the
+  // value on a line of its own under the label. For rows without a subtitle
+  // whose label may wrap (labelText.maxLines > 1).
+  bool valueBelowLabel = false;
+  // The face for a label, value or heading that is cut in its own even with
+  // all the room there is, NO_FONT for none. A text it does not make whole
+  // is drawn in it all the same: more of it shows.
+  FontId fitFont = NO_FONT;
   // Switch geometry for ListItem::toggle rows (mirrors ToggleRowProps).
   // Colors derive from the row style's foreground so the switch stays legible
   // on inverted (selected) rows.
@@ -456,6 +464,7 @@ inline bool listItemHasValueIcon(const ListItem &item) {
 
 // Geometry shared by full rows and previews. Widths are resolved before
 // wrapping, including both the trailing slot and optional balanced wrap cap.
+// With valueBelow, subtitleHeight is the height of the value's line.
 struct ListRowLayout {
   int16_t height = 0;
   int16_t labelWidth = 0;
@@ -463,9 +472,23 @@ struct ListRowLayout {
   int16_t subtitleHeight = 0;
   int16_t valueWidth = 0;
   uint8_t labelLines = 1;
+  bool valueBelow = false;
+  FontId labelFont = 0;
+  FontId valueFont = 0;
 };
 
-inline ListRowLayout measureListRow(const DrawTarget &target, AssetResolver *assets,
+// `style`, in the smaller face when a single line of `text` is wider than
+// `width` in its own.
+__attribute__((noinline)) inline TextStyle
+listTextFitted(const DrawTarget &target, TextStyle style, const char *text,
+               const int16_t width, const FontId fitFont) {
+  if (fitFont != NO_FONT && text &&
+      target.measureText(style.font, text, style).width > width)
+    style.font = fitFont;
+  return style;
+}
+
+__attribute__((noinline)) inline ListRowLayout measureListRow(const DrawTarget &target, AssetResolver *assets,
                                     const int16_t width, const ListProps &props,
                                     const ListItem &item) {
   ListRowLayout result;
@@ -473,7 +496,9 @@ inline ListRowLayout measureListRow(const DrawTarget &target, AssetResolver *ass
   const int16_t sidePad = props.sidePadding < 0 ? 8 : props.sidePadding;
   TextStyle labelStyle = props.labelText;
   labelStyle.bold = labelStyle.bold || item.bold;
-  const int16_t labelLh = target.lineHeight(labelStyle.font);
+  const int16_t labelW = item.label ? target.measureText(labelStyle.font, item.label, labelStyle).width : 0;
+  TextStyle valueStyle = props.valueText;
+  int16_t valueW = 0;
   const BitmapRef icon = item.icon ? item.icon : resolveBitmap(assets, item.iconAsset);
   const int16_t iconSize = icon ? (props.iconSize > 0 ? props.iconSize : icon.width) : 0;
   const int16_t contentWidth = static_cast<int16_t>(width - sidePad * 2 - item.indent -
@@ -482,11 +507,11 @@ inline ListRowLayout measureListRow(const DrawTarget &target, AssetResolver *ass
   if (item.toggle) {
     result.valueWidth = props.toggleWidth < 18 ? 18 : props.toggleWidth;
   } else if (item.value) {
-    result.valueWidth = target.measureText(props.valueText.font, item.value, props.valueText).width;
+    valueW = target.measureText(valueStyle.font, item.value, valueStyle).width;
+    result.valueWidth = valueW;
     // A long value gives way to the label, down to half the row. It is drawn
     // with an ellipsis; the label keeps its own width, or the other half.
     if (item.label) {
-      const int16_t labelW = target.measureText(labelStyle.font, item.label, labelStyle).width;
       const int16_t half = static_cast<int16_t>(contentWidth / 2);
       const int16_t room = static_cast<int16_t>(contentWidth - props.valueInset - props.textGap -
                                                 (labelW < half ? labelW : half));
@@ -499,25 +524,59 @@ inline ListRowLayout measureListRow(const DrawTarget &target, AssetResolver *ass
   if (hasValueSlot)
     result.labelWidth = static_cast<int16_t>(result.labelWidth - result.valueWidth -
                                             props.valueInset - props.textGap);
-  if (props.balanceWrappedLabelWithValue && labelStyle.maxLines > 1 &&
-      hasValueSlot && item.label &&
-      target.measureText(labelStyle.font, item.label, labelStyle).width > result.labelWidth) {
-    const int16_t cap = static_cast<int16_t>(contentWidth * 3 / 5);
-    if (result.labelWidth > cap) result.labelWidth = cap;
-  }
   if (result.labelWidth < 0) result.labelWidth = 0;
-  if (item.label && labelStyle.maxLines > 1 && labelLh > 0 && result.labelWidth > 0) {
+  const bool wraps = item.label && labelStyle.maxLines > 1;
+  const auto wholeIn = [&](const int16_t room) {
+    bool whole = labelW <= room;
+    if (!whole && wraps && room > 0) measureWrappedText(target, item.label, labelStyle, room, &whole);
+    return whole;
+  };
+  bool whole = wholeIn(result.labelWidth);
+  if (wraps && props.valueBelowLabel && item.value && !item.subtitle && (!whole || valueW > result.valueWidth)) {
+    result.valueBelow = true;
+    result.labelWidth = contentWidth;
+    whole = wholeIn(contentWidth);
+  } else if (wraps && props.balanceWrappedLabelWithValue && hasValueSlot && labelW > result.labelWidth) {
+    // The cap is for the looks: not where it alone cuts the label.
+    const int16_t cap = static_cast<int16_t>(contentWidth * 3 / 5);
+    if (result.labelWidth > cap && (whole ? wholeIn(cap) : props.fitFont == NO_FONT)) result.labelWidth = cap;
+  }
+  if (props.fitFont != NO_FONT) {
+    if (!whole) labelStyle.font = props.fitFont;
+    if (item.value) {
+      const int16_t room = static_cast<int16_t>(contentWidth - props.valueInset);
+      const bool cut = result.valueBelow ? valueW > room : valueW > result.valueWidth;
+      if (cut) {
+        valueStyle.font = props.fitFont;
+        valueW = target.measureText(valueStyle.font, item.value, valueStyle).width;
+        if (!result.valueBelow && valueW < result.valueWidth) result.valueWidth = valueW;
+      }
+    }
+  }
+  if (result.valueBelow) {
+    const int16_t room = static_cast<int16_t>(contentWidth - props.valueInset);
+    result.valueWidth = valueW < room ? valueW : room;
+  }
+  result.labelFont = labelStyle.font;
+  result.valueFont = valueStyle.font;
+  const int16_t labelLh = target.lineHeight(labelStyle.font);
+  if (wraps && labelLh > 0 && result.labelWidth > 0) {
     const int16_t lines = static_cast<int16_t>(measureWrappedText(
         target, item.label, labelStyle, result.labelWidth).height / labelLh);
     if (lines > 1) result.labelLines = static_cast<uint8_t>(lines);
   }
-  const int16_t subLh = item.subtitle ? target.lineHeight(props.subtitleText.font) : 0;
+  const int16_t subLh = item.subtitle       ? target.lineHeight(props.subtitleText.font)
+                        : result.valueBelow ? target.lineHeight(valueStyle.font)
+                                            : 0;
   if (item.subtitle) {
     result.subtitleHeight = props.subtitleText.maxLines > 1
         ? measureWrappedText(target, item.subtitle, props.subtitleText, contentWidth).height : subLh;
+  } else if (result.valueBelow) {
+    result.subtitleHeight = subLh;
   }
   const int16_t valueHeight = item.toggle ? (props.toggleHeight < 12 ? 12 : props.toggleHeight)
-      : item.value     ? target.lineHeight(props.valueText.font)
+      : result.valueBelow ? 0
+      : item.value     ? target.lineHeight(valueStyle.font)
       : listItemHasValueIcon(item) ? static_cast<int16_t>(item.valueIcon->height)
                                    : 0;
   const int16_t labelHeight = static_cast<int16_t>(labelLh * result.labelLines);
@@ -526,7 +585,7 @@ inline ListRowLayout measureListRow(const DrawTarget &target, AssetResolver *ass
   if (props.rowPaddingY >= 0) {
     const int16_t textHeight = static_cast<int16_t>(result.labelHeight + result.subtitleHeight);
     needed = static_cast<int16_t>((textHeight > iconSize ? textHeight : iconSize) + props.rowPaddingY * 2);
-  } else if (item.subtitle) {
+  } else if (item.subtitle || result.valueBelow) {
     const int16_t padding = static_cast<int16_t>(rowH - labelLh - subLh);
     needed = static_cast<int16_t>(result.labelHeight + result.subtitleHeight + (padding > 0 ? padding : 0));
   } else if (labelHeight > rowH) {
@@ -589,6 +648,7 @@ __attribute__((noinline)) inline void drawListValueSlot(DrawTarget &target, cons
     }
   } else if (item.value) {
     TextStyle valueStyle = textStyleWithForeground(props.valueText, style.foreground);
+    valueStyle.font = layout.valueFont;
     valueStyle.align = props.rtl ? TextAlign::Left : TextAlign::Right;
     const int16_t valueW = layout.valueWidth;
     const int16_t valueX = props.rtl
@@ -742,7 +802,8 @@ void list(Frame<MaxInteractions> &frame, Rect rect, const ListProps &props) {
       Rect headerRow{static_cast<int16_t>(rowArea.x + sidePad), cursorY,
                      static_cast<int16_t>(rowArea.width - sidePad * 2),
                      headerLh};
-      frame.target().text(headerRow, item.label, props.headerText);
+      frame.target().text(headerRow, item.label,
+                          listTextFitted(frame.target(), props.headerText, item.label, headerRow.width, props.fitFont));
       if (props.headerUnderline) {
         frame.target().fill(Rect{headerRow.x,
                                  static_cast<int16_t>(cursorY + headerLh + 2),
@@ -784,7 +845,9 @@ void list(Frame<MaxInteractions> &frame, Rect rect, const ListProps &props) {
       Rect headerRow{static_cast<int16_t>(rowArea.x + sidePad), cursorY,
                      static_cast<int16_t>(rowArea.width - sidePad * 2),
                      headerLh};
-      frame.target().text(headerRow, item.sectionHeading, props.headerText);
+      frame.target().text(headerRow, item.sectionHeading,
+                          listTextFitted(frame.target(), props.headerText, item.sectionHeading, headerRow.width,
+                                         props.fitFont));
       if (props.headerUnderline) {
         frame.target().fill(Rect{headerRow.x,
                                  static_cast<int16_t>(cursorY + headerLh + 2),
@@ -896,13 +959,14 @@ void list(Frame<MaxInteractions> &frame, Rect rect, const ListProps &props) {
     // icon and value align to it; the subtitle spans the full content width
     // under the band so it never collides with the value.
     labelStyle = textStyleWithForeground(labelStyle, style.foreground);
+    labelStyle.font = layout.labelFont;
     // The band holds every label line the height pre-pass measured (usually
     // one); the subtitle and the row's growth both follow it.
     const int16_t labelBlockH = layout.labelHeight;
     // subH carries over from the sizing pass: the subtitle's wrapped height,
-    // or its single line height, or 0 without a subtitle.
+    // or its single line height, or the line of a value under the label, or 0.
     Rect band = content;
-    if (item.subtitle) {
+    if (item.subtitle || layout.valueBelow) {
       int16_t bandTop = static_cast<int16_t>(
           content.y + (content.height - labelBlockH - subH) / 2);
       if (bandTop < content.y)
@@ -942,7 +1006,8 @@ void list(Frame<MaxInteractions> &frame, Rect rect, const ListProps &props) {
     // RTL: the value/toggle slot moves to the band's leading (left) edge and
     // the label fills whatever remains on the trailing (right) edge, next to
     // the icon -- computed below via labelX once the slot width is known.
-    drawListValueSlot(frame.target(), item, props, layout, style, band);
+    drawListValueSlot(frame.target(), item, props, layout, style,
+                      layout.valueBelow ? Rect{band.x, band.bottom(), band.width, subH} : band);
     int16_t labelX = band.x;
     int16_t availW = layout.labelWidth;
     if (props.rtl)

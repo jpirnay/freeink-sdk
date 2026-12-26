@@ -524,6 +524,8 @@ struct Paint {
 };
 
 using FontId = uint16_t;
+// No face: a property that names one only when it is wanted.
+static constexpr FontId NO_FONT = 0xFFFF;
 
 enum class TextAlign : uint8_t {
   Left,
@@ -749,10 +751,11 @@ public:
 static constexpr const char *TEXT_ELLIPSIS = "\xE2\x80\xA6";
 
 // SDK-owned text layout: greedy word wrap up to style.maxLines, hard breaks
-// on '\n', character-level breaking for words wider than the rect, ellipsis
-// on the last line when text remains, alignment, and vertical centering of
-// the line block. Built only on measureText/lineHeight, so a DrawTarget's
-// text() can delegate everything here and just draw single-line runs:
+// on '\n', breaking after a hyphen, else at any character, for words wider
+// than the rect, ellipsis on the last line when text remains, alignment, and
+// vertical centering of the line block. Built only on measureText/lineHeight,
+// so a DrawTarget's text() can delegate everything here and just draw
+// single-line runs:
 //
 //   void text(Rect rect, const char* text, TextStyle style) override {
 //     layoutText(*this, rect, text, style, [&](const char* line, Rect r) {
@@ -832,8 +835,10 @@ inline void layoutText(const DrawTarget &target, const Rect rect,
         break;
     }
     if (fitLen == 0) {
-      // single word wider than the rect: break at characters (UTF-8 aware)
+      // single word wider than the rect: break after its last hyphen with
+      // room, else at characters (UTF-8 aware)
       uint16_t len = 0;
+      uint16_t hyphen = 0;
       while (lineStart[len] != '\0' && lineStart[len] != ' ' &&
              lineStart[len] != '\n') {
         uint16_t next = static_cast<uint16_t>(len + 1);
@@ -843,8 +848,11 @@ inline void layoutText(const DrawTarget &target, const Rect rect,
             (len > 0 && widthOf(lineStart, next, false) > rect.width))
           break;
         len = next;
+        if (lineStart[len - 1] == '-' && lineStart[len] != ' ' &&
+            lineStart[len] != '\n' && lineStart[len] != '\0')
+          hyphen = len;
       }
-      fitLen = len > 0 ? len : 1;
+      fitLen = hyphen > 1 ? hyphen : len > 0 ? len : 1;
     }
     ranges[lineCount++] = Range{lineStart, fitLen, false};
     p = lineStart + fitLen;
@@ -894,16 +902,46 @@ inline void layoutText(const DrawTarget &target, const Rect rect,
 // text()/drawText render through targets that delegate to it — use it to
 // reserve space for wrapped titles, auto-size dialogs, or compute row
 // heights, instead of estimating line counts from single-line measureText.
-inline Size measureWrappedText(const DrawTarget &target, const char *text,
-                               const TextStyle style, const int16_t maxWidth) {
+// `whole`, when given, says whether the lines hold all of the text with no
+// word broken inside: false calls for more room or a smaller face. Chinese,
+// Japanese and Korean may break between any two characters.
+__attribute__((noinline)) inline Size
+measureWrappedText(const DrawTarget &target, const char *text,
+                   const TextStyle style, const int16_t maxWidth,
+                   bool *whole = nullptr) {
   int16_t widest = 0;
   int16_t lines = 0;
+  const char *rest = text;
+  bool complete = true;
   layoutText(target, Rect{0, 0, maxWidth, 1}, text, style,
-             [&](const char *, const Rect r) {
+             [&](const char *line, const Rect r) {
                if (r.width > widest)
                  widest = r.width;
                ++lines;
+               while (*rest == ' ' || *rest == '\n')
+                 ++rest;
+               const size_t length = strlen(line);
+               if (!complete || strncmp(rest, line, length) != 0) {
+                 complete = false; // an ellipsis
+                 return;
+               }
+               rest += length;
+               if (length == 0 || *rest == '\0' || *rest == ' ' ||
+                   *rest == '\n' || rest[-1] == '-')
+                 return;
+               const char *before = rest - 1;
+               while (before > text && (*before & 0xC0) == 0x80)
+                 --before;
+               // U+3000 and up: what is written without spaces
+               if (static_cast<uint8_t>(*rest) < 0xE3 &&
+                   static_cast<uint8_t>(*before) < 0xE3)
+                 complete = false;
              });
+  if (whole) {
+    while (rest && (*rest == ' ' || *rest == '\n'))
+      ++rest;
+    *whole = complete && (!rest || *rest == '\0');
+  }
   return Size{widest,
               static_cast<int16_t>(lines * target.lineHeight(style.font))};
 }

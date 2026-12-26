@@ -9,6 +9,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <initializer_list>
 #include <thread>
 
@@ -2834,6 +2835,83 @@ void testContentWidthTabBarLayout() {
 }
 
 
+void testTabBarSharesItsWidthByNeed() {
+  constexpr FontId FIT = DisplayTarget::FONT_SLOTS - 1;
+  FakeDrawTarget draw;
+  draw.fontCharWidth[FIT] = 4;
+  draw.fontLineH[FIT] = 8;
+  const DeviceContext device = makeDevice();
+  const InputSnapshot input;
+  InteractionBuffer<8> hits;
+  TabItem tabs[3];
+  for (int16_t i = 0; i < 3; ++i) tabs[i].value = i;
+  TabBarProps bar;
+  bar.tabs = tabs;
+  bar.count = 3;
+  bar.action = 60;
+  bar.minTouchSize = 0;
+  bar.tabInset = Insets{};
+  bar.contentInset = Insets{};
+  int inFitFont = 0;
+  const auto labelOf = [&](uint8_t tab) {  // the tabs' labels are the texts, in order
+    for (size_t i = 0; i < draw.opCount; ++i) {
+      if (draw.ops[i].kind == FakeDrawTarget::Op::Text && tab-- == 0) return draw.ops[i].rect;
+    }
+    return Rect{};
+  };
+  const auto drawBar = [&](const char* a, const char* b, const char* c) {
+    tabs[0].label = a;
+    tabs[1].label = b;
+    tabs[2].label = c;
+    draw.opCount = 0;
+    hits.clear();
+    Frame<8> frame(draw, device, input, hits);
+    tabBar(frame, Rect{10, 0, 180, 40}, bar);
+    inFitFont = 0;
+    for (size_t i = 0; i < draw.opCount; ++i) inFitFont += draw.ops[i].font == FIT;
+  };
+
+  // Labels with room in an equal slot (60 px) leave the bar as EqualWidth has it.
+  bar.layout = TabBarLayout::FairWidth;
+  drawBar("One", "Two", "Ten letter");
+  CHECK_EQ(labelOf(0).x, 10);
+  CHECK_EQ(labelOf(1).x, 70);
+  CHECK_EQ(labelOf(2).x, 130);
+
+  // One of 90 px takes that and 2 px of air on each side, the others halve the rest; a tap goes by the drawn slots.
+  drawBar("One", "Fifteen letters", "Two");
+  CHECK_EQ(labelOf(0).width, 43);
+  CHECK_EQ(labelOf(1).x, 53);
+  CHECK_EQ(labelOf(1).width, 94);
+  CHECK_EQ(labelOf(2).x, 147);
+  CHECK_EQ(labelOf(2).right(), 190);
+  InputSnapshot tap;
+  tap.touchReleased = true;
+  tap.touchX = 60;
+  tap.touchY = 20;
+  CHECK_EQ(hits.route(tap).value, 1);
+  bar.layout = TabBarLayout::EqualWidth;
+  drawBar("One", "Fifteen letters", "Two");
+  CHECK_EQ(labelOf(1).width, 60);
+  bar.layout = TabBarLayout::FairWidth;
+
+  // Too wide together: all of them in the smaller face, in equal slots if they fit there.
+  drawBar("Twelve chars", "Twelve signs", "Twelve words");
+  CHECK_EQ(inFitFont, 0);
+  bar.fitFont = FIT;
+  drawBar("Twelve chars", "Twelve signs", "Twelve words");
+  CHECK_EQ(inFitFont, 3);
+  CHECK_EQ(labelOf(1).x, 70);
+  drawBar("One", "Fifteen letters", "Two");
+  CHECK_EQ(inFitFont, 0);
+
+  // Too wide in that one too: a short label keeps its width, the long ones share the rest.
+  drawBar("One", "A label of twenty-four l", "Another as long as that!");
+  CHECK_EQ(labelOf(0).width, 12);
+  CHECK_EQ(labelOf(1).width, 84);
+  CHECK_EQ(labelOf(2).width, 84);
+}
+
 void testTabBarTrailingIndicatorLayout() {
   FakeDrawTarget draw;
   DeviceContext device = makeDevice();
@@ -3201,6 +3279,154 @@ void testListSectionHeaders() {
   // Second section: header height 16 (12 line + 4 gap) + two 40px rows +
   // 20px section gap puts its underline at 16 + 80 + 20 + 12 + 2 = 130.
   CHECK_EQ(secondHeaderY, 130);
+}
+
+// A label and value with no room beside each other: the whole width first, then two lines, then a smaller face.
+void testListRowGivesCutTextsRoom() {
+  constexpr FontId FIT = DisplayTarget::FONT_SLOTS - 1;
+  FakeDrawTarget draw;
+  draw.fontCharWidth[FIT] = 4;
+  draw.fontLineH[FIT] = 8;
+  ListProps props;
+  props.rowHeight = 20;
+  props.rowPaddingY = 4;
+  props.labelText.maxLines = 2;
+  ListItem item;
+
+  // The balanced cap (110 px) stands while the label is whole in it, or whole in neither width.
+  item.label = "Reader Paragraph Alignment";
+  item.value = "Justify";
+  CHECK_EQ(measureListRow(draw, nullptr, 200, props, item).labelWidth, 110);
+  item.label = "Paragraph alignments of books";
+  CHECK_EQ(measureListRow(draw, nullptr, 200, props, item).labelWidth, 132);
+  item.label = "Paragraph alignments of books and of all the others";
+  CHECK_EQ(measureListRow(draw, nullptr, 200, props, item).labelWidth, 110);
+
+  // Asked to, the row draws a value under the label when one of the two would be cut beside the other.
+  item.label = "On progress conflict";
+  item.value = "Ask every single time";
+  ListRowLayout row = measureListRow(draw, nullptr, 200, props, item);
+  CHECK(!row.valueBelow);
+  CHECK_EQ(row.valueWidth, 82);
+  props.valueBelowLabel = true;
+  row = measureListRow(draw, nullptr, 200, props, item);
+  CHECK(row.valueBelow);
+  CHECK_EQ(row.labelWidth, 184);
+  CHECK_EQ(row.valueWidth, 126);
+  CHECK_EQ(row.labelLines, 1);
+  CHECK_EQ(row.height, 32);
+  item.value = "Ask";
+  CHECK(!measureListRow(draw, nullptr, 200, props, item).valueBelow);
+  item.value = "Ask every single time";
+  item.subtitle = "A line of its own";
+  CHECK(!measureListRow(draw, nullptr, 200, props, item).valueBelow);
+  item.subtitle = nullptr;
+
+  // Right-aligned, on the line under the label's block; leading edge in RTL.
+  for (const bool rtl : {false, true}) {
+    draw.opCount = 0;
+    props.rtl = rtl;
+    props.items = &item;
+    props.count = 1;
+    props.scrollIndicator = false;
+    const DeviceContext device = makeDevice();
+    InputSnapshot input;
+    InteractionBuffer<4> hits;
+    Frame<4> frame(draw, device, input, hits);
+    list(frame, Rect{0, 0, 200, 100}, props);
+    const FakeDrawTarget::Op *label = nullptr, *value = nullptr;
+    for (size_t i = 0; i < draw.opCount; ++i) {
+      if (draw.ops[i].kind != FakeDrawTarget::Op::Text) continue;
+      (std::strncmp(draw.ops[i].text, "On", 2) == 0 ? label : value) = &draw.ops[i];
+    }
+    CHECK(label != nullptr && value != nullptr);
+    if (!label || !value) return;
+    CHECK_EQ(label->rect.y, 4);
+    CHECK_EQ(label->rect.bottom(), 16);
+    CHECK_EQ(value->rect.y, 16);
+    CHECK_EQ(value->rect.bottom(), 28);
+    CHECK_EQ(rtl ? value->rect.x : value->rect.right(), rtl ? 8 : 192);
+  }
+  props.rtl = false;
+
+  // The last step is the smaller face, for a word wider than its line as for a value.
+  item.label = "Hintergrundsynchronisierungen";
+  item.value = nullptr;
+  item.toggle = true;
+  CHECK_EQ(measureListRow(draw, nullptr, 200, props, item).labelFont, props.labelText.font);
+  props.fitFont = FIT;
+  row = measureListRow(draw, nullptr, 200, props, item);
+  CHECK_EQ(row.labelFont, FIT);
+  CHECK_EQ(row.labelLines, 1);
+  item.toggle = false;
+  item.label = "Conflict";
+  item.value = "A value of forty characters, all of them";
+  row = measureListRow(draw, nullptr, 200, props, item);
+  CHECK(row.valueBelow);
+  CHECK_EQ(row.valueFont, FIT);
+  CHECK_EQ(row.valueWidth, 160);
+  item.value = "Ask";
+  row = measureListRow(draw, nullptr, 200, props, item);
+  CHECK_EQ(row.labelFont, props.labelText.font);
+  CHECK_EQ(row.valueFont, props.valueText.font);
+
+  // A heading stays on its one line, of either kind: only one that is wider than the row is drawn smaller.
+  ListItem headed[4];
+  headed[0].label = "Heading with more letters than fit";
+  headed[0].isHeader = true;
+  headed[1].label = "Row";
+  headed[1].sectionHeading = "Heading that is cut in its own face";
+  headed[2].label = "Heading";
+  headed[2].isHeader = true;
+  headed[3].label = "Row";
+  headed[3].sectionHeading = "Heading";
+  props.items = headed;
+  props.count = 4;
+  props.scrollIndicator = false;
+  draw.opCount = 0;
+  const DeviceContext device = makeDevice();
+  InputSnapshot input;
+  InteractionBuffer<4> hits;
+  Frame<4> frame(draw, device, input, hits);
+  list(frame, Rect{0, 0, 200, 300}, props);
+  int smaller = 0;
+  int own = 0;
+  for (size_t i = 0; i < draw.opCount; ++i) {
+    const FakeDrawTarget::Op& op = draw.ops[i];
+    if (op.kind != FakeDrawTarget::Op::Text || std::strncmp(op.text, "Heading", 7) != 0) continue;
+    const bool wide = std::strlen(op.text) > 7;
+    CHECK_EQ(op.font, wide ? FIT : props.headerText.font);
+    ++(wide ? smaller : own);
+  }
+  CHECK_EQ(smaller, 2);
+  CHECK_EQ(own, 2);
+}
+
+void testLayoutTextBreaksAfterAHyphen() {
+  FakeDrawTarget draw;
+  TextStyle style;
+  style.maxLines = 3;
+  std::string lines;
+  const auto emit = [&](const char* line, Rect) { lines += std::string(line) + "|"; };
+  // Only a word that is wider than its line: at the last hyphen with room, else between any two characters.
+  layoutText(draw, Rect{0, 0, 110, 40}, "Hintergrund-Synchronisierung", style, emit);
+  CHECK(lines == "Hintergrund-|Synchronisierung|");
+  lines.clear();
+  layoutText(draw, Rect{0, 0, 72, 40}, "a well-known word", style, emit);
+  CHECK(lines == "a well-known|word|");
+  lines.clear();
+  layoutText(draw, Rect{0, 0, 66, 40}, "a well-known word", style, emit);
+  CHECK(lines == "a|well-known|word|");
+
+  bool whole = false;
+  CHECK_EQ(measureWrappedText(draw, "Hintergrund-Synchronisierung", style, 110, &whole).height, 24);
+  CHECK(whole);
+  measureWrappedText(draw, "Hintergrundsynchronisierung", style, 110, &whole);
+  CHECK(!whole);  // broken inside the word
+  measureWrappedText(draw, "one two three four", style, 30, &whole);
+  CHECK(!whole);  // a line short
+  measureWrappedText(draw, "\xE8\xAE\xBE\xE7\xBD\xAE\xE8\xAF\xAD\xE8\xA8\x80", style, 40, &whole);
+  CHECK(whole);  // Chinese may break between any two
 }
 
 void testListBoldLabels() {
@@ -6681,6 +6907,9 @@ int main() {
   testThemePrimitiveParity();
   testRotationAndBitmapSampling();
   testListSectionHeaders();
+  testTabBarSharesItsWidthByNeed();
+  testListRowGivesCutTextsRoom();
+  testLayoutTextBreaksAfterAHyphen();
   testListBoldLabels();
   testListWrappedLabelHeights();
   testCrossInkSleepScreenComposition();
