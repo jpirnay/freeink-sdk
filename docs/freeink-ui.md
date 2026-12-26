@@ -1005,8 +1005,9 @@ e-reader chrome typically needs:
 - `triangle()` — selection markers, arrows, bookmark notches, battery bolts
 - `text()` honoring alignment, `maxLines` wrapping, and ellipsis truncation —
   and implementors don't write that algorithm: `layoutText()` provides
-  SDK-owned greedy word wrap, hard `\\n` breaks, character breaking for
-  over-wide words, ellipsis shrinking, alignment, and vertical centering,
+  SDK-owned greedy word wrap, hard `\\n` breaks, breaking of over-wide words
+  (after their last hyphen with room, else at any character), ellipsis
+  shrinking, alignment, and vertical centering,
   built only on `measureText`. A target's `text()` reduces to drawing the
   emitted single-line runs; targets with a native bidi/kerning-aware wrapping
   pipeline (like the `GfxRenderer` adapter) keep using their own
@@ -1014,7 +1015,9 @@ e-reader chrome typically needs:
   line × line count), built on `layoutText` so it agrees exactly with what
   renders. Use it to reserve space for wrapping titles, auto-size dialogs
   (`optionDialogHeight()` is sugar over it), or compute row heights — never
-  estimate line counts from single-line `measureText`
+  estimate line counts from single-line `measureText`. Its last argument,
+  `bool* whole`, says whether the lines hold all of the text with no word
+  broken inside; false calls for more room or a smaller face
 - `bitmap()` for icon masks
 
 Components build on these: `keyGrid`, `keyboard`, and `qwertyKeyboard` draw space-bar and

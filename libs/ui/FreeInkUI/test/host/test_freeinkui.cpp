@@ -9,6 +9,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <initializer_list>
 #include <thread>
 
@@ -3201,6 +3202,34 @@ void testListSectionHeaders() {
   // Second section: header height 16 (12 line + 4 gap) + two 40px rows +
   // 20px section gap puts its underline at 16 + 80 + 20 + 12 + 2 = 130.
   CHECK_EQ(secondHeaderY, 130);
+}
+
+// A label and value with no room beside each other: the whole width first, then two lines, then a smaller face.
+void testLayoutTextBreaksAfterAHyphen() {
+  FakeDrawTarget draw;
+  TextStyle style;
+  style.maxLines = 3;
+  std::string lines;
+  const auto emit = [&](const char* line, Rect) { lines += std::string(line) + "|"; };
+  // Only a word that is wider than its line: at the last hyphen with room, else between any two characters.
+  layoutText(draw, Rect{0, 0, 110, 40}, "Hintergrund-Synchronisierung", style, emit);
+  CHECK(lines == "Hintergrund-|Synchronisierung|");
+  lines.clear();
+  layoutText(draw, Rect{0, 0, 72, 40}, "a well-known word", style, emit);
+  CHECK(lines == "a well-known|word|");
+  lines.clear();
+  layoutText(draw, Rect{0, 0, 66, 40}, "a well-known word", style, emit);
+  CHECK(lines == "a|well-known|word|");
+
+  bool whole = false;
+  CHECK_EQ(measureWrappedText(draw, "Hintergrund-Synchronisierung", style, 110, &whole).height, 24);
+  CHECK(whole);
+  measureWrappedText(draw, "Hintergrundsynchronisierung", style, 110, &whole);
+  CHECK(!whole);  // broken inside the word
+  measureWrappedText(draw, "one two three four", style, 30, &whole);
+  CHECK(!whole);  // a line short
+  measureWrappedText(draw, "\xE8\xAE\xBE\xE7\xBD\xAE\xE8\xAF\xAD\xE8\xA8\x80", style, 40, &whole);
+  CHECK(whole);  // Chinese may break between any two
 }
 
 void testListBoldLabels() {
@@ -6681,6 +6710,7 @@ int main() {
   testThemePrimitiveParity();
   testRotationAndBitmapSampling();
   testListSectionHeaders();
+  testLayoutTextBreaksAfterAHyphen();
   testListBoldLabels();
   testListWrappedLabelHeights();
   testCrossInkSleepScreenComposition();
