@@ -905,7 +905,8 @@ void BleKeyboardHost::poll() {
     heldUsage_ = 0;
     portEXIT_CRITICAL(&g_mux);
     memset(prevKeys_, 0, sizeof(prevKeys_));
-    g_lastGenericCode = 0;
+    // An axis-pair gamepad names its button in the release frame, which is one only beside the press.
+    if (!frameAxisPad_) g_lastGenericCode = 0;
   }
 
   // Silence ends a raw button only on a remote that was streaming it or that never
@@ -1400,8 +1401,10 @@ void BleKeyboardHost::onReportIngest(const uint8_t* data, size_t len) {
     // (partial) release, never a new press. Value-coded remotes are unaffected
     // in practice: their release frame is all-zero (code 0), and the 150 ms
     // stale-release timeout in poll() zeroes g_lastGenericCode between any two
-    // human-separated presses.
-    const bool pressEdge = code != 0 && code != g_lastGenericCode && (code & ~g_lastGenericCode) != 0;
+    // human-separated presses. It does so under a button held longer, too, whose
+    // release frame would then read as a press: atRest() knows that frame.
+    const bool pressEdge =
+        code != 0 && code != g_lastGenericCode && (code & ~g_lastGenericCode) != 0 && !atRest(data, len);
     const bool releaseEdge = code != 0 && code != g_lastGenericCode && (code & ~g_lastGenericCode) == 0;
     if (codeIdx == 0 && n >= 5) {
       frameAxisPad_ = true;
@@ -1449,6 +1452,15 @@ void BleKeyboardHost::onReportIngest(const uint8_t* data, size_t len) {
   ingestRawEdge(data, len, now, lastMs);
 }
 
+bool BleKeyboardHost::atRest(const uint8_t* data, const size_t len) const {
+  if (rawEnds_ != RawEnds::Frame) return false;
+  const RawFrame f = rawFrameOf(data, len);
+  for (uint8_t i = 0; i < rawRestCount_; ++i) {
+    if (rawRest_[i].id == f.id) return rawRest_[i].released && memcmp(rawRest_[i].rest, f.bytes, sizeof(f.bytes)) == 0;
+  }
+  return false;
+}
+
 void BleKeyboardHost::ingestRawEdge(const uint8_t* data, size_t len, const uint32_t now, const uint32_t lastMs) {
   // Each report id is read against its rest frame. A frame that only clears bits
   // of the one before is a release and becomes the rest; when the first frame of
@@ -1480,6 +1492,8 @@ void BleKeyboardHost::ingestRawEdge(const uint8_t* data, size_t len, const uint3
   // A keyboard's second key going down or up is neither, while the first is held.
   const bool keyStays = slots.holdsPressed(f, rawCode_, rawBehind_);
   if (clears && !adds && !keyStays && !nextPress) {
+    const bool atOnce = now - lastMs <= kReleaseTimeoutMs;
+    r.released = atOnce || (r.released && memcmp(r.rest, f.bytes, sizeof(r.rest)) == 0);
     memcpy(r.rest, f.bytes, sizeof(r.rest));
     r.known = true;
   }
