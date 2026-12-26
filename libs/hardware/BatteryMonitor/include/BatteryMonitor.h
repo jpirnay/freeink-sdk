@@ -144,7 +144,9 @@ public:
     static bool configureCharger();
     // The last configureCharger() stopped at a transfer that failed: call it again
     // later. An AW32001 does not charge until it has gone through. False on boards
-    // without such a charger, and before the first call.
+    // without such a charger, and before the first call. With a charger that never
+    // answers this stays true for ever, and each call is four failed transfers on a
+    // bus that touch may share: space the calls out, and stop after a few.
     static bool chargerSetupOwed();
 
 private:

@@ -146,13 +146,15 @@ bool setupWriteReg8(uint8_t addr, uint8_t reg, uint8_t val) {
   return writeReg8(addr, reg, val) || writeReg8(addr, reg, val);
 }
 
-// The charger actually on the bus. A profile's SGM41562 is checked until one of the
-// two has answered: when it does not and an AW32001 does (chip ID 0x49 at 0x49),
-// status reads go to the AW32001 instead, so every poll stops failing against an
-// empty address. With neither heard the bus is at fault, and the next use asks again:
-// taken for an SGM41562 then, an AW32001 never charged until the next boot.
+// The charger actually on the bus. A profile's SGM41562 is checked at the first use:
+// when it does not answer and an AW32001 does (chip ID 0x49 at 0x49), status reads go
+// to the AW32001 instead, so every poll stops failing against an empty address. With
+// neither heard the bus is at fault: the next configureCharger() asks again (taken for
+// an SGM41562, an AW32001 never charged until the next boot). A status read does not:
+// with a dead charger each would be four failed transfers more, on the touch bus.
 struct ActiveCharger {
   bool resolved = false;
+  bool asked = false;
   uint8_t addr = 0;
   BoardConfig::ChargerType type = BoardConfig::ChargerType::Bq25896;
 };
@@ -161,7 +163,8 @@ bool chargerSetupOwedState = false;
 
 const ActiveCharger& activeCharger() {
   ActiveCharger& c = activeChargerState;
-  if (c.resolved) return c;
+  if (c.resolved || c.asked) return c;
+  c.asked = true;
   const auto& g = BoardConfig::ACTIVE.batteryGauge;
   c.addr = g.chargerAddr;
   c.type = g.chargerType;
@@ -888,10 +891,12 @@ bool BatteryMonitor::enterShipMode() {
 
 bool BatteryMonitor::configureCharger() {
 #if FREEINK_BATTERY_I2C_GAUGE
+  activeChargerState.asked = false;
   const auto& c = activeCharger();
   // Until every transfer below has gone through.
   chargerSetupOwedState = c.addr != 0 && (c.type == BoardConfig::ChargerType::Aw32001 ||
                                           c.type == BoardConfig::ChargerType::Sgm41562);
+  if (!c.resolved) return false;
   if (c.addr != 0 && c.type == BoardConfig::ChargerType::Aw32001) {
     // The AW32001 powers up with charging disabled (CEB = 1) and a 160 s
     // watchdog that would put CEB back, so turn the watchdog off first and
