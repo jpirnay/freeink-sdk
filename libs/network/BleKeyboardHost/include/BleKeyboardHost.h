@@ -224,6 +224,8 @@ class BleKeyboardHost {
   // release edge waits for the next press; the same button pressed twice shows the remote's kind, and from then on each
   // press is followed by its release after 150 ms of silence. True once this link has shown that. An app that keeps it
   // for the remote gives it back after the next connect, and has the first press whole too.
+  // A slow repeat of a held button, or a lost release, looks the same until the first release frame: from that on the
+  // answer is false for the rest of the link. So keep a false as well as a true.
   bool reportsPressesOnly() const;
   void setReportsPressesOnly();
 
@@ -301,6 +303,7 @@ class BleKeyboardHost {
   // again for the next press.
   enum class RawEnds : uint8_t { Unknown, Frame, Silence };
   RawEnds rawEnds_ = RawEnds::Unknown;
+  bool rawReleased_ = false;  // a release frame has ended a press on this link, whatever rawEnds_ says since
   // The rest frame and the last frame of each report id. Backend task only.
   struct RawRest {
     uint8_t id;

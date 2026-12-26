@@ -1249,6 +1249,103 @@ void testReleaseFrameTakesPressOnlyBack() {
   if (edges.size() == 2) CHECK(edges[1].atMs - pressedMs == 1200);
 }
 
+std::vector<uint8_t> pressesOf(const std::vector<freeink::RawButtonEvent>& edges) {
+  std::vector<uint8_t> pressed;
+  int open = 0;
+  for (const freeink::RawButtonEvent& e : edges) {
+    if (e.pressed) pressed.push_back(e.value);
+    open += e.pressed ? 1 : -1;
+  }
+  CHECK(open == 0);
+  return pressed;
+}
+
+// Once a release frame has ended a press, neither a slow repeat nor a lost release
+// makes the remote one that only reports presses: an app that keeps the answer for
+// the next link would cut that link's first long press short.
+void testReleasingRemoteIsNeverCalledPressOnly() {
+  const int in = connectBareRemote(3);
+  const auto send = [in](uint8_t value) {
+    frame(in, {0x00, value, 0x00});
+    fakeble::advanceMillis(400);
+    host().poll();
+    CHECK(!host().reportsPressesOnly());
+  };
+  send(0x02);
+  send(0x00);
+  for (int i = 0; i < 4; ++i) send(0x02);  // held, repeated slowly; or the same button again, its releases lost
+  send(0x00);
+  int open = 0;
+  for (const freeink::RawButtonEvent& e : drainRaw()) open += e.pressed ? 1 : -1;
+  CHECK(open == 0);
+
+  // The next link starts anew.
+  fakeble::peerDisconnect();
+  CHECK(fakeble::connectTo(kRemote));
+  for (int i = 0; i < 2; ++i) {
+    frame(in, {0x00, 0x02, 0x00});
+    fakeble::advanceMillis(400);
+    host().poll();
+  }
+  CHECK(host().reportsPressesOnly());
+}
+
+// On a remote that only reports presses, a button whose code has no bit of its own
+// after the last one's (Up 0x52, then Left 0x50) is a press like any other, not the
+// remote's rest frame.
+void testPressOnlyButtonWithinTheLastOnesBits() {
+  const int in = connectBareRemote(3);
+  const auto press = [in](uint8_t value) {
+    frame(in, {0x00, value, 0x00});
+    fakeble::advanceMillis(400);
+    host().poll();
+    return drainRaw();
+  };
+  using Keys = std::vector<uint8_t>;
+  host().setReportsPressesOnly();
+  for (const uint8_t value : {0x50, 0x52, 0x50, 0x50, 0x52, 0x03, 0x01, 0x01, 0x03}) {
+    const std::vector<freeink::RawButtonEvent> edges = press(value);
+    CHECK((pressesOf(edges) == Keys{value}));
+    for (const freeink::RawButtonEvent& e : edges) CHECK(e.byteIndex == 1);
+    CHECK(host().reportsPressesOnly());
+  }
+
+  // Not known yet: the second button reads as a release, but that alone does not make the remote one that sends them.
+  fakeble::peerDisconnect();
+  CHECK(fakeble::connectTo(kRemote));
+  press(0x52);
+  press(0x50);
+  CHECK(!host().reportsPressesOnly());
+  press(0x52);
+  press(0x52);
+  CHECK(host().reportsPressesOnly());
+}
+
+// A slow repeat makes a remote with a constant bit in its button byte look press-only:
+// the release that follows a press at once still is one.
+void testQuickReleaseWithAConstantBitIsARelease() {
+  const int in = connectBareRemote(3);
+  host().setReportsPressesOnly();
+  frame(in, {0x00, 0x13, 0x00});
+  fakeble::advanceMillis(80);
+  host().poll();
+  frame(in, {0x00, 0x12, 0x00});
+  CHECK((pressesOf(drainRaw()) == std::vector<uint8_t>{0x13}));
+  CHECK(!host().reportsPressesOnly());
+  fakeble::advanceMillis(400);
+  frame(in, {0x00, 0x13, 0x00});
+  fakeble::advanceMillis(1000);
+  host().poll();
+  frame(in, {0x00, 0x12, 0x00});
+  // The key decoder takes the constant bits for a key of its own here (byte index 0xFF).
+  std::vector<freeink::RawButtonEvent> edges;
+  for (const freeink::RawButtonEvent& e : drainRaw()) {
+    if (e.byteIndex == 1) edges.push_back(e);
+  }
+  CHECK(edges.size() == 2);
+  if (edges.size() == 2) CHECK(!edges[1].pressed && edges[1].atMs - edges[0].atMs == 1000);
+}
+
 // A press reported twice in a row is not a stream on a remote that sends its
 // releases: the hold lasts until the release frame.
 void testPressSentTwiceIsHeldUntilItsRelease() {
@@ -1267,17 +1364,19 @@ void testPressSentTwiceIsHeldUntilItsRelease() {
   };
   CHECK(hold(100) == 100);
   CHECK(hold(1200) == 1200);
-}
+  CHECK(hold(2900) == 2900);
 
-std::vector<uint8_t> pressesOf(const std::vector<freeink::RawButtonEvent>& edges) {
-  std::vector<uint8_t> pressed;
-  int open = 0;
-  for (const freeink::RawButtonEvent& e : edges) {
-    if (e.pressed) pressed.push_back(e.value);
-    open += e.pressed ? 1 : -1;
-  }
-  CHECK(open == 0);
-  return pressed;
+  // Its release lost: the press does not wait for the next one.
+  frame(in, {0x00, 0x02, 0x00});
+  fakeble::advanceMillis(10);
+  frame(in, {0x00, 0x02, 0x00});
+  fakeble::advanceMillis(2900);
+  host().poll();
+  CHECK(drainRaw().size() == 1);
+  fakeble::advanceMillis(200);
+  host().poll();
+  const std::vector<freeink::RawButtonEvent> late = drainRaw();
+  CHECK(late.size() == 1 && !late[0].pressed);
 }
 
 // Two keys of a keyboard report down at once: each comes once, under the code it
@@ -1516,6 +1615,9 @@ int main() {
   testPressOnlyFramesAfterSilenceAreNewPresses();
   testPressOnlyRemoteIsKnownByItsSecondPress();
   testReleaseFrameTakesPressOnlyBack();
+  testReleasingRemoteIsNeverCalledPressOnly();
+  testPressOnlyButtonWithinTheLastOnesBits();
+  testQuickReleaseWithAConstantBitIsARelease();
   testPressSentTwiceIsHeldUntilItsRelease();
   testOverlappingKeysComeOnceEach();
   testStatusByteAtConnectIsFlaggedAsTheRest();
