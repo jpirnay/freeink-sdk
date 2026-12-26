@@ -1709,7 +1709,14 @@ of tab slots. `distributedSlotWidth` specifies the slot width; zero uses the
 widest natural tab. Slot bounds include the tab insets, and touch targets and
 selection indicators follow the slots. A single tab is centered. If the slots
 and minimum `gap` do not fit, the bar falls back to equal-width slots.
-Existing default layouts are unchanged. Neither option allocates memory.
+
+Set `TabBarProps::layout` to `TabBarLayout::FairWidth` for tabs with labels of
+unequal length. The slots are equal until a label is wider than its slot; then
+that tab takes what it needs and the others divide the rest. Where the bar is
+too narrow for all labels, they go down together to `TabBarProps::fitFont`, when
+one is set. It lays out up to `MAX_FAIR_TABS` (8) tabs; more get equal slots.
+
+Existing default layouts are unchanged. None of these options allocates memory.
 
 
 ### Runtime composition and compact style overrides

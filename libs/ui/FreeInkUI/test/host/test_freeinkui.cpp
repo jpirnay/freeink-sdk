@@ -2835,6 +2835,83 @@ void testContentWidthTabBarLayout() {
 }
 
 
+void testTabBarSharesItsWidthByNeed() {
+  constexpr FontId FIT = DisplayTarget::FONT_SLOTS - 1;
+  FakeDrawTarget draw;
+  draw.fontCharWidth[FIT] = 4;
+  draw.fontLineH[FIT] = 8;
+  const DeviceContext device = makeDevice();
+  const InputSnapshot input;
+  InteractionBuffer<8> hits;
+  TabItem tabs[3];
+  for (int16_t i = 0; i < 3; ++i) tabs[i].value = i;
+  TabBarProps bar;
+  bar.tabs = tabs;
+  bar.count = 3;
+  bar.action = 60;
+  bar.minTouchSize = 0;
+  bar.tabInset = Insets{};
+  bar.contentInset = Insets{};
+  int inFitFont = 0;
+  const auto labelOf = [&](uint8_t tab) {  // the tabs' labels are the texts, in order
+    for (size_t i = 0; i < draw.opCount; ++i) {
+      if (draw.ops[i].kind == FakeDrawTarget::Op::Text && tab-- == 0) return draw.ops[i].rect;
+    }
+    return Rect{};
+  };
+  const auto drawBar = [&](const char* a, const char* b, const char* c) {
+    tabs[0].label = a;
+    tabs[1].label = b;
+    tabs[2].label = c;
+    draw.opCount = 0;
+    hits.clear();
+    Frame<8> frame(draw, device, input, hits);
+    tabBar(frame, Rect{10, 0, 180, 40}, bar);
+    inFitFont = 0;
+    for (size_t i = 0; i < draw.opCount; ++i) inFitFont += draw.ops[i].font == FIT;
+  };
+
+  // Labels with room in an equal slot (60 px) leave the bar as EqualWidth has it.
+  bar.layout = TabBarLayout::FairWidth;
+  drawBar("One", "Two", "Ten letter");
+  CHECK_EQ(labelOf(0).x, 10);
+  CHECK_EQ(labelOf(1).x, 70);
+  CHECK_EQ(labelOf(2).x, 130);
+
+  // One of 90 px takes that and 2 px of air on each side, the others halve the rest; a tap goes by the drawn slots.
+  drawBar("One", "Fifteen letters", "Two");
+  CHECK_EQ(labelOf(0).width, 43);
+  CHECK_EQ(labelOf(1).x, 53);
+  CHECK_EQ(labelOf(1).width, 94);
+  CHECK_EQ(labelOf(2).x, 147);
+  CHECK_EQ(labelOf(2).right(), 190);
+  InputSnapshot tap;
+  tap.touchReleased = true;
+  tap.touchX = 60;
+  tap.touchY = 20;
+  CHECK_EQ(hits.route(tap).value, 1);
+  bar.layout = TabBarLayout::EqualWidth;
+  drawBar("One", "Fifteen letters", "Two");
+  CHECK_EQ(labelOf(1).width, 60);
+  bar.layout = TabBarLayout::FairWidth;
+
+  // Too wide together: all of them in the smaller face, in equal slots if they fit there.
+  drawBar("Twelve chars", "Twelve signs", "Twelve words");
+  CHECK_EQ(inFitFont, 0);
+  bar.fitFont = FIT;
+  drawBar("Twelve chars", "Twelve signs", "Twelve words");
+  CHECK_EQ(inFitFont, 3);
+  CHECK_EQ(labelOf(1).x, 70);
+  drawBar("One", "Fifteen letters", "Two");
+  CHECK_EQ(inFitFont, 0);
+
+  // Too wide in that one too: a short label keeps its width, the long ones share the rest.
+  drawBar("One", "A label of twenty-four l", "Another as long as that!");
+  CHECK_EQ(labelOf(0).width, 12);
+  CHECK_EQ(labelOf(1).width, 84);
+  CHECK_EQ(labelOf(2).width, 84);
+}
+
 void testTabBarTrailingIndicatorLayout() {
   FakeDrawTarget draw;
   DeviceContext device = makeDevice();
@@ -6830,6 +6907,7 @@ int main() {
   testThemePrimitiveParity();
   testRotationAndBitmapSampling();
   testListSectionHeaders();
+  testTabBarSharesItsWidthByNeed();
   testListRowGivesCutTextsRoom();
   testLayoutTextBreaksAfterAHyphen();
   testListBoldLabels();
