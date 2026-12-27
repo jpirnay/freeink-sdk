@@ -85,6 +85,11 @@ cmd = ["python", "libs/display/FreeInkDisplay/test/host/run_panel_epd_frame.py"]
 expect = "PASS: frames written straight into Panel_EPD's buffer match its own quantiser"
 
 [[suite]]
+id = "FreeInkDisplay:block-in-tight-heap"
+cmd = ["python", "libs/display/FreeInkDisplay/test/host/run_block_in_tight_heap.py"]
+expect = "PASS: a frame's block in a tight heap"
+
+[[suite]]
 id = "FreeInkDisplay:text-aa"
 cmd = ["python", "libs/display/FreeInkDisplay/test/host/run_text_aa.py"]
 expect = "Text AA: scalar parity across 400 pages"

@@ -17,6 +17,10 @@
 #include <cstdlib>
 
 #include "esp_heap_caps.h"
+#elif defined(ESP_PLATFORM)
+#include <esp_heap_caps.h>
+
+#include "BlockInTightHeap.h"
 #endif
 
 #include "driver/PanelDriver.h"
@@ -552,6 +556,18 @@ bool FreeInkDisplay::restoreDisplayedFrame() const {
   return true;
 }
 
+#if defined(ESP_PLATFORM) && !FREEINK_FB_PSRAM
+namespace {
+struct SystemHeap {
+  static constexpr uint32_t kCaps = MALLOC_CAP_8BIT | MALLOC_CAP_DEFAULT;
+  size_t largestFreeBlock() const { return heap_caps_get_largest_free_block(kCaps); }
+  void* allocate(size_t size) { return heap_caps_malloc(size, kCaps); }
+  void* grow(void* block, size_t size) { return heap_caps_realloc(block, size, kCaps); }
+  void release(void* block) { heap_caps_free(block); }
+};
+}  // namespace
+#endif
+
 uint8_t* FreeInkDisplay::allocFrameBufferStorage() const {
   // MEMFIX-PORT: runtime-sized framebuffer (~4-5 KB on X4); portable SDK change
   // Sized to the RUNTIME panel, not MAX_BUFFER_SIZE: the dual-panel C3 binary
@@ -563,7 +579,16 @@ uint8_t* FreeInkDisplay::allocFrameBufferStorage() const {
   uint8_t* buf = static_cast<uint8_t*>(heap_caps_malloc(bufferSize, MALLOC_CAP_SPIRAM));
   if (buf) return buf;
 #endif
-  return static_cast<uint8_t*>(malloc(bufferSize));
+  auto* const storage = static_cast<uint8_t*>(malloc(bufferSize));
+#if defined(ESP_PLATFORM) && !FREEINK_FB_PSRAM
+  // A released secondary comes back to the hole it left, less what was put there since. X3: 52,484 bytes free in one
+  // piece, and the 52,272 of the frame refused.
+  if (!storage) {
+    SystemHeap heap;
+    return blockInTightHeap(heap, bufferSize);
+  }
+#endif
+  return storage;
 }
 
 void FreeInkDisplay::releaseBuffers() {
