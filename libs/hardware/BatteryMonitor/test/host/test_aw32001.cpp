@@ -1,7 +1,8 @@
 // Picco units with an Awinic AW32001 charger at 0x49 in place of the profile's
 // SGM41562 at 0x03 (crosspoint-reader#4631): status comes from the AW32001's REG08
 // (CHG_STAT [4:3], PG_STAT bit 1), nothing is polled at 0x03 after the first
-// check, and configureCharger() only turns the watchdog off and enables charging.
+// check, and configureCharger() only turns the watchdog off, enables charging and
+// turns the USB input back on.
 // Any single transfer of that may be lost: the charger is set up all the same.
 #include <cstdio>
 #include <vector>
@@ -110,6 +111,43 @@ int main() {
   CHECK(writes == 2);
   CHECK(!BatteryMonitor::enterShipMode());
   CHECK(writes == 2 && regs[0x06] == 0xC0);
+
+  // The registers of a retail Picco that never charged and saw no cable (Free-Ink/freeink-sdk #322): the watchdog off
+  // and charging enabled, but EN_HIZ set. That bit alone changes.
+  const uint8_t stuck[] = {0x9F, 0x15, 0x3E, 0x91, 0xC9, 0x1A, 0xC0, 0x38, 0x60, 0x60, 0x49, 0x7F};
+  const auto loadStuck = [&stuck] {
+    for (size_t i = 0; i < sizeof(stuck); ++i) regs[i] = stuck[i];
+  };
+  const auto onlyHizCleared = [&stuck] {
+    for (size_t i = 0; i < sizeof(stuck); ++i) {
+      if (regs[i] != (i == 0x01 ? 0x05 : stuck[i])) return false;
+    }
+    return true;
+  };
+  loadStuck();
+  writes = 0;
+  CHECK(BatteryMonitor::configureCharger());
+  CHECK(onlyHizCleared());
+  CHECK(writes == 1);
+  CHECK(BatteryMonitor::configureCharger());  // already set: no writes
+  CHECK(writes == 1);
+  // Any one transfer of that lost: the input is on all the same.
+  for (lostTransfer = 1; lostTransfer <= 4; ++lostTransfer) {
+    loadStuck();
+    activeChargerState = {};
+    transfers = 0;
+    CHECK(BatteryMonitor::configureCharger());
+    CHECK(transfers == 5);  // chip ID, a read of each register, one write, and the repeat
+    CHECK(onlyHizCleared());
+  }
+  lostTransfer = 0;
+  // As it powers up, and the input off as well: both bits go in one write.
+  powerUp();
+  regs[0x01] = 0xBC;
+  writes = 0;
+  CHECK(BatteryMonitor::configureCharger());
+  CHECK(regs[0x05] == 0x1A && regs[0x01] == 0xA4);
+  CHECK(writes == 2);
 
   // Setup is asked for once, at boot: whichever transfer is lost, the check of the chip among them, charging is on
   // after it.
