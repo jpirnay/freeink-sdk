@@ -198,10 +198,26 @@
 #else
 #define FREEINK_DRIVER_UC8253_MURPHY 0
 #endif
-// LilyGo T5 S3 and M5Stack PaperS3: raw-parallel ED047TC1 via LovyanGFX (M5GFX).
-// External-bus driver; each board injects its own bus pins/power in an
-// LgfxEpdConfig (PaperS3's rails are plain GPIOs, LilyGo's ride a PMIC+expander).
-#if FREEINK_DEVICE_LILYGO || FREEINK_DEVICE_PAPERS3
+// LilyGo T5 S3 and M5Stack PaperS3: raw-parallel ED047TC1/ED047TC2.
+// On ESP32 hardware builds, LilyGo T5 S3 defaults to the SQUID raw-parallel
+// scan engine (LCD_CAM RGB + GDMA + MCPWM, 85 Hz); pass -DFREEINK_USE_SQUID=0
+// to build with the legacy LovyanGFX (M5GFX) backend for A/B comparison.
+// Host simulator builds leave ESP_PLATFORM unset and stay on the stubbed LgfxEpd path.
+#ifndef FREEINK_USE_SQUID
+#if defined(ESP_PLATFORM) && FREEINK_DEVICE_LILYGO
+#define FREEINK_USE_SQUID 1
+#else
+#define FREEINK_USE_SQUID 0
+#endif
+#endif
+
+#if FREEINK_DEVICE_LILYGO && FREEINK_USE_SQUID
+#define FREEINK_DRIVER_SQUID 1
+#else
+#define FREEINK_DRIVER_SQUID 0
+#endif
+
+#if (FREEINK_DEVICE_LILYGO && !FREEINK_DRIVER_SQUID) || FREEINK_DEVICE_PAPERS3
 #define FREEINK_DRIVER_LGFX_EPD 1
 #else
 #define FREEINK_DRIVER_LGFX_EPD 0
@@ -621,7 +637,8 @@ enum class DisplayController : uint8_t {
   UC8279 = 6,
   UC8179 = 7,
   UC8279C = 8,  // EEGO A4 768x552 sibling of the UC8279 family (Uc8279cA4Driver)
-  Epdiy = 9     // raw-parallel EPD driven by the EPDiy core (Metalio E-Ink4-Plus)
+  Epdiy = 9,    // raw-parallel EPD driven by the EPDiy core (Metalio E-Ink4-Plus)
+  Squid = 10    // raw-parallel EPD driven by SQUID (LCD_CAM RGB + GDMA + MCPWM)
 };
 
 // Optional capacitive touch controller.
@@ -1635,7 +1652,11 @@ constexpr BoardProfile LILYGO_T5S3 = {
     "lilygo_t5s3",
     InputStyle::DigitalButtons,  // only BOOT (GPIO0) is a direct GPIO; the user
                                  // button is behind the PCA9535 expander (board-support)
+#if FREEINK_DRIVER_SQUID
+    DisplayController::Squid,
+#else
     DisplayController::LgfxEpd,
+#endif
     960,
     540,
     {PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED,

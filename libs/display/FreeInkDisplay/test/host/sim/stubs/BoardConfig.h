@@ -73,6 +73,7 @@
 #define FREEINK_DRIVER_PAPER_MONO 0
 #define FREEINK_DRIVER_UC8179_E1001 0
 #define FREEINK_DRIVER_EPDIY 0
+#define FREEINK_DRIVER_SQUID 0
 // BoardConfig.h:507-512: the framebuffers go to PSRAM where the board has it.
 #ifndef FREEINK_FB_PSRAM
 #ifdef BOARD_HAS_PSRAM
@@ -114,7 +115,8 @@ enum class DisplayController : uint8_t {
   UC8279 = 6,
   UC8179 = 7,
   UC8279C = 8,
-  Epdiy = 9
+  Epdiy = 9,
+  Squid = 10
 };
 struct ActiveProfile {
   uint16_t displayWidth = 800, displayHeight = 480;

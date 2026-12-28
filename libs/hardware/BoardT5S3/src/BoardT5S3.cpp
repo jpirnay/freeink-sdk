@@ -54,6 +54,7 @@ bool i2cReadReg(uint8_t addr, uint8_t reg, uint8_t* data, size_t len) {
 }
 
 bool updatePca9535Bit(uint8_t baseReg, uint8_t pin, bool high) {
+  ScopedI2CLock lock;
   const uint8_t port = pin / 8;
   const uint8_t bit = pin % 8;
   uint8_t value = 0;
@@ -66,6 +67,16 @@ bool updatePca9535Bit(uint8_t baseReg, uint8_t pin, bool high) {
     value &= static_cast<uint8_t>(~(1U << bit));
   }
   return i2cWriteReg(T5S3_PCA9535_ADDR, baseReg + port, &value, 1);
+}
+
+bool updatePca9535Port1Mask(uint8_t reg, uint8_t mask, uint8_t bits) {
+  ScopedI2CLock lock;
+  uint8_t value = 0;
+  if (!i2cReadReg(T5S3_PCA9535_ADDR, reg, &value, 1)) {
+    return false;
+  }
+  value = static_cast<uint8_t>((value & ~mask) | (bits & mask));
+  return i2cWriteReg(T5S3_PCA9535_ADDR, reg, &value, 1);
 }
 
 uint8_t inputButtonHook() { return readButton() ? static_cast<uint8_t>(1U << InputManager::BTN_DOWN) : 0; }
@@ -139,6 +150,22 @@ bool setPca9535PinMode(uint8_t pin, uint8_t mode) {
 }
 
 bool writePca9535Pin(uint8_t pin, bool high) { return updatePca9535Bit(PCA_REG_OUTPUT0, pin, high); }
+
+bool writePca9535Port1Bits(uint8_t mask, uint8_t levels) {
+  return updatePca9535Port1Mask(PCA_REG_OUTPUT0 + 1, mask, levels);
+}
+
+bool setPca9535Port1Modes(uint8_t mask, uint8_t mode) {
+  const uint8_t configBits = (mode == OUTPUT) ? 0x00 : mask;
+  return updatePca9535Port1Mask(PCA_REG_CONFIG0 + 1, mask, configBits);
+}
+
+bool readTps65185Reg(uint8_t reg, uint8_t* value) {
+  if (!value) return false;
+  return i2cReadReg(T5S3_TPS65185_ADDR, reg, value, 1);
+}
+
+bool writeTps65185Reg(uint8_t reg, uint8_t value) { return i2cWriteReg(T5S3_TPS65185_ADDR, reg, &value, 1); }
 
 bool readPca9535Pin(uint8_t pin, bool* high) {
   if (!high) {

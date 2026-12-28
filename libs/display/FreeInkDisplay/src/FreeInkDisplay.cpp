@@ -72,6 +72,9 @@
 #if FREEINK_DRIVER_EPDIY
 #include "driver/EpdiyDriver.h"
 #endif
+#if FREEINK_DRIVER_SQUID
+#include "driver/SquidDriver.h"
+#endif
 #if FREEINK_DRIVER_PAPER_MONO
 #include "driver/PaperMonoDriver.h"
 #endif
@@ -256,6 +259,8 @@ void FreeInkDisplay::selectDriver() {
       _driver = &uc8253X3Driver();
 #elif FREEINK_DRIVER_LGFX_EPD
       _driver = &lgfxEpdDriver();
+#elif FREEINK_DRIVER_SQUID
+      _driver = &squidDriver();
 #elif FREEINK_DRIVER_IT8951
       _driver = &it8951Driver();
 #elif FREEINK_DRIVER_EPDIY

@@ -1,0 +1,15 @@
+# ESP-IDF component manifest.
+version: "0.1.0"
+description: "SQUID: raw-parallel e-paper scan driver for ESP32-S31 (ESP32-S3 planned)"
+# SQUID itself is MIT; the vendored waveform tables it compiles are not all
+# (see "License" in README.md).
+license: "MIT AND LGPL-3.0-only AND Apache-2.0"
+targets:
+  - esp32s31
+  - esp32s3 # compiles only: the scan backend is a stub there
+dependencies:
+  # The first release with full ESP32-S31 support: in 6.1 the chip is a preview
+  # target, without the LCD core clock functions the scan backend calls. The
+  # backend uses private ESP-IDF headers and DMA structures, so test a newer
+  # version before use.
+  idf: ">=6.1.1"
