@@ -22,8 +22,11 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#endif  // FREEINK_DRIVER_SQUID
 
 namespace freeink {
+
+#if FREEINK_DRIVER_SQUID
 namespace {
 
 #ifndef FREEINK_GRAY8_GAMMA
