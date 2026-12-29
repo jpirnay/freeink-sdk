@@ -61,10 +61,10 @@ struct squid_display {
     uint8_t* glass_state;       /* the engine's, 4 bits per pixel */
     uint8_t* frame_buffer;
     uint8_t* transition_buffer;
-    uint8_t* white_row;         /* target of a clearing pass, 4 bits per pixel */
+    uint8_t* clear_row;         /* target of a clearing pass, 4 bits per pixel */
 
     bool needs_full;  /* the next update drives every pixel */
-    bool needs_clear; /* the next update clears to white first */
+    bool needs_clear; /* the panel shows an unknown image: the next update is a CLEAR, through white */
 
     bool temperature_read;
     int64_t temperature_read_us;
@@ -194,13 +194,22 @@ static squid_err_t run_refresh(squid_display_t* display, const uint8_t* image, s
             return run_pass(display, image, waveforms->full, SQUID_MODE_GC16, SQUID_UPDATE_DRIVE_ALL_PIXELS,
                             stats);
         case SQUID_REFRESH_CLEAR: {
+            /* Through black: 0.1 to 0.4 % of black to white is left of the image
+             * before, through white 0.3 to 1.2 % (an ED047TC2 at 24 C, text under
+             * grays). An unknown image through white: where it is black and the
+             * engine takes it for white, black would be driven darker still. */
+            const bool to_black = !display->needs_clear;
+            const uint8_t level = to_black ? SQUID_LEVEL_BLACK : SQUID_LEVEL_WHITE;
+            memset(display->clear_row, level << 4 | level, display->board->panel->width / 2u);
             squid_err_t result =
-                run_pass(display, display->white_row, waveforms->full, SQUID_MODE_GC16,
+                run_pass(display, display->clear_row, waveforms->full, SQUID_MODE_GC16,
                          SQUID_UPDATE_DRIVE_ALL_PIXELS | SQUID_UPDATE_TARGET_IS_ONE_ROW, stats);
             if (result != SQUID_OK) return result;
             squid_update_stats_t clearing = *stats;
-            result = run_pass(display, image, waveforms->full, SQUID_MODE_GC16, SQUID_UPDATE_DRIVE_ALL_PIXELS,
-                              stats);
+            /* Every pixel again, also those that stay at the background: after the
+             * first pass alone the image before still shows there (on a black
+             * background 0.5 to 0.9 %, after the second 0.1 %). */
+            result = run_pass(display, image, waveforms->full, SQUID_MODE_GC16, SQUID_UPDATE_DRIVE_ALL_PIXELS, stats);
             stats->frames_scanned += clearing.frames_scanned;
             stats->frames_rendered += clearing.frames_rendered;
             if (stats->render_max_us < clearing.render_max_us) stats->render_max_us = clearing.render_max_us;
@@ -367,12 +376,11 @@ static squid_err_t create_engine(squid_display_t* display, int frame_buffer_coun
     display->glass_state = allocate_image_memory(display->image_bytes);
     display->transition_buffer = use_transitions ? allocate_image_memory(pixels) : NULL;
     display->frame_buffer = allocate_frame_memory((size_t)frame_buffer_count * (pixels / 4));
-    display->white_row = heap_caps_aligned_alloc(BUFFER_ALIGNMENT, panel->width / 2u, MALLOC_CAP_8BIT);
+    display->clear_row = heap_caps_aligned_alloc(BUFFER_ALIGNMENT, panel->width / 2u, MALLOC_CAP_8BIT);
     if (!display->glass_state || (use_transitions && !display->transition_buffer) || !display->frame_buffer ||
-        !display->white_row) {
+        !display->clear_row) {
         return SQUID_ERR_NO_MEM;
     }
-    memset(display->white_row, SQUID_LEVEL_WHITE << 4 | SQUID_LEVEL_WHITE, panel->width / 2u);
     const squid_engine_config_t engine_config = {
         .width = panel->width,
         .height = panel->height,
@@ -458,7 +466,7 @@ void squid_display_destroy(squid_display_t* display) {
     if (display->power.destroy) display->power.destroy(display->power.context);
     squid_engine_destroy(display->engine);
     squid_scan_destroy(display->scan);
-    heap_caps_free(display->white_row);
+    heap_caps_free(display->clear_row);
     heap_caps_free(display->frame_buffer);
     heap_caps_free(display->transition_buffer);
     heap_caps_free(display->glass_state);

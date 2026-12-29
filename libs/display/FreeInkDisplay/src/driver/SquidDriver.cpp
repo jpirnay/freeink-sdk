@@ -158,7 +158,7 @@ const char* refreshName(squid_refresh_t r) {
     case SQUID_REFRESH_FULL:
       return "FULL(GC16)";
     case SQUID_REFRESH_CLEAR:
-      return "CLEAR(W+GC16)";
+      return "CLEAR(2xGC16)";
   }
   return "?";
 }

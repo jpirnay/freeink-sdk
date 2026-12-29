@@ -167,7 +167,7 @@ squid_display_power_off(display); /* before sleep or a restart; check the result
 | `SQUID_REFRESH_FAST` | changed pixels, to black or white only | DU |
 | `SQUID_REFRESH_PARTIAL` | changed pixels | GC16 |
 | `SQUID_REFRESH_FULL` | every pixel | GC16 |
-| `SQUID_REFRESH_CLEAR` | every pixel to white, then to the image | GC16 twice |
+| `SQUID_REFRESH_CLEAR` | every pixel to black, or to white when the image on the panel is unknown, then to the image | GC16 twice |
 
 The display powers the panel up and down, checks it for faults, and drives every
 pixel again when it cannot know what the glass shows: on the first update, after
