@@ -10,6 +10,7 @@
 
 /* A thermistor conversion takes a few milliseconds. */
 #define TEMPERATURE_CONVERSION_TIMEOUT_MS 50
+#define TEMPERATURE_CONVERSION_START_MS 2
 
 squid_err_t squid_tps65185_read_register(const squid_tps65185_t* chip, uint8_t register_address,
                                      uint8_t* value_out) {
@@ -119,6 +120,9 @@ squid_err_t squid_tps65185_read_temperature(const squid_tps65185_t* chip, int* c
     squid_err_t result = squid_tps65185_write_register(chip, SQUID_TPS65185_REGISTER_TEMPERATURE_CONTROL,
                                                    SQUID_TPS65185_TEMPERATURE_START);
     if (result != SQUID_OK) return result;
+    /* Not at once: for a moment the register still looks as after the last
+     * conversion, and the value is that one's, 0 after a cold start. */
+    vTaskDelay(pdMS_TO_TICKS(TEMPERATURE_CONVERSION_START_MS) + 1);
     TickType_t start = xTaskGetTickCount();
     for (;;) {
         uint8_t control = 0;
