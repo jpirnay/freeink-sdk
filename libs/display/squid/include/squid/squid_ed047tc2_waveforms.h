@@ -4,6 +4,9 @@
  * Wraps the vendored epdiy ED047TC2 tables across ranges 5..11 (15..38 C) with
  * constant 85 Hz phase periods (phase_times = NULL across all ranges).
  *
+ * A program that uses this accessor contains those tables, which are LGPL-3.0
+ * (third_party/epdiy_waveforms/PROVENANCE.md).
+ *
  * SPDX-License-Identifier: MIT
  */
 #pragma once
@@ -14,7 +17,7 @@
 extern "C" {
 #endif
 
-/** Full 7-range (15..38 C) DU + GC16 + GL16 waveform set for 960 x 540 ED047TC2. */
+/** DU and GC16 for the 960 x 540 ED047TC2, in 7 ranges from 15 to 38 C. */
 const squid_waveform_t* squid_waveform_ed047tc2(void);
 
 #ifdef __cplusplus

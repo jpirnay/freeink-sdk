@@ -3,8 +3,15 @@
  *
  * Compiles only epdiy_ED047TC2.h (avoiding the other eight large epdiy_*.h
  * headers), maps ranges 5..11 to their true 15..38 C intervals, and clears the
- * two stray phase_times pointers on ranges 2_11 and 5_8 whose phase counts
- * (57 and 38) are already 1-frame-per-phase 85 Hz impulse tables.
+ * stray phase_times pointer on range 2_11, whose 57 phases are already a
+ * 1-frame-per-phase 85 Hz impulse table. DU and GC16 only: the file's GL16
+ * (19.7 KB) leaves the white background alone, and with it what is left there
+ * of erased text; SQUID_REFRESH_CLEAN takes GC16 in its place.
+ *
+ * This file is SQUID's own code (MIT); the tables it includes are not: epdiy's
+ * epdiy_ED047TC2.h, as modified by Metalio, is LGPL-3.0, see LICENSE.epdiy and
+ * PROVENANCE.md in third_party/epdiy_waveforms. A firmware that links this file
+ * contains them (about 29 KB).
  *
  * SPDX-License-Identifier: MIT
  */
@@ -39,36 +46,13 @@ static const EpdWaveformMode ed047tc2_gc16_mode = {
     .range_data = (const EpdWaveformPhases**)&ed047tc2_gc16_ranges[0],
 };
 
-static const EpdWaveformPhases ed047tc2_gl16_range8_85hz = {
-    .phases = 38,
-    .phase_times = NULL,
-    .luts = (const uint8_t*)&epd_wp_ED047TC2_5_8_data[0],
-};
-
-static const EpdWaveformPhases* const ed047tc2_gl16_ranges[ED047TC2_RANGE_COUNT] = {
-    &epd_wp_ED047TC2_5_5,
-    &epd_wp_ED047TC2_5_6,
-    &epd_wp_ED047TC2_5_7,
-    &ed047tc2_gl16_range8_85hz,
-    &epd_wp_ED047TC2_5_9,
-    &epd_wp_ED047TC2_5_10,
-    &epd_wp_ED047TC2_5_11,
-};
-
-static const EpdWaveformMode ed047tc2_gl16_mode = {
-    .type = 5,
-    .temp_ranges = ED047TC2_RANGE_COUNT,
-    .range_data = (const EpdWaveformPhases**)&ed047tc2_gl16_ranges[0],
-};
-
-static const EpdWaveformMode* const ed047tc2_modes_85hz[3] = {
+static const EpdWaveformMode* const ed047tc2_modes_85hz[2] = {
     &epd_wm_ed047tc2_1,
     &ed047tc2_gc16_mode,
-    &ed047tc2_gl16_mode,
 };
 
 static const EpdWaveform ed047tc2_waveform_85hz = {
-    .num_modes = 3,
+    .num_modes = 2,
     .num_temp_ranges = ED047TC2_RANGE_COUNT,
     .mode_data = (const EpdWaveformMode**)&ed047tc2_modes_85hz[0],
     .temp_intervals = &ed047tc2_intervals[ED047TC2_FIRST_RANGE],
