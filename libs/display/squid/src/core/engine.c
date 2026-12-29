@@ -65,6 +65,12 @@ typedef struct {
     int row_count;
 } band_job_t;
 
+/* Words [first, end) of a row of bits, 32 pixels each; empty when both are equal. */
+typedef struct {
+    int first;
+    int end;
+} word_range_t;
+
 struct squid_engine {
     int width;
     int height;
@@ -117,14 +123,18 @@ struct squid_engine {
     int band_slots;
     band_job_t* band_jobs; /* at most one per band of the panel */
 
-    /* With a transition buffer: the last EDGE_ROWS rows analyzed, one bit per
-     * pixel, set within EDGE_PIXELS columns of an erased pixel. */
+    /* With a transition buffer, one bit per pixel each: the last EDGE_ROWS rows
+     * compared, set within EDGE_PIXELS columns of an erased pixel, and the
+     * pixels of the row being finished that get EDGE_TRANSITION. Only the words
+     * in the ranges beside them are filled. */
     uint32_t* edge_rows;
+    word_range_t edge_row_words[EDGE_ROWS];
+    uint32_t* edge_pixels;
+    word_range_t edge_pixel_words;
 
-    /* Analysis scratch: transition_seen[index] == transition_seen_stamp marks
-     * an index seen in the current row (collect_row_transitions). */
-    uint8_t transition_seen[256];
-    uint8_t transition_seen_stamp;
+    /* Analysis scratch, 1 for an index seen in the current row and all 0
+     * between rows (collect_row_transitions). */
+    _Alignas(4) uint8_t transition_seen[256];
 };
 
 /* The update area after clamping, in 8-pixel groups horizontally. */
@@ -240,6 +250,7 @@ squid_err_t squid_engine_create(const squid_engine_config_t* config, squid_engin
         }
         /* width is a multiple of 32 here */
         engine->edge_rows = allocate_fast((size_t)EDGE_ROWS * (size_t)config->width / 8);
+        engine->edge_pixels = allocate_fast((size_t)config->width / 8);
     }
     engine->frame_row_table = allocate_fast(sizeof(*engine->frame_row_table) * (size_t)config->height);
     engine->all_hold_row = allocate_fast((size_t)engine->drive_row_bytes);
@@ -255,7 +266,8 @@ squid_err_t squid_engine_create(const squid_engine_config_t* config, squid_engin
     }
 
     bool allocation_failed = !engine->glass_state || !engine->frame_buffers[0] ||
-                             (config->use_transition_buffer && (!engine->transition_buffer || !engine->edge_rows)) ||
+                             (config->use_transition_buffer &&
+                              (!engine->transition_buffer || !engine->edge_rows || !engine->edge_pixels)) ||
                              !engine->frame_row_table || !engine->all_hold_row ||
                              !engine->row_spans || !engine->row_transitions ||
                              (config->row_copier && !engine->band_jobs);
@@ -278,6 +290,7 @@ void squid_engine_destroy(squid_engine_t* engine) {
     free(engine->row_spans);
     free(engine->row_transitions);
     free(engine->edge_rows);
+    free(engine->edge_pixels);
     free(engine->rescheduled_luts);
     free(engine->band_jobs);
     free(engine);
@@ -330,11 +343,16 @@ static const uint8_t* target_image_row(const squid_engine_t* engine, const uint8
     return target_image + (size_t)row * engine->target_row_stride;
 }
 
-/* Loads 4 bytes the caller knows are 4-byte aligned. */
-static uint32_t load_word(const uint8_t* aligned_bytes) {
+/* Loads or stores 4 bytes the caller knows are 4-byte aligned. The builtin by its
+ * name: Arduino compiles for the ESP32-S3 with -fno-builtin-memcpy, which makes
+ * a plain memcpy() of 4 bytes a function call. */
+static inline uint32_t load_word(const uint8_t* aligned_bytes) {
     uint32_t value;
-    memcpy(&value, __builtin_assume_aligned(aligned_bytes, 4), sizeof(value));
+    __builtin_memcpy(&value, __builtin_assume_aligned(aligned_bytes, 4), sizeof(value));
     return value;
+}
+static inline void store_word(uint8_t* aligned_bytes, uint32_t value) {
+    __builtin_memcpy(__builtin_assume_aligned(aligned_bytes, 4), &value, sizeof(value));
 }
 
 /*
@@ -348,6 +366,11 @@ static void remove_unchanged_transitions(squid_transition_set_t* transitions) {
         uint8_t unchanged_index = squid_transition_index((uint8_t)level, (uint8_t)level);
         transitions->bits[unchanged_index >> 5] &= ~(1u << (unchanged_index & 31));
     }
+}
+
+/* Adds the transitions in `added` to `transitions`. */
+static void add_transitions(squid_transition_set_t* transitions, const squid_transition_set_t* added) {
+    for (int word_index = 0; word_index < 8; word_index++) transitions->bits[word_index] |= added->bits[word_index];
 }
 
 /* Spreads the two low bytes of `value` to bytes 0 and 2 of the result. */
@@ -367,8 +390,8 @@ static void store_group_transitions(uint8_t* group_output, uint32_t even_transit
     uint32_t first_four = spread_low_bytes(even_transitions) | (spread_low_bytes(odd_transitions) << 8);
     uint32_t last_four =
         spread_low_bytes(even_transitions >> 16) | (spread_low_bytes(odd_transitions >> 16) << 8);
-    memcpy(__builtin_assume_aligned(group_output, 4), &first_four, sizeof(first_four));
-    memcpy(__builtin_assume_aligned(group_output + 4, 4), &last_four, sizeof(last_four));
+    store_word(group_output, first_four);
+    store_word(group_output + 4, last_four);
 }
 
 /* Transition indices of the even pixels (0, 2, 4, 6) of a group, one per byte. */
@@ -445,94 +468,97 @@ static void write_row_transitions(const uint8_t* target_row, const uint8_t* glas
 
 /*
  * The set of transition indices in pixels [first_pixel, end_pixel) of a
- * transition row. Each pixel costs one byte load and one byte store: its
- * index is marked in transition_seen with this row's stamp (stamps save
- * clearing the 256 bytes for every row). The marks become set bits once per
- * row.
+ * transition row. Four pixels at a time, and four like the four before them
+ * add nothing: most of a text page. The others mark their indices in
+ * transition_seen, a byte store each. The marks become set bits once per row,
+ * four at a time as well, since few of the 256 are set.
  */
 static void collect_row_transitions(squid_engine_t* engine, const uint8_t* transition_row,
                                     int first_pixel, int end_pixel,
                                     squid_transition_set_t* row_transitions) {
-    if (engine->transition_seen_stamp == UINT8_MAX) {
-        memset(engine->transition_seen, 0, sizeof(engine->transition_seen));
-        engine->transition_seen_stamp = 0;
-    }
-    uint8_t stamp = ++engine->transition_seen_stamp;
     uint8_t* seen = engine->transition_seen;
+    uint32_t previous_four = ~load_word(transition_row + first_pixel);
     for (int pixel_index = first_pixel; pixel_index < end_pixel; pixel_index += 4) {
-        seen[transition_row[pixel_index]] = stamp;
-        seen[transition_row[pixel_index + 1]] = stamp;
-        seen[transition_row[pixel_index + 2]] = stamp;
-        seen[transition_row[pixel_index + 3]] = stamp;
+        uint32_t four = load_word(transition_row + pixel_index);
+        if (four == previous_four) continue;
+        previous_four = four;
+        seen[four & 0xFFu] = 1;
+        seen[four >> 8 & 0xFFu] = 1;
+        seen[four >> 16 & 0xFFu] = 1;
+        seen[four >> 24] = 1;
     }
     for (int word_index = 0; word_index < 8; word_index++) {
-        const uint8_t* word_marks = seen + word_index * 32;
         uint32_t bits = 0;
-        for (int bit = 0; bit < 32; bit++) bits |= (uint32_t)(word_marks[bit] == stamp) << bit;
+        for (int first_bit = 0; first_bit < 32; first_bit += 4, seen += 4) {
+            uint32_t marks = load_word(seen);
+            if (!marks) continue;
+            store_word(seen, 0);
+            /* The product puts the mark in byte n at bit 28 + n. */
+            bits |= (marks * 0x10204080u) >> 28 << first_bit;
+        }
         row_transitions->bits[word_index] = bits;
     }
 }
 
+/* What differs in one 8-pixel group of two image rows: 0 when nothing does. */
+static uint32_t group_difference(const uint8_t* target_row, const uint8_t* glass_row, int group) {
+    return load_word(target_row + group * GROUP_IMAGE_BYTES) ^ load_word(glass_row + group * GROUP_IMAGE_BYTES);
+}
+
 /*
- * Analysis of one row with a transition buffer: write the transition bytes
- * of every group of the area (the renderer reads the dirty span, which
- * unchanged groups inside it belong to), find the span from both ends, and
- * build the set from the bytes just written (still in the cache).
+ * The span from the first changed group of [first_group, end_group) to the
+ * last, empty when there is none. From both ends, four groups a step: a small
+ * change leaves most of every row to skip.
+ */
+static row_span_t find_changed_span(const uint8_t* target_row, const uint8_t* glass_row, int first_group,
+                                    int end_group) {
+    while (end_group - first_group >= 4 &&
+           !(group_difference(target_row, glass_row, first_group) |
+             group_difference(target_row, glass_row, first_group + 1) |
+             group_difference(target_row, glass_row, first_group + 2) |
+             group_difference(target_row, glass_row, first_group + 3))) {
+        first_group += 4;
+    }
+    while (first_group < end_group && !group_difference(target_row, glass_row, first_group)) first_group++;
+    while (end_group - first_group >= 4 &&
+           !(group_difference(target_row, glass_row, end_group - 1) |
+             group_difference(target_row, glass_row, end_group - 2) |
+             group_difference(target_row, glass_row, end_group - 3) |
+             group_difference(target_row, glass_row, end_group - 4))) {
+        end_group -= 4;
+    }
+    while (end_group > first_group && !group_difference(target_row, glass_row, end_group - 1)) end_group--;
+    row_span_t span = {(uint16_t)first_group, (uint16_t)end_group};
+    return span;
+}
+
+/*
+ * Writes the transition bytes of the span of `row`, unchanged groups inside it
+ * included: what the renderer reads. The rest of the row keeps the bytes of
+ * earlier updates. The buffer is in PSRAM, twice the size of an image, and
+ * writing it is most of the time an analysis takes.
  *
  * The vector kernel writes whole 32-pixel blocks when it can access both
  * images (their rows are then 16-byte aligned too: a transition buffer needs a
  * width that is a multiple of 32, so image rows are multiples of 16 bytes).
- * Pixels of a block outside the area get their true transitions as well,
- * which nothing reads.
  */
-static row_span_t analyze_row_with_transitions(squid_engine_t* engine, const uint8_t* target_image,
-                                               int row, const group_area_t* area,
-                                               bool drive_all_pixels,
-                                               squid_transition_set_t* row_transitions) {
+static void build_row_transitions(squid_engine_t* engine, const uint8_t* target_image, int row) {
+    const row_span_t* span = &engine->row_spans[row];
     const uint8_t* target_row = target_image_row(engine, target_image, row);
     const uint8_t* glass_row = image_row(engine, engine->glass_state, row);
     uint8_t* transition_row = engine->transition_buffer + (size_t)row * engine->width;
-    row_span_t span = {0, 0};
-
-    bool use_vector = squid_vector_kernel_can_access(target_image) &&
-                      squid_vector_kernel_can_access(engine->glass_state);
-    if (use_vector) {
+    if (squid_vector_kernel_can_access(target_image) && squid_vector_kernel_can_access(engine->glass_state)) {
         const int groups_per_block = SQUID_VECTOR_PIXEL_BLOCK / SQUID_RENDER_PIXEL_GROUP;
-        int first_block = area->first_group / groups_per_block;
-        int end_block = (area->end_group + groups_per_block - 1) / groups_per_block;
+        int first_block = span->first_group / groups_per_block;
+        int end_block = (span->end_group + groups_per_block - 1) / groups_per_block;
         size_t block_image_offset = (size_t)first_block * (SQUID_VECTOR_PIXEL_BLOCK / 2);
         squid_transitions_from_images_vector(target_row + block_image_offset,
                                            glass_row + block_image_offset,
                                            transition_row + (size_t)first_block * SQUID_VECTOR_PIXEL_BLOCK,
                                            end_block - first_block);
     } else {
-        write_row_transitions(target_row, glass_row, transition_row, area->first_group,
-                              area->end_group);
+        write_row_transitions(target_row, glass_row, transition_row, span->first_group, span->end_group);
     }
-
-    int first_group = area->first_group;
-    int end_group = area->end_group;
-    if (!drive_all_pixels) {
-        /* From the left to the first changed group, from the right to the last. */
-        while (first_group < end_group &&
-               load_word(target_row + first_group * GROUP_IMAGE_BYTES) ==
-                   load_word(glass_row + first_group * GROUP_IMAGE_BYTES)) {
-            first_group++;
-        }
-        while (end_group > first_group &&
-               load_word(target_row + (end_group - 1) * GROUP_IMAGE_BYTES) ==
-                   load_word(glass_row + (end_group - 1) * GROUP_IMAGE_BYTES)) {
-            end_group--;
-        }
-    }
-    if (first_group == end_group) return span;
-    /* Unchanged pixels inside the span add only n -> n transitions, which
-     * the caller removes in a differential update. */
-    collect_row_transitions(engine, transition_row, first_group * SQUID_RENDER_PIXEL_GROUP,
-                            end_group * SQUID_RENDER_PIXEL_GROUP, row_transitions);
-    span.first_group = (uint16_t)first_group;
-    span.end_group = (uint16_t)end_group;
-    return span;
 }
 
 /* True when the analysis found a pixel to drive in `row`. */
@@ -556,69 +582,143 @@ static uint32_t one_bit_per_pixel(uint32_t bits) {
 /* Fills the place of `row` in edge_rows: a bit per pixel, set within
  * EDGE_PIXELS columns of a pixel of the row that turns black. */
 static void find_erased_edges(squid_engine_t* engine, const uint8_t* target_image, int row) {
-    const int word_count = engine->width / 32;
-    uint32_t* edges = engine->edge_rows + row % EDGE_ROWS * word_count;
-    memset(edges, 0, (size_t)word_count * sizeof(*edges));
+    word_range_t* words = &engine->edge_row_words[row % EDGE_ROWS];
+    words->first = words->end = 0;
     if (!row_is_dirty(engine, row)) return;
+    const int word_count = engine->width / 32;
+    const row_span_t* span = &engine->row_spans[row];
+    uint32_t* edges = engine->edge_rows + row % EDGE_ROWS * word_count;
+    /* The edges reach into the groups beside the span, no further. */
+    const int first_word = span->first_group > 0 ? (span->first_group - 1) / 4 : 0;
+    const int end_word = span->end_group / 4 + 1 < word_count ? span->end_group / 4 + 1 : word_count;
+    memset(edges + first_word, 0, (size_t)(end_word - first_word) * sizeof(*edges));
     const uint8_t* target_row = target_image_row(engine, target_image, row);
     const uint8_t* glass_row = image_row(engine, engine->glass_state, row);
-    const row_span_t* span = &engine->row_spans[row];
+    bool any = false;
     for (int group = span->first_group; group < span->end_group; group++) {
-        uint32_t target_word = load_word(target_row + group * GROUP_IMAGE_BYTES);
         uint32_t glass_word = load_word(glass_row + group * GROUP_IMAGE_BYTES);
+        if (!glass_word) continue; /* all black already: most of a dark page */
+        uint32_t target_word = load_word(target_row + group * GROUP_IMAGE_BYTES);
         if (target_word == glass_word) continue;
         uint32_t erased = pixels_not_black(glass_word) & ~pixels_not_black(target_word);
         if (!erased) continue;
-        erased = one_bit_per_pixel(erased);
-        /* The group in the middle of 32 pixels: its edges reach into the groups beside it, no further. */
-        uint32_t near = erased << 8;
-        for (int distance = 1; distance <= EDGE_PIXELS; distance++) near |= erased << (8 + distance) | erased << (8 - distance);
-        for (int side = -1; side <= 1; side++) {
-            int reached = group + side;
-            if (reached < 0 || reached >= word_count * 4) continue;
-            edges[reached / 4] |= (near >> (8 * (side + 1)) & 0xFFu) << (reached % 4 * 8);
+        edges[group / 4] |= one_bit_per_pixel(erased) << (group % 4 * 8);
+        any = true;
+    }
+    if (!any) return;
+    words->first = first_word;
+    words->end = end_word;
+    /* Widen, also into the words beside: `before` and `here` are as they were. */
+    uint32_t before = 0;
+    uint32_t here = edges[first_word];
+    for (int word = first_word; word < end_word; word++) {
+        uint32_t after = word + 1 < end_word ? edges[word + 1] : 0;
+        uint32_t near = here;
+        for (int distance = 1; distance <= EDGE_PIXELS; distance++) {
+            near |= here << distance | here >> distance | before >> (32 - distance) | after << (32 - distance);
+        }
+        edges[word] = near;
+        before = here;
+        here = after;
+    }
+}
+
+/*
+ * Sets edge_pixels to the black pixels of `row` that stay black next to an
+ * erased pixel, when edge_rows has all rows in reach, and widens the row's span
+ * to them. Returns false when there are none.
+ */
+static bool find_edge_pixels(squid_engine_t* engine, const uint8_t* target_image, const group_area_t* area, int row) {
+    word_range_t words = {engine->width / 32, 0};
+    for (int near_row = 0; near_row < EDGE_ROWS; near_row++) {
+        const word_range_t* near_words = &engine->edge_row_words[near_row];
+        if (near_words->first == near_words->end) continue;
+        if (near_words->first < words.first) words.first = near_words->first;
+        if (near_words->end > words.end) words.end = near_words->end;
+    }
+    if (words.first >= words.end) return false;
+    memset(engine->edge_pixels + words.first, 0, (size_t)(words.end - words.first) * sizeof(*engine->edge_pixels));
+    for (int near_row = 0; near_row < EDGE_ROWS; near_row++) {
+        const uint32_t* edges = engine->edge_rows + near_row * (engine->width / 32);
+        const word_range_t* near_words = &engine->edge_row_words[near_row];
+        for (int word = near_words->first; word < near_words->end; word++) engine->edge_pixels[word] |= edges[word];
+    }
+    engine->edge_pixel_words = words;
+
+    const uint8_t* target_row = target_image_row(engine, target_image, row);
+    const uint8_t* glass_row = image_row(engine, engine->glass_state, row);
+    int first_group = -1;
+    int last_group = -1;
+    for (int word = words.first; word < words.end; word++) {
+        uint32_t edges = engine->edge_pixels[word];
+        uint32_t black = 0;
+        for (int group = word * 4; edges; group++, edges >>= 8) {
+            uint32_t pixels = edges & 0xFFu;
+            if (!pixels || group < area->first_group || group >= area->end_group) continue;
+            uint32_t either_image = load_word(target_row + group * GROUP_IMAGE_BYTES) |
+                                    load_word(glass_row + group * GROUP_IMAGE_BYTES);
+            pixels &= ~one_bit_per_pixel(pixels_not_black(either_image));
+            if (!pixels) continue;
+            black |= pixels << (group % 4 * 8);
+            if (first_group < 0) first_group = group;
+            last_group = group;
+        }
+        engine->edge_pixels[word] = black;
+    }
+    if (first_group < 0) return false;
+    row_span_t* span = &engine->row_spans[row];
+    if (!row_is_dirty(engine, row)) {
+        span->first_group = (uint16_t)first_group;
+        span->end_group = (uint16_t)(last_group + 1);
+    } else {
+        if (first_group < span->first_group) span->first_group = (uint16_t)first_group;
+        if (last_group >= span->end_group) span->end_group = (uint16_t)(last_group + 1);
+    }
+    return true;
+}
+
+/* Gives the pixels of edge_pixels EDGE_TRANSITION. Black that stays black is
+ * transition 0, so setting bits is enough. */
+static void mark_edge_pixels(squid_engine_t* engine, int row) {
+    uint8_t* transition_row = engine->transition_buffer + (size_t)row * engine->width;
+    for (int word = engine->edge_pixel_words.first; word < engine->edge_pixel_words.end; word++) {
+        uint8_t* four_pixels = transition_row + word * 32;
+        for (uint32_t pixels = engine->edge_pixels[word]; pixels; pixels >>= 4, four_pixels += 4) {
+            if (!(pixels & 0xFu)) continue;
+            /* The product puts bit n of the four at bit 8 * n. */
+            uint32_t marks = ((pixels & 0xFu) * 0x00204081u & 0x01010101u) * EDGE_TRANSITION;
+            store_word(four_pixels, load_word(four_pixels) | marks);
         }
     }
 }
 
 /*
- * Gives the black pixels of `row` that stay black next to an erased pixel the
- * index EDGE_TRANSITION, when edge_rows has all rows in reach. Returns true
- * when there are any.
+ * The second half of a row's analysis with a transition buffer, once its
+ * changed span is known, and with `erased_edges` those of the rows in reach:
+ * the transition bytes of the span and the set of those in it.
  */
-static bool mark_erased_edges(squid_engine_t* engine, const group_area_t* area, int row) {
-    const int word_count = engine->width / 32;
-    const uint8_t black_stays = squid_transition_index(SQUID_LEVEL_BLACK, SQUID_LEVEL_BLACK);
-    uint8_t* transition_row = engine->transition_buffer + (size_t)row * engine->width;
-    int first_pixel = -1;
-    int last_pixel = -1;
-    for (int word = area->first_group / 4; word < word_count && word * 4 < area->end_group; word++) {
-        uint32_t edges = 0;
-        for (int near_row = 0; near_row < EDGE_ROWS; near_row++) edges |= engine->edge_rows[near_row * word_count + word];
-        for (; edges; edges &= edges - 1) {
-            int pixel = word * 32 + __builtin_ctz(edges);
-            if (transition_row[pixel] != black_stays) continue;
-            int group = pixel / SQUID_RENDER_PIXEL_GROUP;
-            if (group < area->first_group || group >= area->end_group) continue;
-            transition_row[pixel] = EDGE_TRANSITION;
-            if (first_pixel < 0) first_pixel = pixel;
-            last_pixel = pixel;
-        }
-    }
-    if (first_pixel < 0) return false;
-    row_span_t* span = &engine->row_spans[row];
-    uint16_t first_group = (uint16_t)(first_pixel / SQUID_RENDER_PIXEL_GROUP);
-    uint16_t end_group = (uint16_t)(last_pixel / SQUID_RENDER_PIXEL_GROUP + 1);
-    if (!row_is_dirty(engine, row)) {
-        squid_transition_set_clear(&engine->row_transitions[row]);
-        span->first_group = first_group;
-        span->end_group = end_group;
+static void finish_row(squid_engine_t* engine, const uint8_t* target_image, const group_area_t* area, int row,
+                       bool drive_all_pixels, squid_transition_set_t* transitions_present, bool* erased_edges) {
+    const row_span_t changed = engine->row_spans[row];
+    const bool has_edges = erased_edges && find_edge_pixels(engine, target_image, area, row);
+    if (!row_is_dirty(engine, row)) return;
+    build_row_transitions(engine, target_image, row);
+
+    squid_transition_set_t* row_transitions = &engine->row_transitions[row];
+    if (changed.first_group < changed.end_group) {
+        /* Unchanged pixels inside the span add only n -> n transitions. */
+        collect_row_transitions(engine, engine->transition_buffer + (size_t)row * engine->width,
+                                changed.first_group * SQUID_RENDER_PIXEL_GROUP,
+                                changed.end_group * SQUID_RENDER_PIXEL_GROUP, row_transitions);
+        if (!drive_all_pixels) remove_unchanged_transitions(row_transitions);
+        add_transitions(transitions_present, row_transitions);
     } else {
-        if (first_group < span->first_group) span->first_group = first_group;
-        if (end_group > span->end_group) span->end_group = end_group;
+        squid_transition_set_clear(row_transitions);
     }
-    squid_transition_set_add(&engine->row_transitions[row], EDGE_TRANSITION);
-    return true;
+    if (!has_edges) return;
+    mark_edge_pixels(engine, row);
+    squid_transition_set_add(row_transitions, EDGE_TRANSITION);
+    *erased_edges = true;
 }
 
 /*
@@ -627,8 +727,8 @@ static bool mark_erased_edges(squid_engine_t* engine, const group_area_t* area, 
  * Rows outside the area get an empty span. Returns the dirty-row count.
  *
  * `erased_edges` (NULL: not wanted) also marks the pixels of
- * SQUID_UPDATE_DARKEN_ERASED_EDGES, each row as soon as the rows below it that
- * are in reach are analyzed: everything it reads is still in the cache then.
+ * SQUID_UPDATE_DARKEN_ERASED_EDGES: each row is finished as soon as the rows
+ * below it that are in reach are compared, while it is still in the cache.
  * It receives whether there are any; EDGE_TRANSITION is in
  * `transitions_present` only when a pixel of the image makes it.
  */
@@ -637,34 +737,41 @@ static int analyze_rows(squid_engine_t* engine, const uint8_t* target_image,
                         squid_transition_set_t* transitions_present, bool* erased_edges) {
     squid_transition_set_clear(transitions_present);
     memset(engine->row_spans, 0, sizeof(*engine->row_spans) * (size_t)engine->height);
-    if (erased_edges) {
-        *erased_edges = false;
-        memset(engine->edge_rows, 0, (size_t)EDGE_ROWS * (size_t)engine->width / 8);
-    }
+    if (erased_edges) *erased_edges = false;
+    memset(engine->edge_row_words, 0, sizeof(engine->edge_row_words)); /* the rows above have no edges */
 
     for (int row = area->top; row < area->bottom; row++) {
-        squid_transition_set_t* row_transitions = &engine->row_transitions[row];
-        row_span_t span = engine->transition_buffer
-                              ? analyze_row_with_transitions(engine, target_image, row, area,
-                                                             drive_all_pixels, row_transitions)
-                              : analyze_row_direct(engine, target_image, row, area,
-                                                   drive_all_pixels, row_transitions);
-        engine->row_spans[row] = span;
-        if (span.first_group < span.end_group) {
+        if (!engine->transition_buffer) {
+            squid_transition_set_t* row_transitions = &engine->row_transitions[row];
+            engine->row_spans[row] =
+                analyze_row_direct(engine, target_image, row, area, drive_all_pixels, row_transitions);
+            if (!row_is_dirty(engine, row)) continue;
             if (!drive_all_pixels) remove_unchanged_transitions(row_transitions);
-            for (int word_index = 0; word_index < 8; word_index++) {
-                transitions_present->bits[word_index] |= row_transitions->bits[word_index];
-            }
+            add_transitions(transitions_present, row_transitions);
+            continue;
         }
-        if (erased_edges) {
-            find_erased_edges(engine, target_image, row);
-            if (row - EDGE_PIXELS >= area->top) *erased_edges |= mark_erased_edges(engine, area, row - EDGE_PIXELS);
+        const row_span_t whole_area = {(uint16_t)area->first_group, (uint16_t)area->end_group};
+        engine->row_spans[row] =
+            drive_all_pixels ? whole_area
+                             : find_changed_span(target_image_row(engine, target_image, row),
+                                                 image_row(engine, engine->glass_state, row), area->first_group,
+                                                 area->end_group);
+        if (!erased_edges) {
+            finish_row(engine, target_image, area, row, drive_all_pixels, transitions_present, NULL);
+            continue;
+        }
+        find_erased_edges(engine, target_image, row);
+        if (row - EDGE_PIXELS >= area->top) {
+            finish_row(engine, target_image, area, row - EDGE_PIXELS, drive_all_pixels, transitions_present,
+                       erased_edges);
         }
     }
     /* The last rows have none below them. */
     for (int row = area->bottom; erased_edges && row < area->bottom + EDGE_PIXELS; row++) {
-        memset(engine->edge_rows + row % EDGE_ROWS * (engine->width / 32), 0, (size_t)engine->width / 8);
-        if (row - EDGE_PIXELS >= area->top) *erased_edges |= mark_erased_edges(engine, area, row - EDGE_PIXELS);
+        engine->edge_row_words[row % EDGE_ROWS] = (word_range_t){0, 0};
+        if (row - EDGE_PIXELS < area->top) continue;
+        finish_row(engine, target_image, area, row - EDGE_PIXELS, drive_all_pixels, transitions_present,
+                   erased_edges);
     }
     int dirty_row_count = 0;
     for (int row = area->top; row < area->bottom; row++) dirty_row_count += row_is_dirty(engine, row);
@@ -1129,15 +1236,16 @@ static squid_err_t render_and_scan(squid_engine_t* engine, const squid_waveform_
     return result;
 }
 
-/* Record that the glass now shows the target inside the area. */
+/* Record that the glass now shows the target: only the spans, the images are equal elsewhere in the area. */
 static void commit_glass_state(squid_engine_t* engine, const uint8_t* target_image,
                                const group_area_t* area) {
-    size_t first_byte = (size_t)area->first_group * GROUP_IMAGE_BYTES;
-    size_t byte_count = (size_t)(area->end_group - area->first_group) * GROUP_IMAGE_BYTES;
     for (int row = area->top; row < area->bottom; row++) {
+        if (!row_is_dirty(engine, row)) continue;
+        const row_span_t* span = &engine->row_spans[row];
+        size_t first_byte = (size_t)span->first_group * GROUP_IMAGE_BYTES;
         uint8_t* glass_row = engine->glass_state + (size_t)row * engine->image_row_bytes;
         memcpy(glass_row + first_byte, target_image_row(engine, target_image, row) + first_byte,
-               byte_count);
+               (size_t)(span->end_group - span->first_group) * GROUP_IMAGE_BYTES);
     }
 }
 

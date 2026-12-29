@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Runs the scan's frame bookkeeping (src/esp32/frame_pass.h) against flash writes of every pattern, its bounce buffer
 refills (src/esp32/bounce_ring.h) against late interrupts, the pixel pair rendering against the reference kernels, the
-darkened edges of erased text against the rule worked out pixel by pixel, how early the scan starts against late frames
-(src/core/scan_start.h), the ED047TC2 tables against epdiy's, and the display object with a simulated panel."""
+changed spans and the darkened edges of erased text against the rule worked out pixel by pixel, how early the scan
+starts against late frames (src/core/scan_start.h), the ED047TC2 tables against epdiy's, and the display object with a
+simulated panel."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import os
@@ -19,6 +20,7 @@ TESTS = {
     "frame_pass_test": [],
     "bounce_ring_test": [],
     "pixel_pair_test": [*core, "src/waveforms/ed047tc2_tables.c"],
+    "changes_only_test": [*core, "src/waveforms/ed047tc2_tables.c"],
     "erased_edges_test": [*core, "src/waveforms/ed047tc2_tables.c"],
     "scan_start_test": [*core, "src/waveforms/ed047tc2_tables.c"],
     "ed047tc2_tables_test": [*core],  # includes src/waveforms/ed047tc2_tables.c

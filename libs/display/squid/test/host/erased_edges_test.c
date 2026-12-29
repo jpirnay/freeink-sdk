@@ -12,7 +12,7 @@
 #include "squid/squid_ed047tc2_waveforms.h"
 #include "squid/squid_engine.h"
 
-#define WIDTH 96
+#define WIDTH 192
 #define HEIGHT 40
 #define MAX_FRAMES 64
 #define FLAGS (SQUID_UPDATE_START_ALL_TRANSITIONS_AT_ONCE | SQUID_UPDATE_DARKEN_ERASED_EDGES)
@@ -79,23 +79,13 @@ static void random_text(uint8_t* image, const int* levels, int level_count, int 
     }
 }
 
-/* Returns how many pixels the edges drove. */
-static int run_case(int mode, const int* levels, int level_count, int strokes, const squid_rect_t* area,
-                    bool uses_edge_index) {
-    static _Alignas(16) uint8_t glass[WIDTH / 2 * HEIGHT];
-    static _Alignas(16) uint8_t target[WIDTH / 2 * HEIGHT];
+/* One update of `engine`, checked pixel by pixel. Returns how many pixels the edges drove. */
+static int check_update(squid_engine_t* engine, const uint8_t* target, int mode, const squid_rect_t* area,
+                        bool uses_edge_index) {
+    static uint8_t glass[WIDTH / 2 * HEIGHT];
     static capture_t got;
-    random_text(glass, levels, level_count, strokes);
-    random_text(target, levels, level_count, strokes);
-    if (uses_edge_index) {
-        set_level(glass, 50, 20, 14);
-        set_level(target, 50, 20, 1);
-    }
+    memcpy(glass, squid_engine_glass_state(engine), sizeof(glass));
     got.count = 0;
-    squid_engine_t* engine = NULL;
-    const squid_engine_config_t config = {.width = WIDTH, .height = HEIGHT, .use_transition_buffer = true};
-    CHECK(squid_engine_create(&config, &engine) == SQUID_OK);
-    memcpy(squid_engine_glass_state(engine), glass, sizeof(glass));
     const squid_frame_sink_t sink = {.context = &got, .scan_frame = capture_frame};
     const squid_update_request_t request = {.target_image = target,
                                             .waveform = squid_waveform_ed047tc2(),
@@ -137,7 +127,30 @@ static int run_case(int mode, const int* levels, int level_count, int strokes, c
             for (int frame = got.count; frame < MAX_FRAMES; frame++) CHECK(expected[frame] == 0);
         }
     }
-    CHECK(memcmp(squid_engine_glass_state(engine), target, sizeof(target)) == 0 || area);
+    CHECK(memcmp(squid_engine_glass_state(engine), target, sizeof(glass)) == 0 || area);
+    return edge_pixels;
+}
+
+/* Two updates on one engine: the second must not see the edges of the first. */
+static int run_case(int mode, const int* levels, int level_count, int strokes, const squid_rect_t* area,
+                    bool uses_edge_index) {
+    static _Alignas(16) uint8_t target[WIDTH / 2 * HEIGHT];
+    static _Alignas(16) uint8_t transitions[WIDTH * HEIGHT];
+    squid_engine_t* engine = NULL;
+    const squid_engine_config_t config = {
+        .width = WIDTH, .height = HEIGHT, .use_transition_buffer = true, .transition_buffer = transitions};
+    CHECK(squid_engine_create(&config, &engine) == SQUID_OK);
+    random_text(squid_engine_glass_state(engine), levels, level_count, strokes);
+    int edge_pixels = 0;
+    for (int update = 0; update < 2; update++) {
+        memset(transitions, 0xF0, sizeof(transitions)); /* what is not written must not be driven */
+        random_text(target, levels, level_count, strokes);
+        if (uses_edge_index) {
+            set_level(squid_engine_glass_state(engine), 50, 20, 14);
+            set_level(target, 50, 20, 1);
+        }
+        edge_pixels += check_update(engine, target, mode, area, uses_edge_index);
+    }
     squid_engine_destroy(engine);
     return edge_pixels;
 }

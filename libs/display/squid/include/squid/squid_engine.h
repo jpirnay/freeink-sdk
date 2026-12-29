@@ -227,7 +227,7 @@ typedef struct {
     int32_t analysis_us;           /**< comparing target and glass state, row by row */
     int32_t planning_us;           /**< rescheduling and frame planning */
     int32_t first_frame_render_us; /**< rendering the first frame */
-    int32_t glass_commit_us;       /**< copying the target into the glass state at the end */
+    int32_t glass_commit_us;       /**< copying what changed into the glass state at the end */
     int32_t render_total_us;       /**< all frames rendered (lookup tables + kernel), summed */
     int32_t render_max_us;         /**< the slowest single frame */
     int32_t sink_wait_total_us;    /**< time spent waiting for the sink to free a frame buffer */

@@ -57,16 +57,18 @@ void squid_phase_tables_build(squid_phase_tables_t* tables, const squid_phase_lo
 }
 
 /* Aligned 32-bit load. memcpy keeps it legal C; with the alignment hint the
- * compiler emits a single load instruction. */
+ * compiler emits a single load instruction. The builtin by its name: Arduino
+ * compiles for the ESP32-S3 with -fno-builtin-memcpy, which makes a plain
+ * memcpy() of 4 bytes a function call. */
 static inline uint32_t load_word(const uint8_t* aligned_bytes) {
     uint32_t value;
-    memcpy(&value, __builtin_assume_aligned(aligned_bytes, 4), sizeof(value));
+    __builtin_memcpy(&value, __builtin_assume_aligned(aligned_bytes, 4), sizeof(value));
     return value;
 }
 
 /* Stores 2 bytes at an address the caller knows is 2-byte aligned. */
 static inline void store_halfword(uint8_t* aligned_bytes, uint16_t value) {
-    memcpy(__builtin_assume_aligned(aligned_bytes, 2), &value, sizeof(value));
+    __builtin_memcpy(__builtin_assume_aligned(aligned_bytes, 2), &value, sizeof(value));
 }
 
 bool squid_render_drive_row_fast(const squid_phase_tables_t* tables, const uint8_t* target_row,
