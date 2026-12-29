@@ -65,7 +65,7 @@ typedef struct {
     /** Reads the PWR_GOOD line. */
     squid_err_t (*read_power_good)(void* context, bool* power_good_out);
     /** Drives the panel's output enables: XOE and MODE together. */
-    void (*set_output_enable)(void* context, bool enabled);
+    squid_err_t (*set_output_enable)(void* context, bool enabled);
 
     int vcom_millivolts;         /**< VCOM magnitude to drive; required */
     /** The panel is switched off this long after power_on or the last

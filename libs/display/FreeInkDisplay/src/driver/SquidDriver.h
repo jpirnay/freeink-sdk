@@ -71,6 +71,9 @@ class SquidDriver : public PanelDriver {
 
   void requestResync(uint8_t settlePasses) override;
   void skipInitialResync() override;
+  // False when the last refresh did not get its frame onto the glass, the second try included, or there is no display
+  // to draw on. The next refresh then drives every pixel, after a clear to white if part of a waveform got through.
+  bool displayCommitted() const override;
 
  private:
   const SquidPanelConfig& _cfg;

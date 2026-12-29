@@ -56,8 +56,8 @@ squid_err_t readPowerGood(void* /*context*/, bool* powerGoodOut) {
   return BoardT5S3::readPca9535Pin(PCA9535_IO16_TPS_PWR_GOOD, powerGoodOut) ? SQUID_OK : SQUID_ERR_IO;
 }
 
-void setOutputEnable(void* /*context*/, bool enabled) {
-  BoardT5S3::writePca9535Port1Bits(kOutputEnableMask, enabled ? kOutputEnableMask : 0);
+squid_err_t setOutputEnable(void* /*context*/, bool enabled) {
+  return BoardT5S3::writePca9535Port1Bits(kOutputEnableMask, enabled ? kOutputEnableMask : 0) ? SQUID_OK : SQUID_ERR_IO;
 }
 
 constexpr squid_tps65185_power_config_t kTpsPowerConfig = {

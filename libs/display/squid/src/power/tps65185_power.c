@@ -370,9 +370,9 @@ done:
 }
 
 /* squid_power_ops_t.set_output_enable. */
-static void set_output_enable(void* context, bool enabled) {
+static squid_err_t set_output_enable(void* context, bool enabled) {
     squid_tps65185_power_t* power = context;
-    power->config.set_output_enable(power->config.context, enabled);
+    return power->config.set_output_enable(power->config.context, enabled);
 }
 
 /* squid_power_ops_t.set_vcom_enabled. */

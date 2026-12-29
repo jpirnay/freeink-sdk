@@ -141,6 +141,7 @@ TaskHandle_t g_workerTask = nullptr;
 SemaphoreHandle_t g_jobReadySem = nullptr;
 SemaphoreHandle_t g_jobDoneSem = nullptr;
 std::atomic<bool> g_workerBusy{false};
+std::atomic<bool> g_lastFrameShown{true};
 bool g_jobInFlight = false;
 squid_refresh_t g_jobRefresh = SQUID_REFRESH_FAST;
 bool g_jobTurnOff = false;
@@ -173,12 +174,22 @@ void squidWorkerTask(void* /*arg*/) {
       req = SQUID_REFRESH_PARTIAL;
       err = squid_display_update(g_display, g_front, req, &stats);
     }
+    if (err != SQUID_OK) {
+      // The image is still in g_front, so try once more here: a lost I2C write or one late interrupt does not come
+      // twice. The display makes it a CLEAR when part of the first waveform reached the panel.
+      SQUID_LOG("update FAILED: req=%s err=%d frames=%d gap=%luus dur=%luus, trying again", refreshName(req),
+                static_cast<int>(err), stats.update.frames_scanned,
+                static_cast<unsigned long>(stats.longest_refill_gap_us), static_cast<unsigned long>(stats.duration_us));
+      req = SQUID_REFRESH_FULL;
+      err = squid_display_update(g_display, g_front, req, &stats);
+    }
+    g_lastFrameShown.store(err == SQUID_OK, std::memory_order_release);
     if (g_jobTurnOff) {
       squid_display_power_off(g_display);
     }
 
     if (err != SQUID_OK) {
-      SQUID_LOG("update FAILED: req=%s err=%d dur=%luus", refreshName(req), static_cast<int>(err),
+      SQUID_LOG("update FAILED twice: err=%d dur=%luus", static_cast<int>(err),
                 static_cast<unsigned long>(stats.duration_us));
     } else {
       SQUID_LOG(
@@ -198,6 +209,10 @@ void squidWorkerTask(void* /*arg*/) {
     xSemaphoreGive(g_jobDoneSem);
   }
 }
+
+// Creates the display and its worker; true when both are there. Without them the screen stays as it is, and one lost
+// I2C write at boot is enough to get here, so every refresh tries again.
+bool ensureDisplay(const SquidPanelConfig& cfg);
 
 void awaitWorker() {
   if (!g_jobInFlight) return;
@@ -284,6 +299,60 @@ bool runAndPersistVcomCalibration() {
   return true;
 }
 
+bool ensureDisplay(const SquidPanelConfig& cfg) {
+  if (g_display) return g_workerTask != nullptr;
+  if (!g_front) return false;
+  const size_t dmaBefore = heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+  const size_t psramBefore = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+  int vcomMv = cfg.defaultVcomMillivolts > 0 ? cfg.defaultVcomMillivolts : 1600;
+  int savedMv = 0;
+  if (loadSavedVcomMv(&savedMv)) {
+    vcomMv = savedMv;
+    g_vcomCalibrated = true;
+    SQUID_LOG("loaded calibrated VCOM from NVS: -%d mV", vcomMv);
+  } else {
+    g_vcomCalibrated = false;
+    SQUID_LOG("no NVS VCOM entry; starting with default -%d mV", vcomMv);
+  }
+
+  const squid_display_config_t dispCfg = {
+      .board = cfg.board,
+      .vcom_millivolts = vcomMv,
+      .power_hold_ms = cfg.powerHoldMs,
+      .frame_buffer_count = 3,
+  };
+  const squid_err_t err = squid_display_create(&dispCfg, &g_display);
+  if (err != SQUID_OK || !g_display) {
+    SQUID_LOG("squid_display_create FAILED (err=%d)", static_cast<int>(err));
+    g_lastFrameShown.store(false, std::memory_order_release);
+    return false;
+  }
+
+  if (!g_jobReadySem) g_jobReadySem = xSemaphoreCreateBinary();
+  if (!g_jobDoneSem) g_jobDoneSem = xSemaphoreCreateBinary();
+  if (!g_workerTask && g_jobReadySem && g_jobDoneSem) {
+    const UBaseType_t prio = (configMAX_PRIORITIES > 6) ? 5 : (configMAX_PRIORITIES - 1);
+    xTaskCreate(squidWorkerTask, "squid_worker", 4096, nullptr, prio, &g_workerTask);
+  }
+
+  const squid_scan_timing_t* timing = squid_display_timing(g_display);
+  const size_t dmaAfter = heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+  const size_t psramAfter = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+  SQUID_LOG("init ok: %ux%u pclk=%luHz frame=%luus (%lu.%03luHz) internal_dma=-%uB psram=-%uKB",
+            static_cast<unsigned>(g_w), static_cast<unsigned>(g_h),
+            static_cast<unsigned long>(timing ? timing->pixel_clock_hz : 0),
+            static_cast<unsigned long>(timing ? timing->frame_us : 0),
+            static_cast<unsigned long>(timing ? timing->frame_rate_millihertz / 1000u : 0),
+            static_cast<unsigned long>(timing ? timing->frame_rate_millihertz % 1000u : 0),
+            static_cast<unsigned>(dmaBefore > dmaAfter ? dmaBefore - dmaAfter : 0),
+            static_cast<unsigned>((psramBefore > psramAfter ? psramBefore - psramAfter : 0) / 1024u));
+
+  if (!g_vcomCalibrated && cfg.autoCalibrateVcomOnFirstBoot) {
+    runAndPersistVcomCalibration();
+  }
+  return g_workerTask != nullptr;
+}
+
 // An 8-bit gray to one of the panel's 16 tone codes, `bayer` (0..15) dithering between neighbours: v = 17 * code
 // gives exactly that code. No tone curve and no code left out. Measured on a T5S3 at 24 C, codes 0..15 land at 0, 0.4,
 // 4, 9, 10, 19, 25, 34, 37, 47, 54, 59, 65, 72, 82 and 100 % between black and white: every step is a gray of its own.
@@ -314,9 +383,6 @@ void SquidDriver::begin(EpdBus& bus) {
   g_frontBytes = (static_cast<size_t>(g_w) / 2u) * g_h;
   g_planeBytes = static_cast<size_t>(g_wb) * g_h;
 
-  const size_t dmaBefore = heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-  const size_t psramBefore = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
-
   if (!g_front) g_front = allocPsramAligned(g_frontBytes);
   if (!g_lsb) g_lsb = allocPsramAligned(g_planeBytes);
   if (!g_msb) g_msb = allocPsramAligned(g_planeBytes);
@@ -324,51 +390,7 @@ void SquidDriver::begin(EpdBus& bus) {
   if (g_lsb) memset(g_lsb, 0, g_planeBytes);
   if (g_msb) memset(g_msb, 0, g_planeBytes);
 
-  int vcomMv = _cfg.defaultVcomMillivolts > 0 ? _cfg.defaultVcomMillivolts : 1600;
-  int savedMv = 0;
-  if (loadSavedVcomMv(&savedMv)) {
-    vcomMv = savedMv;
-    g_vcomCalibrated = true;
-    SQUID_LOG("loaded calibrated VCOM from NVS: -%d mV", vcomMv);
-  } else {
-    g_vcomCalibrated = false;
-    SQUID_LOG("no NVS VCOM entry; starting with default -%d mV", vcomMv);
-  }
-
-  const squid_display_config_t dispCfg = {
-      .board = _cfg.board,
-      .vcom_millivolts = vcomMv,
-      .power_hold_ms = _cfg.powerHoldMs,
-      .frame_buffer_count = 3,
-  };
-  const squid_err_t err = squid_display_create(&dispCfg, &g_display);
-  if (err != SQUID_OK || !g_display) {
-    SQUID_LOG("squid_display_create FAILED (err=%d)", static_cast<int>(err));
-    return;
-  }
-
-  if (!g_jobReadySem) g_jobReadySem = xSemaphoreCreateBinary();
-  if (!g_jobDoneSem) g_jobDoneSem = xSemaphoreCreateBinary();
-  if (!g_workerTask && g_jobReadySem && g_jobDoneSem) {
-    const UBaseType_t prio = (configMAX_PRIORITIES > 6) ? 5 : (configMAX_PRIORITIES - 1);
-    xTaskCreate(squidWorkerTask, "squid_worker", 4096, nullptr, prio, &g_workerTask);
-  }
-
-  const squid_scan_timing_t* timing = squid_display_timing(g_display);
-  const size_t dmaAfter = heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-  const size_t psramAfter = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
-  SQUID_LOG("init ok: %ux%u pclk=%luHz frame=%luus (%lu.%03luHz) internal_dma=-%uB psram=-%uKB",
-            static_cast<unsigned>(g_w), static_cast<unsigned>(g_h),
-            static_cast<unsigned long>(timing ? timing->pixel_clock_hz : 0),
-            static_cast<unsigned long>(timing ? timing->frame_us : 0),
-            static_cast<unsigned long>(timing ? timing->frame_rate_millihertz / 1000u : 0),
-            static_cast<unsigned long>(timing ? timing->frame_rate_millihertz % 1000u : 0),
-            static_cast<unsigned>(dmaBefore > dmaAfter ? dmaBefore - dmaAfter : 0),
-            static_cast<unsigned>((psramBefore > psramAfter ? psramBefore - psramAfter : 0) / 1024u));
-
-  if (!g_vcomCalibrated && _cfg.autoCalibrateVcomOnFirstBoot) {
-    runAndPersistVcomCalibration();
-  }
+  ensureDisplay(_cfg);
 #endif
 }
 
@@ -414,7 +436,7 @@ bool SquidDriver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* pr
   (void)bus;
   (void)prev;
 #if FREEINK_DRIVER_SQUID
-  if (!fb || !g_front || !g_display) return false;
+  if (!fb || !ensureDisplay(_cfg)) return false;
   awaitWorker();
   g_baseStaged = false;
   expand1BitToSquid4Bit(g_front, fb, g_wb, g_h);
@@ -461,7 +483,7 @@ void SquidDriver::setBackgroundHint(bool darkBackground) {
 bool SquidDriver::displayGrayFrameStart(EpdBus& bus, const uint8_t* fb, RefreshMode mode, bool turnOff) {
   (void)bus;
 #if FREEINK_DRIVER_SQUID
-  if (!fb || !g_front || !g_lsb || !g_msb || !g_display) return false;
+  if (!fb || !g_lsb || !g_msb || !ensureDisplay(_cfg)) return false;
   awaitWorker();
   g_baseStaged = false;
   const uint8_t moreInk = g_darkBackground ? _cfg.darkModeGrayMoreInk : _cfg.grayDark;
@@ -538,7 +560,7 @@ bool SquidDriver::displayGrayStart(EpdBus& bus, const uint8_t* fb, bool turnOff,
   (void)lut;
   (void)factoryMode;
 #if FREEINK_DRIVER_SQUID
-  if (!g_front || !g_lsb || !g_msb || !g_display) return false;
+  if (!g_lsb || !g_msb || !ensureDisplay(_cfg)) return false;
   awaitWorker();
   const RefreshMode baseMode = g_baseStaged ? g_stagedBaseMode : RefreshMode::Fast;
   g_baseStaged = false;
@@ -599,7 +621,7 @@ uint8_t* SquidDriver::borrowGray8Canvas(uint16_t* stride) {
 bool SquidDriver::displayGray8Canvas(EpdBus& bus, RefreshMode mode, bool turnOff) {
   (void)bus;
 #if FREEINK_DRIVER_SQUID
-  if (!g_gray8Canvas || !g_front || !g_display) return false;
+  if (!g_gray8Canvas || !ensureDisplay(_cfg)) return false;
   awaitWorker();
   g_baseStaged = false;
 
@@ -621,7 +643,7 @@ bool SquidDriver::displayGray8Canvas(EpdBus& bus, RefreshMode mode, bool turnOff
   (void)mode;
   if (launchWorker(SQUID_REFRESH_FULL, turnOff, /*allowPartialFallback=*/false)) {
     awaitWorker();
-    return true;
+    return g_lastFrameShown.load(std::memory_order_acquire);
   }
   return false;
 #else
@@ -634,7 +656,7 @@ bool SquidDriver::displayGray8Canvas(EpdBus& bus, RefreshMode mode, bool turnOff
 bool SquidDriver::displayGray16Image(EpdBus& bus, const uint8_t* levels, RefreshMode mode, bool turnOff) {
   (void)bus;
 #if FREEINK_DRIVER_SQUID
-  if (!levels || !g_front || !g_display) return false;
+  if (!levels || !ensureDisplay(_cfg)) return false;
   awaitWorker();
   g_baseStaged = false;
 
@@ -652,7 +674,7 @@ bool SquidDriver::displayGray16Image(EpdBus& bus, const uint8_t* levels, Refresh
                                                                 : SQUID_REFRESH_FULL;
   if (launchWorker(refresh, turnOff, /*allowPartialFallback=*/false)) {
     awaitWorker();
-    return true;
+    return g_lastFrameShown.load(std::memory_order_acquire);
   }
   return false;
 #else
@@ -660,6 +682,14 @@ bool SquidDriver::displayGray16Image(EpdBus& bus, const uint8_t* levels, Refresh
   (void)mode;
   (void)turnOff;
   return false;
+#endif
+}
+
+bool SquidDriver::displayCommitted() const {
+#if FREEINK_DRIVER_SQUID
+  return g_lastFrameShown.load(std::memory_order_acquire);
+#else
+  return true;
 #endif
 }
 
