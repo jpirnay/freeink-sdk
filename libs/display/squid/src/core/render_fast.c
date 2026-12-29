@@ -152,3 +152,53 @@ void squid_render_transitions_span(const squid_phase_tables_t* tables, const uin
                                       drive_row + first_pixel / 4, end_pixel - first_pixel);
     }
 }
+
+void squid_pixel_pair_tables_build(squid_pixel_pair_tables_t* tables, const squid_phase_lookup_t* lookup,
+                                 squid_code_packing_t packing, uint8_t level, bool level_is_target) {
+    for (int pair = 0; pair < 2; pair++) {
+        const int even_shift = squid_drive_code_shift(2 * pair, packing);
+        const int odd_shift = squid_drive_code_shift(2 * pair + 1, packing);
+        for (int image_byte = 0; image_byte < 256; image_byte++) {
+            const uint8_t even_level = (uint8_t)(image_byte & 0x0F);
+            const uint8_t odd_level = (uint8_t)(image_byte >> 4);
+            const uint8_t even_code =
+                lookup->drive_code[level_is_target ? squid_transition_index(level, even_level)
+                                                   : squid_transition_index(even_level, level)];
+            const uint8_t odd_code =
+                lookup->drive_code[level_is_target ? squid_transition_index(level, odd_level)
+                                                   : squid_transition_index(odd_level, level)];
+            tables->gather_entry[pair][image_byte] =
+                (uint32_t)even_code << even_shift | (uint32_t)odd_code << odd_shift;
+        }
+    }
+}
+
+void squid_render_pixel_pairs_scalar(const squid_pixel_pair_tables_t* tables, const uint8_t* image_row,
+                                   uint8_t* drive_row, int width) {
+    const uint32_t* first_pair = tables->gather_entry[0];
+    const uint32_t* second_pair = tables->gather_entry[1];
+    const int output_byte_count = width / 4;
+    for (int byte_index = 0; byte_index < output_byte_count; byte_index++) {
+        drive_row[byte_index] =
+            (uint8_t)(first_pair[image_row[2 * byte_index]] | second_pair[image_row[2 * byte_index + 1]]);
+    }
+}
+
+void squid_render_pixel_pairs_span(const squid_pixel_pair_tables_t* tables, const uint8_t* image_row,
+                                 uint8_t* drive_row, int first_pixel, int end_pixel) {
+    int vector_start = end_pixel;
+    int vector_end = end_pixel;
+    if (squid_pixel_pair_kernel_available() && squid_vector_kernel_can_access(image_row) &&
+        ((uintptr_t)drive_row & 7u) == 0) {
+        vector_start = (first_pixel + SQUID_VECTOR_PIXEL_BLOCK - 1) / SQUID_VECTOR_PIXEL_BLOCK *
+                       SQUID_VECTOR_PIXEL_BLOCK;
+        vector_end = end_pixel / SQUID_VECTOR_PIXEL_BLOCK * SQUID_VECTOR_PIXEL_BLOCK;
+        if (vector_end < vector_start) vector_start = vector_end = end_pixel;
+    }
+    squid_render_pixel_pairs_scalar(tables, image_row + first_pixel / 2, drive_row + first_pixel / 4,
+                                  vector_start - first_pixel);
+    squid_render_pixel_pairs_vector(tables, image_row + vector_start / 2, drive_row + vector_start / 4,
+                                  (vector_end - vector_start) / SQUID_VECTOR_PIXEL_BLOCK);
+    squid_render_pixel_pairs_scalar(tables, image_row + vector_end / 2, drive_row + vector_end / 4,
+                                  end_pixel - vector_end);
+}

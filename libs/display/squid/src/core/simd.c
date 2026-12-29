@@ -36,6 +36,21 @@ void squid_render_transitions_vector(const squid_phase_tables_t* tables, const u
 #endif
 }
 
+bool squid_pixel_pair_kernel_available(void) {
+    return SQUID_USE_SIMD && SQUID_HAS_SIMD_PIXEL_PAIRS;
+}
+
+void squid_render_pixel_pairs_vector(const squid_pixel_pair_tables_t* tables, const uint8_t* image_row,
+                                   uint8_t* drive_row, int block_count) {
+#if SQUID_USE_SIMD && SQUID_HAS_SIMD_PIXEL_PAIRS
+    if (block_count > 0) {
+        squid_simd_render_pixel_pairs(tables->gather_entry[0], image_row, drive_row, block_count);
+    }
+#else
+    squid_render_pixel_pairs_scalar(tables, image_row, drive_row, block_count * SQUID_VECTOR_PIXEL_BLOCK);
+#endif
+}
+
 void squid_transitions_from_images_vector(const uint8_t* target, const uint8_t* glass,
                                         uint8_t* transitions, int block_count) {
 #if SQUID_USE_SIMD

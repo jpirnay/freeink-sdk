@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Runs the scan's frame bookkeeping (src/esp32/frame_pass.h) against flash writes of every pattern, and its bounce buffer
-refills (src/esp32/bounce_ring.h) against late interrupts."""
+"""Runs the scan's frame bookkeeping (src/esp32/frame_pass.h) against flash writes of every pattern, its bounce buffer
+refills (src/esp32/bounce_ring.h) against late interrupts, and the pixel pair rendering against the reference kernels."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import os
@@ -12,9 +12,11 @@ SANITIZERS = os.environ.get("SANITIZERS", "-fsanitize=address,undefined").split(
 
 here = Path(__file__).resolve().parent
 squid = here.parents[1]
+core = [f"src/core/{name}.c" for name in ("engine", "render_fast", "pixels", "simd", "plan", "waveform")]
 TESTS = {
     "frame_pass_test": [],
     "bounce_ring_test": [],
+    "pixel_pair_test": [*core, "src/waveforms/ed047tc2_tables.c"],
 }
 
 
