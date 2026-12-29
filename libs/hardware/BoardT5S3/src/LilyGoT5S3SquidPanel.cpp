@@ -94,6 +94,7 @@ squid_err_t createPower(void* /*context*/, const squid_power_options_t* options,
 
 squid_err_t getWaveforms(void* /*context*/, squid_display_waveforms_t* waveformsOut) {
   if (!waveformsOut) return SQUID_ERR_ARG;
+  // epdiy's tables for this panel, LGPL-3.0: squid/third_party/epdiy_waveforms/PROVENANCE.md
   const squid_waveform_t* wf = squid_waveform_ed047tc2();
   if (!wf) return SQUID_ERR_NOT_FOUND;
   waveformsOut->full = wf;

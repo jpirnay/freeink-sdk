@@ -253,8 +253,11 @@ other projects, each with its license and origin next to it:
 | `third_party/epdiy_waveforms/` | LGPL-3.0 |
 | `third_party/epdiy_types/` | LGPL-3.0 (declarations only, no code) |
 
-epdiy's tables are only compiled for the host tests and tools. A program that
-wants them adds `src/waveforms/epdiy_tables.c` to its own build.
+A program that uses `squid_waveform_ed047tc2()` (the LilyGo T5S3 board does)
+contains epdiy's ED047TC2 tables, about 29 KB under LGPL-3.0: `library.json`
+builds `src/waveforms/ed047tc2_tables.c`, and the linker drops it when nothing
+calls it. epdiy's other tables are only compiled for the host tests and tools; a
+program that wants them adds `src/waveforms/epdiy_tables.c` to its own build.
 
 ## Conventions
 

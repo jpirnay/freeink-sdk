@@ -2,8 +2,15 @@ FreeInk SDK
 Copyright (c) 2026 FreeInk
 
 This product is licensed under the MIT License (see LICENSE), except
-the EPDiy submodule at libs/display/epdiy, which is licensed under the GNU
-LGPL v3 (see libs/display/epdiy/LICENSE and FREEINK.md).
+these parts, which are licensed under the GNU LGPL v3:
+
+- the EPDiy submodule at libs/display/epdiy (see its LICENSE and FREEINK.md);
+- the epdiy waveform tables and the declarations of their data types at
+  libs/display/squid/third_party/epdiy_waveforms and .../epdiy_types (see the
+  LICENSE.epdiy, COPYING.GPL-3.0 and PROVENANCE.md beside them). A firmware that drives the
+  ED047TC2 panel through SQUID (the LilyGo T5S3) contains the tables of
+  epdiy_ED047TC2.h, about 29 KB, from the epdiy project
+  (https://github.com/vroland/epdiy) with changes by Metalio.
 
 -----------------------------------------------------------------------------
 Third-party attribution
