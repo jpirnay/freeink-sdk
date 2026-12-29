@@ -308,6 +308,51 @@ static void test_power_hold(void) {
     squid_display_destroy(display);
 }
 
+/* Rails brought up for an update that is about to come. */
+static void test_power_on_ahead(void) {
+    reset_fakes();
+    squid_display_t* display = create_display(&full_board, HOLD_MS);
+    squid_display_set_glass(display, white_image);
+    calls_were("p");
+    CHECK_EQUAL_INT(SQUID_OK, squid_display_power_on(display));
+    CHECK(calls_were("+ov") && rails_up); /* held, the outputs never on */
+    CHECK_EQUAL_INT(1, temperature_reads);
+    CHECK_EQUAL_INT(0, frames_scanned);
+    squid_display_update(display, black_image, SQUID_REFRESH_FAST, NULL);
+    CHECK(calls_were("VOov")); /* no power-up of its own */
+    CHECK_EQUAL_INT(1, temperature_reads);
+
+    /* Rails up: nothing, and the hold ends when it would have. */
+    advance_time_us((HOLD_MS - 1000) * 1000LL);
+    CHECK_EQUAL_INT(SQUID_OK, squid_display_power_on(display));
+    CHECK(calls_were("") && rails_up);
+    advance_time_us(2000 * 1000LL);
+    CHECK(calls_were("-") && !rails_up);
+
+    /* No update follows: the hold ends all the same. */
+    CHECK_EQUAL_INT(SQUID_OK, squid_display_power_on(display));
+    CHECK(calls_were("+ov"));
+    advance_time_us((HOLD_MS + 1000) * 1000LL);
+    CHECK(calls_were("-") && !rails_up);
+
+    /* A failure leaves the panel off, and the update powers it up itself. */
+    power_up_fails = true;
+    CHECK_EQUAL_INT(SQUID_ERR_POWER, squid_display_power_on(display));
+    CHECK(calls_were("+o-") && !rails_up);
+    power_up_fails = false;
+    CHECK_EQUAL_INT(SQUID_OK, squid_display_update(display, white_image, SQUID_REFRESH_FAST, NULL));
+    CHECK(calls_were("+Oov"));
+    squid_display_destroy(display);
+    CHECK(calls_were("-"));
+
+    /* Without a hold there is nothing to keep the rails for. */
+    display = create_display(&full_board, 0);
+    calls_were("p");
+    CHECK_EQUAL_INT(SQUID_OK, squid_display_power_on(display));
+    CHECK(calls_were(""));
+    squid_display_destroy(display);
+}
+
 /* The supply does not retry by itself: the display does. */
 static void test_failed_power_off_is_retried(void) {
     reset_fakes();
@@ -539,6 +584,7 @@ int main(void) {
     squid_sim_panel_init(&sim_panel, WIDTH, HEIGHT, SQUID_PACKING_FIRST_PIXEL_HIGH_BITS);
     RUN_TEST(test_unknown_glass_is_cleared);
     RUN_TEST(test_power_hold);
+    RUN_TEST(test_power_on_ahead);
     RUN_TEST(test_failed_power_off_is_retried);
     RUN_TEST(test_full_and_clear_drive_every_pixel);
     RUN_TEST(test_failed_temperature_read);

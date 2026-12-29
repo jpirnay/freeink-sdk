@@ -297,6 +297,25 @@ squid_err_t squid_display_update(squid_display_t* display, const uint8_t* image,
     return result;
 }
 
+squid_err_t squid_display_power_on(squid_display_t* display) {
+    if (!display) return SQUID_ERR_ARG;
+    const squid_power_ops_t* power = &display->power;
+    if (!display->power_hold_ms || !power->set_vcom_enabled) return SQUID_OK;
+    squid_err_t result = SQUID_OK;
+    xSemaphoreTake(display->power_lock, portMAX_DELAY);
+    /* Held rails keep the hold they have. The outputs stay off: nothing is scanned. */
+    const bool power_up = !display->powered;
+    if (power_up) {
+        esp_timer_stop(display->power_off_timer);
+        result = power->power_on(power->context);
+        display->powered = result == SQUID_OK;
+    }
+    if (result == SQUID_OK) panel_temperature(display);
+    if (power_up) hold_or_power_off_locked(display, result == SQUID_OK);
+    xSemaphoreGive(display->power_lock);
+    return result;
+}
+
 void squid_display_set_background(squid_display_t* display, bool black) {
     if (display) display->black_background = black;
 }

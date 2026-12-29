@@ -27,6 +27,8 @@ class SquidDriver : public PanelDriver {
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
   void powerOffBetweenFrames(EpdBus& bus) override;
+  // Has the worker bring the rails up while the page is drawn. They stay up for the hold if no refresh follows.
+  void beginPowerOn(EpdBus& bus) override;
   void refreshVcom(EpdBus& bus) override;
   bool wantsVcomReading() const override;
 

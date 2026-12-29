@@ -143,6 +143,7 @@ SemaphoreHandle_t g_jobDoneSem = nullptr;
 std::atomic<bool> g_workerBusy{false};
 std::atomic<bool> g_lastFrameShown{true};
 bool g_jobInFlight = false;
+bool g_jobIsPowerOn = false;  // the job in flight only powers the panel up; it leaves g_front alone
 squid_refresh_t g_jobRefresh = SQUID_REFRESH_FAST;
 bool g_jobTurnOff = false;
 bool g_jobDarkBackground = false;
@@ -167,6 +168,12 @@ const char* refreshName(squid_refresh_t r) {
 void squidWorkerTask(void* /*arg*/) {
   for (;;) {
     if (xSemaphoreTake(g_jobReadySem, portMAX_DELAY) != pdTRUE) continue;
+
+    if (g_jobIsPowerOn) {
+      squid_display_power_on(g_display);  // a failure is the refresh's to report: it powers up again itself
+      xSemaphoreGive(g_jobDoneSem);
+      continue;
+    }
 
     squid_display_stats_t stats = {};
     squid_refresh_t req = g_jobRefresh;
@@ -232,8 +239,14 @@ void awaitWorker() {
   g_jobInFlight = false;
 }
 
+// Before g_front is written: a refresh in flight reads it, a power-on does not.
+void awaitRefresh() {
+  if (!g_jobIsPowerOn) awaitWorker();
+}
+
 bool launchWorker(squid_refresh_t refresh, bool turnOff, bool allowPartialFallback) {
   if (!g_display || !g_front || !g_workerTask) return false;
+  awaitWorker();  // a power-on that beginPowerOn() started
   if (g_forceFullNext && refresh < SQUID_REFRESH_FULL) {
     refresh = SQUID_REFRESH_FULL;
   }
@@ -242,6 +255,7 @@ bool launchWorker(squid_refresh_t refresh, bool turnOff, bool allowPartialFallba
   g_jobTurnOff = turnOff;
   g_jobDarkBackground = g_darkBackground;
   g_jobAllowPartialFallback = allowPartialFallback;
+  g_jobIsPowerOn = false;
   g_jobInFlight = true;
   g_workerBusy.store(true, std::memory_order_release);
   xSemaphoreGive(g_jobReadySem);
@@ -441,6 +455,18 @@ void SquidDriver::powerOffBetweenFrames(EpdBus& bus) {
 #endif
 }
 
+void SquidDriver::beginPowerOn(EpdBus& bus) {
+  (void)bus;
+#if FREEINK_DRIVER_SQUID
+  // During a refresh the rails are up, and the job fields are its own.
+  if (!g_display || !g_workerTask || g_workerBusy.load(std::memory_order_acquire)) return;
+  if (g_jobInFlight && xSemaphoreTake(g_jobDoneSem, 0) != pdTRUE) return;  // still powering up
+  g_jobIsPowerOn = true;
+  g_jobInFlight = true;
+  xSemaphoreGive(g_jobReadySem);
+#endif
+}
+
 void SquidDriver::refreshVcom(EpdBus& bus) {
   (void)bus;
 #if FREEINK_DRIVER_SQUID
@@ -461,7 +487,7 @@ bool SquidDriver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* pr
   (void)prev;
 #if FREEINK_DRIVER_SQUID
   if (!fb || !ensureDisplay(_cfg)) return false;
-  awaitWorker();
+  awaitRefresh();
   g_baseStaged = false;
   expand1BitToSquid4Bit(g_front, fb, g_wb, g_h);
   return launchWorker(mapBwRefresh(mode), turnOff, /*allowPartialFallback=*/true);
@@ -508,7 +534,7 @@ bool SquidDriver::displayGrayFrameStart(EpdBus& bus, const uint8_t* fb, RefreshM
   (void)bus;
 #if FREEINK_DRIVER_SQUID
   if (!fb || !g_lsb || !g_msb || !ensureDisplay(_cfg)) return false;
-  awaitWorker();
+  awaitRefresh();
   g_baseStaged = false;
   const uint8_t moreInk = g_darkBackground ? _cfg.darkModeGrayMoreInk : _cfg.grayDark;
   const uint8_t lessInk = g_darkBackground ? _cfg.darkModeGrayLessInk : _cfg.grayLight;
@@ -533,7 +559,7 @@ void SquidDriver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, RefreshMo
   (void)turnOff;
 #if FREEINK_DRIVER_SQUID
   if (!fb || !g_front) return;
-  awaitWorker();
+  awaitRefresh();
   expand1BitToSquid4Bit(g_front, fb, g_wb, g_h);
   g_baseStaged = true;
   g_stagedBaseMode = fallback;
@@ -585,7 +611,7 @@ bool SquidDriver::displayGrayStart(EpdBus& bus, const uint8_t* fb, bool turnOff,
   (void)factoryMode;
 #if FREEINK_DRIVER_SQUID
   if (!g_lsb || !g_msb || !ensureDisplay(_cfg)) return false;
-  awaitWorker();
+  awaitRefresh();
   const RefreshMode baseMode = g_baseStaged ? g_stagedBaseMode : RefreshMode::Fast;
   g_baseStaged = false;
   const uint8_t moreInk = g_darkBackground ? _cfg.darkModeGrayMoreInk : _cfg.grayDark;
@@ -608,7 +634,7 @@ void SquidDriver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, cons
 void SquidDriver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
   (void)bus;
 #if FREEINK_DRIVER_SQUID
-  awaitWorker();
+  awaitRefresh();
   g_baseStaged = false;
   if (bw && g_front) {
     expand1BitToSquid4Bit(g_front, bw, g_wb, g_h);
@@ -629,7 +655,7 @@ uint8_t SquidDriver::grayLevels() const {
 uint8_t* SquidDriver::borrowGray8Canvas(uint16_t* stride) {
 #if FREEINK_DRIVER_SQUID
   if (!g_display) return nullptr;
-  awaitWorker();
+  awaitRefresh();
   if (!g_gray8Canvas) {
     g_gray8Canvas = allocPsramAligned(static_cast<size_t>(g_w) * g_h);
   }
@@ -646,7 +672,7 @@ bool SquidDriver::displayGray8Canvas(EpdBus& bus, RefreshMode mode, bool turnOff
   (void)bus;
 #if FREEINK_DRIVER_SQUID
   if (!g_gray8Canvas || !ensureDisplay(_cfg)) return false;
-  awaitWorker();
+  awaitRefresh();
   g_baseStaged = false;
 
   static constexpr uint8_t kBayer4x4[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
@@ -679,7 +705,7 @@ bool SquidDriver::displayGray16Image(EpdBus& bus, const uint8_t* levels, Refresh
   (void)bus;
 #if FREEINK_DRIVER_SQUID
   if (!levels || !ensureDisplay(_cfg)) return false;
-  awaitWorker();
+  awaitRefresh();
   g_baseStaged = false;
 
   // PanelDriver::displayGray16Image passes 0 = white .. 15 = black, high nibble = left (even) pixel.

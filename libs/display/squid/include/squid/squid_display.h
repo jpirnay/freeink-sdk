@@ -106,6 +106,17 @@ squid_err_t squid_display_update(squid_display_t* display, const uint8_t* image,
                                  squid_display_stats_t* stats_out);
 
 /**
+ * Powers the panel up ahead of an update that is about to come, and starts the
+ * hold: call it while the image is still being drawn, from a task that may wait
+ * the 40 ms or so. It also reads the temperature when that is due. The update
+ * then finds the rails up. With the rails up it does nothing, and nothing
+ * without a hold (squid_display_config_t.power_hold_ms). When no update follows,
+ * the hold ends as after one. After an error the panel is off, and the update
+ * powers it up itself.
+ */
+squid_err_t squid_display_power_on(squid_display_t* display);
+
+/**
  * What most of the screen shows: white (the default), or black for white text
  * on black. On black, FAST and PARTIAL also darken the black around what they
  * erase (SQUID_UPDATE_DARKEN_ERASED_EDGES). Call it from the task that updates.
