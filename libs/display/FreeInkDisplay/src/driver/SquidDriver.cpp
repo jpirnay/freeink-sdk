@@ -145,8 +145,10 @@ bool g_vcomCalibrated = false;
 
 uint8_t g_grayRemap[256];
 uint8_t g_grayOptical[16];
+uint8_t g_grayDrive = 0;
 uint8_t g_grayDistinct = 4;
 bool g_grayRemapReady = false;
+const squid_waveform_phases_t* g_grayResponsePhases = nullptr;
 
 TaskHandle_t g_workerTask = nullptr;
 SemaphoreHandle_t g_jobReadySem = nullptr;
@@ -290,26 +292,124 @@ bool runAndPersistVcomCalibration() {
   return true;
 }
 
-void buildSquidGrayResponse(const squid_board_t* board) {
-  g_grayRemapReady = false;
-  g_grayDistinct = 4;
+// Derive the panel's true optical impulse-response curve g_grayOptical[0..15] from SQUID's
+// 2D GC16 waveform table (simulating 0 -> level net white drive steps) and invert it across
+// plateau boundaries (e.g. ED047TC2 levels 8..11 all land at optical step 9 at 24 C), so
+// equal steps of 8-bit input luminance map to equal steps of optical reflectance and 4x4
+// Bayer dithering always pairs two optically distinct levels.
+void updateSquidGrayResponseForTemp(const squid_board_t* board, int celsius) {
   if (!board || !board->get_waveforms) return;
 
   squid_display_waveforms_t wfs = {};
   if (board->get_waveforms(board->context, &wfs) != SQUID_OK || !wfs.full) return;
-  const squid_waveform_phases_t* phases = squid_waveform_find_phases(wfs.full, SQUID_MODE_GC16, 25);
-  if (!phases || squid_waveform_phase_count(phases) <= 0) return;
+  const squid_waveform_phases_t* phases = squid_waveform_find_phases(wfs.full, SQUID_MODE_GC16, celsius);
+  if (!phases) return;
+  if (g_grayRemapReady && phases == g_grayResponsePhases) return;
 
-  // SQUID's GC16 table encodes calibrated 2D (from, to) transitions across all 16 levels;
-  // apply perceptual display brightening (FREEINK_GRAY8_GAMMA) ahead of 4x4 Bayer dithering.
-  g_grayDistinct = 16;
+  const int phaseCount = squid_waveform_phase_count(phases);
+  if (phaseCount <= 0) return;
+
+  // Measure net drive from black (level 0 -> level) across the GC16 table.
+  int rawPos[16] = {};
+  int minPos = 0;
+  for (int level = 0; level < 16; ++level) {
+    int pos = 0;
+    for (int p = 0; p < phaseCount; ++p) {
+      const uint8_t code = squid_waveform_drive_code(phases, p, 0, static_cast<uint8_t>(level));
+      if (code == SQUID_DRIVE_TOWARD_BLACK) {
+        --pos;
+      } else if (code == SQUID_DRIVE_TOWARD_WHITE) {
+        ++pos;
+      }
+    }
+    rawPos[level] = pos;
+    if (pos < minPos) minPos = pos;
+  }
+
+  // Shift so level 0 sits at >= 0 and verify monotonic non-decreasing response.
+  const int bias = (minPos < 0) ? -minPos : 0;
+  for (int level = 0; level < 16; ++level) {
+    rawPos[level] += bias;
+  }
+  const int drive = rawPos[15] - rawPos[0];
+  bool monotonic = drive >= 2;
+  for (int level = 1; level < 16 && monotonic; ++level) {
+    if (rawPos[level] < rawPos[level - 1]) monotonic = false;
+  }
+
+  if (!monotonic) {
+    // Fallback for non-monotonic / custom 2D tables: pure gamma brightening across 16 levels.
+    g_grayDrive = 15;
+    g_grayDistinct = 16;
+    for (int level = 0; level < 16; ++level) g_grayOptical[level] = static_cast<uint8_t>(level);
+    for (int v = 0; v < 256; ++v) {
+      const float brightened = powf(static_cast<float>(v) / 255.0f, 1.0f / (FREEINK_GRAY8_GAMMA));
+      const int byte = static_cast<int>(brightened * 255.0f + 0.5f);
+      g_grayRemap[v] = static_cast<uint8_t>(byte < 0 ? 0 : (byte > 255 ? 255 : byte));
+    }
+    g_grayResponsePhases = phases;
+    g_grayRemapReady = true;
+    SQUID_LOG("gray response: 16 nominal levels (non-separable GC16), gamma=%.2f",
+              static_cast<double>(FREEINK_GRAY8_GAMMA));
+    return;
+  }
+
+  bool seen[128] = {false};
+  uint8_t distinct = 0;
+  for (int level = 0; level < 16; ++level) {
+    const int norm = rawPos[level] - rawPos[0];
+    const uint8_t clamped = static_cast<uint8_t>(norm > 127 ? 127 : norm);
+    g_grayOptical[level] = clamped;
+    if (!seen[clamped]) {
+      seen[clamped] = true;
+      ++distinct;
+    }
+  }
+  g_grayDrive = g_grayOptical[15];
+  g_grayDistinct = distinct;
+
   for (int v = 0; v < 256; ++v) {
     const float brightened = powf(static_cast<float>(v) / 255.0f, 1.0f / (FREEINK_GRAY8_GAMMA));
-    const int byte = static_cast<int>(brightened * 255.0f + 0.5f);
+    const float target = brightened * static_cast<float>(g_grayDrive);
+    if (target >= static_cast<float>(g_grayOptical[15])) {
+      g_grayRemap[v] = 255;
+      continue;
+    }
+    // Pick the LAST level of any optical plateau <= target so Bayer dithering pairs
+    // it with level (lower + 1) of a genuinely different optical reflectance.
+    int lower = 0;
+    for (int level = 0; level < 15; ++level) {
+      if (static_cast<float>(g_grayOptical[level]) <= target && static_cast<float>(g_grayOptical[level + 1]) > target) {
+        lower = level;
+      }
+    }
+    const float lo = static_cast<float>(g_grayOptical[lower]);
+    const float hi = static_cast<float>(g_grayOptical[lower + 1]);
+    const float frac = (hi > lo) ? (target - lo) / (hi - lo) : 0.0f;
+    // displayGray8Canvas() quantises byte c via ((c + bayer - 8) >> 4), so c = level * 16 + 8
+    // lands on `level` across every Bayer cell and intermediate values dither in sixteenths.
+    const int byte = static_cast<int>((static_cast<float>(lower) + frac) * 16.0f + 8.5f);
     g_grayRemap[v] = static_cast<uint8_t>(byte < 0 ? 0 : (byte > 255 ? 255 : byte));
   }
+  g_grayResponsePhases = phases;
   g_grayRemapReady = true;
-  SQUID_LOG("gray response: 16 levels (2D GC16), gamma=%.2f", static_cast<double>(FREEINK_GRAY8_GAMMA));
+  SQUID_LOG("gray response (%dC): %u drive steps, %u distinct optical levels, gamma=%.2f", celsius,
+            static_cast<unsigned>(g_grayDrive), static_cast<unsigned>(g_grayDistinct),
+            static_cast<double>(FREEINK_GRAY8_GAMMA));
+}
+
+void buildSquidGrayResponse(const squid_board_t* board) {
+  g_grayRemapReady = false;
+  g_grayResponsePhases = nullptr;
+  g_grayDistinct = 4;
+  int celsius = 25;
+  if (board && board->read_temperature) {
+    int readC = 25;
+    if (board->read_temperature(board->context, &readC) == SQUID_OK && readC >= -20 && readC <= 70) {
+      celsius = readC;
+    }
+  }
+  updateSquidGrayResponseForTemp(board, celsius);
 }
 
 }  // namespace
@@ -626,6 +726,13 @@ bool SquidDriver::displayGray8Canvas(EpdBus& bus, RefreshMode mode, bool turnOff
   awaitWorker();
   g_baseStaged = false;
 
+  if (_cfg.board && _cfg.board->read_temperature) {
+    int celsius = 25;
+    if (_cfg.board->read_temperature(_cfg.board->context, &celsius) == SQUID_OK && celsius >= -20 && celsius <= 70) {
+      updateSquidGrayResponseForTemp(_cfg.board, celsius);
+    }
+  }
+
   static constexpr uint8_t kBayer4x4[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
   for (uint16_t y = 0; y < g_h; ++y) {
     const uint8_t* srcRow = g_gray8Canvas + static_cast<size_t>(y) * g_w;
@@ -642,8 +749,11 @@ bool SquidDriver::displayGray8Canvas(EpdBus& bus, RefreshMode mode, bool turnOff
     }
   }
 
-  const squid_refresh_t refresh = (mode == RefreshMode::Full) ? SQUID_REFRESH_CLEAR : SQUID_REFRESH_FULL;
-  if (launchWorker(refresh, turnOff, /*allowPartialFallback=*/false)) {
+  // SQUID's 2D GC16 table drives every pixel from its tracked glass_state to its exact 4-bit
+  // target in a single pass (~625 ms), matching LgfxEpdDriver's single clean-bank push without
+  // an unnecessary extra white-clear pass.
+  (void)mode;
+  if (launchWorker(SQUID_REFRESH_FULL, turnOff, /*allowPartialFallback=*/false)) {
     awaitWorker();
     return true;
   }
