@@ -219,6 +219,9 @@ void awaitWorker() {
 
 bool launchWorker(squid_refresh_t refresh, bool turnOff, bool allowPartialFallback) {
   if (!g_display || !g_front || !g_workerTask) return false;
+// Half is the refresh the app cleans up with, so it has to drive the white background too. SQUID_REFRESH_CLEAN (GL16)
+// leaves white on white alone, and that is where old text stays behind: on a T5S3 after 17 turns it was still 4.2 %
+// (of black to white) darker than clean paper after a CLEAN, 0.5 % after a FULL.
   if (g_forceFullNext && refresh < SQUID_REFRESH_FULL) {
     refresh = SQUID_REFRESH_FULL;
   }
@@ -237,7 +240,7 @@ squid_refresh_t mapBwRefresh(RefreshMode mode) {
     case RefreshMode::Full:
       return SQUID_REFRESH_CLEAR;
     case RefreshMode::Half:
-      return g_darkBackground ? SQUID_REFRESH_FULL : SQUID_REFRESH_CLEAN;
+      return SQUID_REFRESH_FULL;
     case RefreshMode::Fast:
     default:
       return SQUID_REFRESH_FAST;
@@ -249,7 +252,7 @@ squid_refresh_t mapGrayRefresh(RefreshMode mode) {
     case RefreshMode::Full:
       return SQUID_REFRESH_CLEAR;
     case RefreshMode::Half:
-      return g_darkBackground ? SQUID_REFRESH_FULL : SQUID_REFRESH_CLEAN;
+      return SQUID_REFRESH_FULL;
     case RefreshMode::Fast:
     default:
       return SQUID_REFRESH_PARTIAL;
