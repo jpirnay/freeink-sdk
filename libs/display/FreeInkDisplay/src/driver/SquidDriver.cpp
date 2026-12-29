@@ -145,6 +145,7 @@ std::atomic<bool> g_lastFrameShown{true};
 bool g_jobInFlight = false;
 squid_refresh_t g_jobRefresh = SQUID_REFRESH_FAST;
 bool g_jobTurnOff = false;
+bool g_jobDarkBackground = false;
 bool g_jobAllowPartialFallback = false;
 
 const char* refreshName(squid_refresh_t r) {
@@ -169,6 +170,7 @@ void squidWorkerTask(void* /*arg*/) {
 
     squid_display_stats_t stats = {};
     squid_refresh_t req = g_jobRefresh;
+    squid_display_set_background(g_display, g_jobDarkBackground);
     squid_err_t err = squid_display_update(g_display, g_front, req, &stats);
     if (err == SQUID_ERR_NOT_FOUND && g_jobAllowPartialFallback && req == SQUID_REFRESH_FAST) {
       req = SQUID_REFRESH_PARTIAL;
@@ -228,6 +230,7 @@ bool launchWorker(squid_refresh_t refresh, bool turnOff, bool allowPartialFallba
   g_forceFullNext = false;
   g_jobRefresh = refresh;
   g_jobTurnOff = turnOff;
+  g_jobDarkBackground = g_darkBackground;
   g_jobAllowPartialFallback = allowPartialFallback;
   g_jobInFlight = true;
   g_workerBusy.store(true, std::memory_order_release);

@@ -17,6 +17,7 @@ TESTS = {
     "frame_pass_test": [],
     "bounce_ring_test": [],
     "pixel_pair_test": [*core, "src/waveforms/ed047tc2_tables.c"],
+    "erased_edges_test": [*core, "src/waveforms/ed047tc2_tables.c"],
 }
 
 

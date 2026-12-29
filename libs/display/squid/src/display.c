@@ -62,6 +62,7 @@ struct squid_display {
     uint8_t* frame_buffer;
     uint8_t* transition_buffer;
     uint8_t* clear_row;         /* target of a clearing pass, 4 bits per pixel */
+    bool black_background;      /* squid_display_set_background() */
 
     bool needs_full;  /* the next update drives every pixel */
     bool needs_clear; /* the panel shows an unknown image: the next update is a CLEAR, through white */
@@ -173,14 +174,16 @@ static squid_err_t run_pass(squid_display_t* display, const uint8_t* image, cons
 static squid_err_t run_refresh(squid_display_t* display, const uint8_t* image, squid_refresh_t refresh,
                                squid_update_stats_t* stats) {
     const squid_display_waveforms_t* waveforms = &display->waveforms;
+    const unsigned changes_only = SQUID_UPDATE_START_ALL_TRANSITIONS_AT_ONCE |
+                                  (display->black_background ? SQUID_UPDATE_DARKEN_ERASED_EDGES : 0u);
     switch (refresh) {
         case SQUID_REFRESH_FAST:
-            return run_pass(display, image, waveforms->fast, SQUID_MODE_DU, 0, stats);
+            return run_pass(display, image, waveforms->fast, SQUID_MODE_DU, display->black_background ? changes_only : 0u,
+                            stats);
         case SQUID_REFRESH_PARTIAL:
             /* Unchanged pixels are left alone, so delayed starts have nothing to
              * line up with: all transitions start at once. */
-            return run_pass(display, image, waveforms->partial, SQUID_MODE_GC16,
-                            SQUID_UPDATE_START_ALL_TRANSITIONS_AT_ONCE, stats);
+            return run_pass(display, image, waveforms->partial, SQUID_MODE_GC16, changes_only, stats);
         case SQUID_REFRESH_CLEAN: {
             squid_err_t result =
                 run_pass(display, image, waveforms->full, SQUID_MODE_GL16, SQUID_UPDATE_DRIVE_ALL_PIXELS, stats);
@@ -272,6 +275,10 @@ squid_err_t squid_display_update(squid_display_t* display, const uint8_t* image,
     stats.temperature_celsius = display->temperature_celsius;
     if (stats_out) *stats_out = stats;
     return result;
+}
+
+void squid_display_set_background(squid_display_t* display, bool black) {
+    if (display) display->black_background = black;
 }
 
 squid_err_t squid_display_set_glass(squid_display_t* display, const uint8_t* image) {

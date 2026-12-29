@@ -175,6 +175,19 @@ enum {
      * clearing pass on a 1216 x 684 panel then needs 608 bytes, not 416 KB).
      */
     SQUID_UPDATE_TARGET_IS_ONE_ROW = 1u << 4,
+    /**
+     * Differential update on a black background: black pixels that stay black
+     * within 2 pixels of one that turns black are driven with it, for the last
+     * third (in DU the last seventh) of the table's white -> black drive. A push reaches a little past
+     * its pixel, so writing white text also lightens the black around it, and
+     * next to pixels that are never driven this stays: the outlines of old
+     * text add up from page to page.
+     * The push is not balanced by one toward white. Balanced ones (the table's
+     * own black -> black, or short ones) only moved the outline outward.
+     * Needs SQUID_UPDATE_START_ALL_TRANSITIONS_AT_ONCE and a transition buffer,
+     * and is ignored without them or with SQUID_UPDATE_DRIVE_ALL_PIXELS.
+     */
+    SQUID_UPDATE_DARKEN_ERASED_EDGES = 1u << 5,
 };
 
 /** One update: what to show, where, and with which waveform mode. */

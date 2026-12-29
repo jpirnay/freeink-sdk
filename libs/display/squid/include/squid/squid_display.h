@@ -99,6 +99,13 @@ void squid_display_destroy(squid_display_t* display);
 squid_err_t squid_display_update(squid_display_t* display, const uint8_t* image, squid_refresh_t refresh,
                                  squid_display_stats_t* stats_out);
 
+/**
+ * What most of the screen shows: white (the default), or black for white text
+ * on black. On black, FAST and PARTIAL also darken the black around what they
+ * erase (SQUID_UPDATE_DARKEN_ERASED_EDGES). Call it from the task that updates.
+ */
+void squid_display_set_background(squid_display_t* display, bool black);
+
 /** Tells the display what the glass shows (same format as an update's image),
  * for example an image left from before a reboot. */
 squid_err_t squid_display_set_glass(squid_display_t* display, const uint8_t* image);
