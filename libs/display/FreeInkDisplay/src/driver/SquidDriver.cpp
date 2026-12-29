@@ -189,7 +189,10 @@ void squidWorkerTask(void* /*arg*/) {
     if (g_jobTurnOff) {
       squid_display_power_off(g_display);
     }
+    g_workerBusy.store(false, std::memory_order_release);
+    xSemaphoreGive(g_jobDoneSem);
 
+    // From here on the g_job fields may already be those of the next refresh.
     if (err != SQUID_OK) {
       SQUID_LOG("update FAILED twice: err=%d dur=%luus", static_cast<int>(err),
                 static_cast<unsigned long>(stats.duration_us));
@@ -205,10 +208,17 @@ void squidWorkerTask(void* /*arg*/) {
           static_cast<unsigned long>(stats.average_frame_us), static_cast<unsigned long>(stats.filler_frames),
           static_cast<unsigned long>(stats.repeated_frames), static_cast<unsigned long>(stats.longest_refill_gap_us),
           static_cast<unsigned long>(stats.caught_up_refills), stats.temperature_celsius);
+      SQUID_LOG(
+          "timing: scan after %luus (temp %luus plan %ldus first frame %ldus) waited %ldus commit %ldus frames "
+          "%lu..%luus decisions missed=%lu late=%lu rows drawn=%d idle=%d phases=%d->%d stack free=%u",
+          static_cast<unsigned long>(stats.scan_start_us), static_cast<unsigned long>(stats.temperature_us),
+          static_cast<long>(stats.update.planning_us), static_cast<long>(stats.update.first_frame_render_us),
+          static_cast<long>(stats.update.sink_wait_total_us), static_cast<long>(stats.update.glass_commit_us),
+          static_cast<unsigned long>(stats.shortest_frame_us), static_cast<unsigned long>(stats.longest_frame_us),
+          static_cast<unsigned long>(stats.missed_decisions), static_cast<unsigned long>(stats.late_decisions),
+          stats.update.rows_rendered, stats.update.rows_skipped_idle_in_phase, stats.update.waveform_phases,
+          stats.update.rescheduled_phases, static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
     }
-
-    g_workerBusy.store(false, std::memory_order_release);
-    xSemaphoreGive(g_jobDoneSem);
   }
 }
 

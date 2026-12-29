@@ -1512,6 +1512,7 @@ static void start_stream(squid_scan_t* scan) {
   squid_bounce_ring_start(&scan->ring, (uint32_t)esp_timer_get_time());
 #endif
   lcd_ll_start(lcd_device); /* also loads the settings (update bit) */
+  scan->stats.last_stream_start_us = esp_timer_get_time();
 }
 
 squid_err_t squid_scan_queue_frame(squid_scan_t* scan, const uint8_t* const* rows, int row_count, int repeat_count) {

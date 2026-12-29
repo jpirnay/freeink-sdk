@@ -67,6 +67,12 @@ typedef struct {
     uint32_t caught_up_refills;  /**< see squid_scan_stats_t.caught_up_refills */
     uint32_t longest_refill_gap_us; /**< of the last pass, see squid_scan_stats_t */
     uint32_t average_frame_us;   /**< of the last pass */
+    uint32_t shortest_frame_us;  /**< of the last pass */
+    uint32_t longest_frame_us;   /**< of the last pass */
+    uint32_t missed_decisions;   /**< see squid_scan_stats_t.missed_decisions */
+    uint32_t late_decisions;     /**< see squid_scan_stats_t.late_decisions */
+    uint32_t scan_start_us;      /**< from the call to the first frame on its way to the panel; 0: none was */
+    uint32_t temperature_us;     /**< part of it spent reading the temperature; 0 when it was not due */
     int temperature_celsius;     /**< the waveform tables were chosen for this */
 } squid_display_stats_t;
 

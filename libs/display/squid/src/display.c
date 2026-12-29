@@ -70,6 +70,8 @@ struct squid_display {
 
     int64_t temperature_due_us; /* when to read it again */
     int temperature_celsius;    /* the last one that was read, before that the default */
+    uint32_t temperature_us;    /* what reading it took in this update */
+    int64_t scan_start_us;      /* when the first frame of this update started, 0 before that */
 };
 
 /* ---- power (callers hold power_lock) ---- */
@@ -158,6 +160,7 @@ static int panel_temperature(squid_display_t* display) {
                  display->temperature_celsius);
         display->temperature_due_us = now_us + TEMPERATURE_RETRY_US;
     }
+    display->temperature_us = (uint32_t)(esp_timer_get_time() - now_us);
     return display->temperature_celsius;
 }
 
@@ -171,7 +174,13 @@ static squid_err_t run_pass(squid_display_t* display, const uint8_t* image, cons
         .temperature_celsius = panel_temperature(display),
         .flags = flags,
     };
-    return squid_engine_update(display->engine, &request, &sink, stats);
+    const squid_err_t result = squid_engine_update(display->engine, &request, &sink, stats);
+    if (!display->scan_start_us && stats->frames_scanned > 0) {
+        squid_scan_stats_t scan_stats;
+        squid_scan_get_stats(display->scan, &scan_stats);
+        display->scan_start_us = scan_stats.last_stream_start_us;
+    }
+    return result;
 }
 
 static squid_err_t run_refresh(squid_display_t* display, const uint8_t* image, squid_refresh_t refresh,
@@ -240,6 +249,8 @@ squid_err_t squid_display_update(squid_display_t* display, const uint8_t* image,
     squid_scan_stats_t scan_after;
     squid_scan_get_stats(display->scan, &scan_before);
     xSemaphoreTake(display->power_lock, portMAX_DELAY);
+    display->temperature_us = 0;
+    display->scan_start_us = 0;
     int64_t start_us = esp_timer_get_time();
     squid_err_t result = power_on_locked(display);
     stats.power_on_us = (uint32_t)(esp_timer_get_time() - start_us);
@@ -267,6 +278,8 @@ squid_err_t squid_display_update(squid_display_t* display, const uint8_t* image,
         }
     }
     stats.duration_us = (uint32_t)(esp_timer_get_time() - start_us);
+    stats.temperature_us = display->temperature_us;
+    if (display->scan_start_us) stats.scan_start_us = (uint32_t)(display->scan_start_us - start_us);
     xSemaphoreGive(display->power_lock);
 
     squid_scan_get_stats(display->scan, &scan_after);
@@ -275,6 +288,10 @@ squid_err_t squid_display_update(squid_display_t* display, const uint8_t* image,
     stats.caught_up_refills = scan_after.caught_up_refills - scan_before.caught_up_refills;
     stats.longest_refill_gap_us = scan_after.last_stream_longest_refill_gap_us;
     stats.average_frame_us = scan_after.last_stream_average_frame_us;
+    stats.shortest_frame_us = scan_after.last_stream_shortest_frame_us;
+    stats.longest_frame_us = scan_after.last_stream_longest_frame_us;
+    stats.missed_decisions = scan_after.missed_decisions - scan_before.missed_decisions;
+    stats.late_decisions = scan_after.late_decisions - scan_before.late_decisions;
     stats.temperature_celsius = display->temperature_celsius;
     if (stats_out) *stats_out = stats;
     return result;

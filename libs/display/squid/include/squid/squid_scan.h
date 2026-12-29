@@ -135,6 +135,7 @@ typedef struct {
     /** Longest time between two refills (ESP32-S3). A slot lasts about 350 us at
      * 960 pixels and 20 MHz; from about 690 us on, rows are lost. */
     uint32_t last_stream_longest_refill_gap_us;
+    int64_t last_stream_start_us; /**< esp_timer time when the last stream started */
 } squid_scan_stats_t;
 
 /** The scan backend: the claimed peripherals and its DMA lists. */
