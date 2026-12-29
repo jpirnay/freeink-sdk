@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Runs the scan's frame bookkeeping (src/esp32/frame_pass.h) against flash writes of every pattern, its bounce buffer
-refills (src/esp32/bounce_ring.h) against late interrupts, and the pixel pair rendering against the reference kernels."""
+refills (src/esp32/bounce_ring.h) against late interrupts, the pixel pair rendering against the reference kernels, the
+darkened edges of erased text against the rule worked out pixel by pixel, and the display object with a simulated panel."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import os
@@ -18,6 +19,8 @@ TESTS = {
     "bounce_ring_test": [],
     "pixel_pair_test": [*core, "src/waveforms/ed047tc2_tables.c"],
     "erased_edges_test": [*core, "src/waveforms/ed047tc2_tables.c"],
+    "display_test": [*core, "src/display.c", "src/esp32/timer_task.c", "src/sim/panel_sim.c", "src/sim/png.c",
+                     "test/host/synthetic_waveforms.c"],
 }
 
 
@@ -25,9 +28,13 @@ def run(name, temporary):
     exe = Path(temporary) / name
     subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", *SANITIZERS,
                     "-I", str(squid / "src"), "-I", str(squid / "include"), "-I", str(squid),
+                    "-I", str(here), "-I", str(here / "esp_stubs"),
                     "-I", str(squid / "third_party/epdiy_types/include"), str(here / f"{name}.c"),
-                    *(str(squid / source) for source in TESTS[name]), "-o", str(exe)], check=True)
-    return subprocess.run([str(exe)], check=True, stdout=subprocess.PIPE, text=True).stdout
+                    *(str(squid / source) for source in TESTS[name]), "-o", str(exe), "-lm"], check=True)
+    result = subprocess.run([str(exe)], stdout=subprocess.PIPE, text=True)
+    if result.returncode:
+        raise SystemExit(f"{result.stdout}{name} FAILED ({result.returncode})")
+    return result.stdout
 
 
 with tempfile.TemporaryDirectory(prefix="squid-host-") as directory, ThreadPoolExecutor() as pool:
