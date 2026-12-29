@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Runs the scan's frame bookkeeping (src/esp32/frame_pass.h) against flash writes of every pattern."""
+"""Runs the scan's frame bookkeeping (src/esp32/frame_pass.h) against flash writes of every pattern, and its bounce buffer
+refills (src/esp32/bounce_ring.h) against late interrupts."""
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import os
 import subprocess
@@ -10,8 +12,22 @@ SANITIZERS = os.environ.get("SANITIZERS", "-fsanitize=address,undefined").split(
 
 here = Path(__file__).resolve().parent
 squid = here.parents[1]
-with tempfile.TemporaryDirectory(prefix="squid-frame-pass-") as temporary:
-    exe = Path(temporary) / "frame_pass_test"
+TESTS = {
+    "frame_pass_test": [],
+    "bounce_ring_test": [],
+}
+
+
+def run(name, temporary):
+    exe = Path(temporary) / name
     subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", *SANITIZERS,
-                    "-I", str(squid / "src"), str(here / "frame_pass_test.c"), "-o", str(exe)], check=True)
-    subprocess.run([str(exe)], check=True)
+                    "-I", str(squid / "src"), "-I", str(squid / "include"), "-I", str(squid),
+                    "-I", str(squid / "third_party/epdiy_types/include"), str(here / f"{name}.c"),
+                    *(str(squid / source) for source in TESTS[name]), "-o", str(exe)], check=True)
+    return subprocess.run([str(exe)], check=True, stdout=subprocess.PIPE, text=True).stdout
+
+
+with tempfile.TemporaryDirectory(prefix="squid-host-") as directory, ThreadPoolExecutor() as pool:
+    for output in pool.map(lambda name: run(name, directory), TESTS):
+        print(output, end="")
+print(f"squid host tests PASS ({len(TESTS)})")

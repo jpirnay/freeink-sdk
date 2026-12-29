@@ -118,6 +118,13 @@ typedef struct {
     /** Frames scanned again because a flash write kept some of their rows from
      * being read. No drive is lost; each one delays the update by a frame. */
     uint32_t repeated_frames;
+    /** Streams stopped because an interrupt was held up until the DMA had read
+     * a bounce slot that was not refilled yet (ESP32-S3; should stay 0). Each
+     * fails its stream, as an underrun does. */
+    uint32_t late_refills;
+    /** Interrupts that came late enough to find two slots to refill, in time.
+     * Harmless; how often shows how close the scan is to a late refill. */
+    uint32_t caught_up_refills;
     uint32_t last_scan_us;     /**< duration of the last squid_scan_queue_frame call, waiting included */
     uint32_t last_prepare_us;  /**< part of it spent on cache write-back and DMA list setup */
     /** The last stream, measured between frame-end interrupts. */
@@ -125,6 +132,9 @@ typedef struct {
     uint32_t last_stream_shortest_frame_us; /**< shortest time between two frame ends */
     uint32_t last_stream_longest_frame_us;  /**< longest time between two frame ends */
     uint32_t last_stream_average_frame_us; /**< first to last frame end, over the frames between */
+    /** Longest time between two refills (ESP32-S3). A slot lasts about 350 us at
+     * 960 pixels and 20 MHz; from about 690 us on, rows are lost. */
+    uint32_t last_stream_longest_refill_gap_us;
 } squid_scan_stats_t;
 
 /** The scan backend: the claimed peripherals and its DMA lists. */
@@ -174,11 +184,12 @@ const squid_scan_timing_t* squid_scan_get_timing(const squid_scan_t* scan);
  * One task at a time may use these.
  *
  * SQUID_ERR_TIMING: frames did not finish in time (the scan was stopped), or
- * the LCD FIFO ran empty during the stream because row data came too slowly.
- * After an underrun the panel has received wrong data and shows neither the
- * old image nor the new one. squid_scan_wait_until_pending and
- * squid_scan_finish report it; squid_scan_queue_frame still accepts frames, so
- * a last all-hold frame can go out, and squid_scan_finish still ends the stream.
+ * the LCD FIFO ran empty during the stream because row data came too slowly, or
+ * (ESP32-S3) a bounce slot was refilled too late, which also stops the stream.
+ * After either the panel has received wrong data and shows neither the old
+ * image nor the new one. squid_scan_wait_until_pending and squid_scan_finish
+ * report it, whichever comes first; squid_scan_queue_frame still accepts frames,
+ * so a last all-hold frame can go out, and squid_scan_finish still ends the stream.
  */
 squid_err_t squid_scan_queue_frame(squid_scan_t* scan, const uint8_t* const* rows, int row_count,
                                int repeat_count);

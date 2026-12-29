@@ -18,6 +18,7 @@
  */
 #include <string.h>
 
+#include "esp32/bounce_ring.h"
 #include "esp32/frame_pass.h"
 #include "sdkconfig.h"
 #include "squid/squid_scan.h"
@@ -228,7 +229,7 @@ struct squid_scan {
   int panel_rows;            /* config.panel->height: the panel description itself is in flash */
   squid_frame_pass_t pass;   /* what the pass over the playing frame drives */
   int bounce_lines;
-  int bounce_refill_idx;
+  squid_bounce_ring_t ring; /* which slots the DMA has finished with */
   int feed_line;
   int playing_slot;
   bool feed_stopped;
@@ -289,6 +290,10 @@ struct squid_scan {
   volatile uint32_t missed_decisions;
   volatile uint32_t late_decisions;
   volatile uint32_t repeated_frames;
+  volatile uint32_t late_refills;      /* streams stopped because the DMA read a slot before its refill */
+  volatile uint32_t caught_up_refills; /* interrupts that found two slots to refill */
+  uint32_t longest_refill_gap_us;      /* in this stream, between two looks at the ring */
+  uint32_t damage_reported;            /* stream_damage() the task has returned an error for */
 
   squid_scan_stats_t stats;
 };
@@ -483,14 +488,59 @@ static void IRAM_ATTR fill_next_bounce_slot(squid_scan_t* scan, int bounce_idx) 
   }
 }
 
+/* The slot the DMA finished last. Read from the register, not from the event:
+ * more slots may have ended since the interrupt was raised. */
+FORCE_INLINE_ATTR int last_ended_bounce_slot(const squid_scan_t* scan) {
+  const uintptr_t descriptor = GDMA.channel[scan->dma_channel_id].out.eof_des_addr;
+  return (int)((descriptor - (uintptr_t)scan->bounce_descs) / sizeof(*scan->bounce_descs));
+}
+
+/*
+ * The DMA read a slot before it was refilled: the panel got rows of another
+ * part of the frame, and the feed no longer knows where in the frame the DMA
+ * is. Nothing driven may follow. All slots hold from here on, and the LCD stops
+ * at the end of the frame it is in; the task finds late_refills counted.
+ */
+static void IRAM_ATTR stop_after_late_refill(squid_scan_t* scan) {
+  scan->late_refills++;
+  scan->feed_stopped = true;
+  for (int slot = 0; slot < SQUID_BOUNCE_SLOTS; ++slot) fill_next_bounce_slot(scan, slot);
+  lcd_ll_enable_auto_next_frame(scan->lcd.dev, false);
+  lcd_trigger_update(scan->lcd.dev);
+  scan->stop_after_frame = scan->stream_frames + 1;
+  scan->stop_at_frame_end = true;
+}
+
 static bool IRAM_ATTR on_bounce_eof(gdma_channel_handle_t channel, gdma_event_data_t* event, void* argument) {
   (void)channel;
   (void)event;
   squid_scan_t* scan = argument;
   if (!scan->stream_running) return false;
-  const int idx = scan->bounce_refill_idx;
-  scan->bounce_refill_idx = (idx + 1) % SQUID_BOUNCE_SLOTS;
-  fill_next_bounce_slot(scan, idx);
+  const uint32_t now_us = (uint32_t)esp_timer_get_time();
+  const int ended = squid_bounce_ring_ended(&scan->ring, last_ended_bounce_slot(scan), now_us);
+  if (ended == 0) return false;
+  /* After the last frame every slot holds: late or not makes no difference. */
+  if (!scan->feed_stopped) {
+    const uint32_t gap_us = now_us - scan->ring.last_us;
+    if (gap_us > scan->longest_refill_gap_us) scan->longest_refill_gap_us = gap_us;
+    if (ended > 1) scan->caught_up_refills++;
+    if (squid_bounce_ring_overtaken(&scan->ring, 0, ended)) {
+      stop_after_late_refill(scan);
+      return false;
+    }
+  }
+  for (int i = 0; i < ended && i < SQUID_BOUNCE_SLOTS; ++i) {
+    const bool holding = scan->feed_stopped;
+    fill_next_bounce_slot(scan, (scan->ring.next_slot + i) % SQUID_BOUNCE_SLOTS);
+    if (holding) continue;
+    const int ended_now =
+        squid_bounce_ring_ended(&scan->ring, last_ended_bounce_slot(scan), (uint32_t)esp_timer_get_time());
+    if (squid_bounce_ring_overtaken(&scan->ring, i, ended_now)) {
+      stop_after_late_refill(scan);
+      return false;
+    }
+  }
+  squid_bounce_ring_advance(&scan->ring, ended, now_us);
   return false;
 }
 
@@ -989,6 +1039,8 @@ static squid_err_t create_dma(squid_scan_t* scan) {
   if (scan->bounce_lines < 1) return SQUID_ERR_ARG;
   if (scan->data_line_count > SQUID_FRAME_PASS_MAX_PARTS * scan->bounce_lines) return SQUID_ERR_ARG;
   scan->panel_rows = scan->config.panel->height;
+  scan->ring.slot_count = SQUID_BOUNCE_SLOTS;
+  scan->ring.slot_us = (uint32_t)scan->bounce_lines * scan->timing.line_ns / 1000u;
 
   const size_t bounce_bytes = (size_t)scan->bounce_lines * scan->row_bytes;
   scan->bounce_descs = heap_caps_aligned_calloc(4, SQUID_BOUNCE_SLOTS, sizeof(*scan->bounce_descs),
@@ -1327,6 +1379,18 @@ static uint32_t pending_calls(const squid_scan_t* scan) { return scan->calls_que
  */
 static bool stream_has_underrun(const squid_scan_t* scan) { return scan->underruns != scan->underruns_at_stream_start; }
 
+/* Everything since create that put wrong data on the panel. */
+static uint32_t stream_damage(const squid_scan_t* scan) { return scan->underruns + scan->late_refills; }
+
+/* True when there is damage the caller has not been told of. A late refill
+ * stops the stream by itself, so this must not depend on a running one. */
+static bool take_unreported_damage(squid_scan_t* scan) {
+  const uint32_t damage = stream_damage(scan);
+  const bool unreported = damage != scan->damage_reported;
+  scan->damage_reported = damage;
+  return unreported;
+}
+
 /* Adds the stream that just stopped to the statistics. */
 static void record_stream_stats(squid_scan_t* scan) {
   squid_scan_stats_t* stats = &scan->stats;
@@ -1336,6 +1400,9 @@ static void record_stream_stats(squid_scan_t* scan) {
   stats->missed_decisions = scan->missed_decisions;
   stats->late_decisions = scan->late_decisions;
   stats->repeated_frames = scan->repeated_frames;
+  stats->late_refills = scan->late_refills;
+  stats->caught_up_refills = scan->caught_up_refills;
+  stats->last_stream_longest_refill_gap_us = scan->longest_refill_gap_us;
   stats->last_stream_frames = scan->stream_frames;
   stats->last_stream_shortest_frame_us = scan->stream_frames > 1 ? scan->shortest_frame_us : 0;
   stats->last_stream_longest_frame_us = scan->longest_frame_us;
@@ -1422,7 +1489,7 @@ static void start_stream(squid_scan_t* scan) {
   scan->playing_slot = (int)(call % SQUID_SCAN_QUEUE_SLOTS);
   scan->feed_line = 0;
   scan->feed_stopped = false;
-  scan->bounce_refill_idx = 0;
+  scan->longest_refill_gap_us = 0;
   scan->frames_fed = 0;
   scan->stop_after_frame = UINT32_MAX;
   squid_frame_pass_begin(&scan->pass);
@@ -1441,6 +1508,9 @@ static void start_stream(squid_scan_t* scan) {
   esp_rom_delay_us(1); /* let the DMA reach the LCD FIFO, as esp_lcd does */
   park_gate_clock(scan);
   connect_gate_clock(scan);
+#if defined(SQUID_USE_SRAM_BOUNCE) && SQUID_USE_SRAM_BOUNCE
+  squid_bounce_ring_start(&scan->ring, (uint32_t)esp_timer_get_time());
+#endif
   lcd_ll_start(lcd_device); /* also loads the settings (update bit) */
 }
 
@@ -1489,13 +1559,14 @@ squid_err_t squid_scan_wait_until_pending(squid_scan_t* scan, int pending_calls_
     if (wait_result != SQUID_OK) return wait_result;
   }
   /* Report it now, not only at the end: the caller can stop drawing. */
-  return scan->stream_running && stream_has_underrun(scan) ? SQUID_ERR_TIMING : SQUID_OK;
+  const bool unreported = take_unreported_damage(scan);
+  return unreported || (scan->stream_running && stream_has_underrun(scan)) ? SQUID_ERR_TIMING : SQUID_OK;
 }
 
 squid_err_t squid_scan_finish(squid_scan_t* scan) {
   if (!scan) return SQUID_ERR_ARG;
   start_stream_if_stopped(scan);
-  if (!scan->stream_running) return SQUID_OK;
+  if (!scan->stream_running && stream_damage(scan) == scan->damage_reported) return SQUID_OK;
   __atomic_store_n(&scan->end_requested, true, __ATOMIC_RELEASE);
   while (scan->stream_running) {
     squid_err_t wait_result = wait_for_progress(scan);
@@ -1507,6 +1578,12 @@ squid_err_t squid_scan_finish(squid_scan_t* scan) {
   if (stream_has_underrun(scan)) {
     ESP_LOGE(TAG, "%u FIFO underruns in %u frames: row data came too slowly, the panel got wrong data",
              (unsigned)(scan->underruns - scan->underruns_at_stream_start), (unsigned)scan->stream_frames);
+    scan->damage_reported = stream_damage(scan);
+    return SQUID_ERR_TIMING;
+  }
+  if (take_unreported_damage(scan)) {
+    ESP_LOGE(TAG, "a bounce slot was refilled too late (%u us between interrupts): the panel got wrong rows",
+             (unsigned)scan->longest_refill_gap_us);
     return SQUID_ERR_TIMING;
   }
   return SQUID_OK;

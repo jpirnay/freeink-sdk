@@ -117,7 +117,7 @@ expect = "PASS: A4 FAST cadence"
 [[suite]]
 id = "squid"
 cmd = ["python", "libs/display/squid/test/host/run.py"]
-expect = "squid frame passes PASS"
+expect = "squid host tests PASS (2)"
 
 # --- font ---
 

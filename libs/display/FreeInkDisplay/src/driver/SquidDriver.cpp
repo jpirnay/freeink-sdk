@@ -183,14 +183,15 @@ void squidWorkerTask(void* /*arg*/) {
     } else {
       SQUID_LOG(
           "update ok: mode=%s->%s frames=%d/%d dirty_rows=%d pwr=%lums ana=%luus rnd=%luus(max=%luus) total=%lums "
-          "frame_avg=%luus late=%lu repeated=%lu temp=%dC",
+          "frame_avg=%luus late=%lu repeated=%lu gap=%luus(caught up %lu) temp=%dC",
           refreshName(req), refreshName(stats.refresh), stats.update.frames_rendered, stats.update.frames_scanned,
           stats.update.dirty_rows, static_cast<unsigned long>(stats.power_on_us / 1000u),
           static_cast<unsigned long>(stats.update.analysis_us),
           static_cast<unsigned long>(stats.update.render_total_us),
           static_cast<unsigned long>(stats.update.render_max_us), static_cast<unsigned long>(stats.duration_us / 1000u),
           static_cast<unsigned long>(stats.average_frame_us), static_cast<unsigned long>(stats.filler_frames),
-          static_cast<unsigned long>(stats.repeated_frames), stats.temperature_celsius);
+          static_cast<unsigned long>(stats.repeated_frames), static_cast<unsigned long>(stats.longest_refill_gap_us),
+          static_cast<unsigned long>(stats.caught_up_refills), stats.temperature_celsius);
     }
 
     g_workerBusy.store(false, std::memory_order_release);
