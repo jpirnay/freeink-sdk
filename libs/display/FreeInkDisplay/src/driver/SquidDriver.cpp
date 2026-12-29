@@ -148,6 +148,8 @@ squid_refresh_t g_jobRefresh = SQUID_REFRESH_FAST;
 bool g_jobTurnOff = false;
 bool g_jobDarkBackground = false;
 bool g_jobAllowPartialFallback = false;
+uint32_t g_composeUs = 0;     // what filling g_front took for the next refresh, 0: not measured
+uint32_t g_jobComposeUs = 0;  // the same for the one in flight
 
 const char* refreshName(squid_refresh_t r) {
   switch (r) {
@@ -177,6 +179,7 @@ void squidWorkerTask(void* /*arg*/) {
 
     squid_display_stats_t stats = {};
     squid_refresh_t req = g_jobRefresh;
+    [[maybe_unused]] const uint32_t composeUs = g_jobComposeUs;
     squid_display_set_background(g_display, g_jobDarkBackground);
     squid_err_t err = squid_display_update(g_display, g_front, req, &stats);
     if (err == SQUID_ERR_NOT_FOUND && g_jobAllowPartialFallback && req == SQUID_REFRESH_FAST) {
@@ -216,9 +219,10 @@ void squidWorkerTask(void* /*arg*/) {
           static_cast<unsigned long>(stats.repeated_frames), static_cast<unsigned long>(stats.longest_refill_gap_us),
           static_cast<unsigned long>(stats.caught_up_refills), stats.temperature_celsius);
       SQUID_LOG(
-          "timing: scan after %luus (temp %luus plan %ldus first frame %ldus ahead=%d) waited %ldus commit %ldus frames "
-          "%lu..%luus decisions missed=%lu late=%lu rows drawn=%d idle=%d phases=%d->%d stack free=%u",
-          static_cast<unsigned long>(stats.scan_start_us), static_cast<unsigned long>(stats.temperature_us),
+          "timing: compose %luus, scan after %luus (temp %luus plan %ldus first frame %ldus ahead=%d) waited %ldus "
+          "commit %ldus frames %lu..%luus decisions missed=%lu late=%lu rows drawn=%d idle=%d phases=%d->%d stack free=%u",
+          static_cast<unsigned long>(composeUs), static_cast<unsigned long>(stats.scan_start_us),
+          static_cast<unsigned long>(stats.temperature_us),
           static_cast<long>(stats.update.planning_us), static_cast<long>(stats.update.first_frame_render_us),
           stats.update.runs_ahead, static_cast<long>(stats.update.sink_wait_total_us),
           static_cast<long>(stats.update.glass_commit_us),
@@ -256,6 +260,8 @@ bool launchWorker(squid_refresh_t refresh, bool turnOff, bool allowPartialFallba
   g_jobTurnOff = turnOff;
   g_jobDarkBackground = g_darkBackground;
   g_jobAllowPartialFallback = allowPartialFallback;
+  g_jobComposeUs = g_composeUs;
+  g_composeUs = 0;
   g_jobIsPowerOn = false;
   g_jobInFlight = true;
   g_workerBusy.store(true, std::memory_order_release);
@@ -490,7 +496,9 @@ bool SquidDriver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* pr
   if (!fb || !ensureDisplay(_cfg)) return false;
   awaitRefresh();
   g_baseStaged = false;
+  const uint32_t startUs = micros();
   expand1BitToSquid4Bit(g_front, fb, g_wb, g_h);
+  g_composeUs = micros() - startUs;
   return launchWorker(mapBwRefresh(mode), turnOff, /*allowPartialFallback=*/true);
 #else
   (void)fb;
@@ -539,7 +547,9 @@ bool SquidDriver::displayGrayFrameStart(EpdBus& bus, const uint8_t* fb, RefreshM
   g_baseStaged = false;
   const uint8_t moreInk = g_darkBackground ? _cfg.darkModeGrayMoreInk : _cfg.grayDark;
   const uint8_t lessInk = g_darkBackground ? _cfg.darkModeGrayLessInk : _cfg.grayLight;
+  const uint32_t startUs = micros();
   composeBwAndGrayToSquid4Bit(g_front, fb, g_lsb, g_msb, g_wb, g_h, moreInk, lessInk);
+  g_composeUs = micros() - startUs;
   return launchWorker(mapGrayRefresh(mode), turnOff, /*allowPartialFallback=*/false);
 #else
   (void)fb;
