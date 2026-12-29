@@ -59,6 +59,8 @@ static inline squid_frame_sink_t squid_sim_panel_sink(squid_sim_panel_t* panel) 
         .scan_frame = squid_sim_panel_scan_frame,
         .wait_until_pending = NULL,
         .finish = NULL,
+        .start = NULL,
+        .frame_us = 0,
     };
     return sink;
 }

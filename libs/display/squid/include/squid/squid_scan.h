@@ -169,8 +169,9 @@ const squid_scan_timing_t* squid_scan_get_timing(const squid_scan_t* scan);
  * per panel row, row_count == panel height, each row width/4 bytes for an
  * 8-bit bus and 4-byte aligned; rows may repeat, e.g. one shared all-hold
  * row) and returns once they are queued. A stopped stream starts when the
- * queue is full or someone waits (squid_scan_wait_until_pending,
- * squid_scan_finish), so it begins with as many frames ready as possible.
+ * queue is full, when someone waits (squid_scan_wait_until_pending,
+ * squid_scan_finish), or earlier when the engine asks for it through
+ * squid_scan_sink() (squid_frame_sink_t.start).
  * The pointer table is only read during the call; the row data must stay
  * unchanged until the frames have been scanned. At most
  * SQUID_SCAN_QUEUE_SLOTS calls are queued at a time: the call waits for a slot.

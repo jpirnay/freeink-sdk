@@ -216,11 +216,12 @@ void squidWorkerTask(void* /*arg*/) {
           static_cast<unsigned long>(stats.repeated_frames), static_cast<unsigned long>(stats.longest_refill_gap_us),
           static_cast<unsigned long>(stats.caught_up_refills), stats.temperature_celsius);
       SQUID_LOG(
-          "timing: scan after %luus (temp %luus plan %ldus first frame %ldus) waited %ldus commit %ldus frames "
+          "timing: scan after %luus (temp %luus plan %ldus first frame %ldus ahead=%d) waited %ldus commit %ldus frames "
           "%lu..%luus decisions missed=%lu late=%lu rows drawn=%d idle=%d phases=%d->%d stack free=%u",
           static_cast<unsigned long>(stats.scan_start_us), static_cast<unsigned long>(stats.temperature_us),
           static_cast<long>(stats.update.planning_us), static_cast<long>(stats.update.first_frame_render_us),
-          static_cast<long>(stats.update.sink_wait_total_us), static_cast<long>(stats.update.glass_commit_us),
+          stats.update.runs_ahead, static_cast<long>(stats.update.sink_wait_total_us),
+          static_cast<long>(stats.update.glass_commit_us),
           static_cast<unsigned long>(stats.shortest_frame_us), static_cast<unsigned long>(stats.longest_frame_us),
           static_cast<unsigned long>(stats.missed_decisions), static_cast<unsigned long>(stats.late_decisions),
           stats.update.rows_rendered, stats.update.rows_skipped_idle_in_phase, stats.update.waveform_phases,

@@ -1422,9 +1422,9 @@ static void abort_stream(squid_scan_t* scan) {
 }
 
 /*
- * The stream starts as late as possible, so it begins with as many frames
- * ready as there are: when the queue is full, or when someone waits for
- * queued frames (wait_until_pending, finish).
+ * The stream starts when the queue is full, when someone waits for queued
+ * frames (wait_until_pending, finish), or when the engine says that it can
+ * keep ahead with what is queued (scan_sink_start).
  */
 static void start_stream(squid_scan_t* scan);
 
@@ -1606,12 +1606,16 @@ static squid_err_t scan_sink_wait(void* context, int pending_calls_allowed) {
 
 static squid_err_t scan_sink_finish(void* context) { return squid_scan_finish(context); }
 
+static void scan_sink_start(void* context) { start_stream_if_stopped(context); }
+
 squid_frame_sink_t squid_scan_sink(squid_scan_t* scan) {
   squid_frame_sink_t sink = {
       .context = scan,
       .scan_frame = scan_sink_queue,
       .wait_until_pending = scan_sink_wait,
       .finish = scan_sink_finish,
+      .start = scan_sink_start,
+      .frame_us = scan->timing.frame_us,
   };
   return sink;
 }

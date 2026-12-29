@@ -34,6 +34,7 @@
 #include "boards/common/display/epdiy/epd_internals.h"
 #include "kernels.h"
 #include "plan.h"
+#include "scan_start.h"
 
 /* Bytes of 4-bit image and of drive codes per 8-pixel group. */
 #define GROUP_IMAGE_BYTES (SQUID_RENDER_PIXEL_GROUP / 2)
@@ -1031,6 +1032,9 @@ static squid_err_t queue_frames(squid_engine_t* engine, const squid_waveform_pha
                               const uint8_t* target_image, bool drive_all_pixels,
                               const squid_frame_sink_t* sink, squid_update_stats_t* stats) {
     bool queueing = sink_queues_frames(sink);
+    const bool can_start_early = queueing && sink->start && sink->frame_us > 0 && engine->clock_us;
+    bool scan_started = !queueing;
+    int32_t slowest_run_us = 0; /* rendering a run in which every dirty row is driven */
     for (int run_index = 0; run_index < engine->plan.run_count; run_index++) {
         const squid_phase_run_t* run = &engine->plan.runs[run_index];
         int buffer_index = run_index % engine->frame_buffer_count;
@@ -1043,6 +1047,7 @@ static squid_err_t queue_frames(squid_engine_t* engine, const squid_waveform_pha
             stats->sink_wait_total_us += (int32_t)(engine_now_us(engine) - wait_start_us);
             if (wait_result != SQUID_OK) return SQUID_ERR_SINK;
         }
+        int rows_before = stats->rows_rendered;
         int64_t render_start_us = engine_now_us(engine);
         squid_phase_lookup_build(&engine->lookup, phases, run->phase_index);
         squid_phase_tables_build(&engine->tables, &engine->lookup, engine->packing, !drive_all_pixels);
@@ -1063,6 +1068,19 @@ static squid_err_t queue_frames(squid_engine_t* engine, const squid_waveform_pha
         if (sink_result != SQUID_OK) return SQUID_ERR_SINK;
         stats->frames_rendered++;
         stats->frames_scanned += run->frame_count;
+
+        if (scan_started) continue;
+        stats->runs_ahead = run_index + 1;
+        scan_started = stats->runs_ahead == engine->frame_buffer_count; /* the sink starts by itself */
+        const int rows = stats->rows_rendered - rows_before;
+        if (scan_started || !can_start_early || rows == 0) continue;
+        const int32_t run_us = (int32_t)((int64_t)render_us * stats->dirty_rows / rows);
+        if (run_us > slowest_run_us) slowest_run_us = run_us;
+        if (squid_scan_can_start(&engine->plan, stats->runs_ahead, engine->frame_buffer_count,
+                                 (int32_t)sink->frame_us, squid_render_us_during_scan(slowest_run_us))) {
+            sink->start(sink->context);
+            scan_started = true;
+        }
     }
 
     return SQUID_OK;
