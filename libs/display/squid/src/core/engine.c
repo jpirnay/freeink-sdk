@@ -12,8 +12,8 @@
  *   - rows with nothing to drive are never rendered (shared all-hold row)
  *   - in each frame, a row is skipped when none of its transitions is driven
  *     in that phase (common in GC16, where phases drive one level at a time)
- *   - a rendered row covers only its changed span; the rest of the row was
- *     zeroed once per update
+ *   - a rendered row covers only its changed span; clean left/right margins on
+ *     that row are zeroed lazily when rendered
  *   - the kernel works on 8 pixels per step (render_fast.c)
  *
  * SPDX-License-Identifier: MIT
@@ -24,6 +24,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(_WIN32)
+#include <malloc.h>
+#endif
 #if defined(ESP_PLATFORM)
 #include "esp_heap_caps.h"
 #endif
@@ -117,21 +120,34 @@ static bool is_aligned(const void* pointer, uintptr_t alignment) {
  * Zeroed memory for the small tables read on every frame: the engine itself
  * (its lookup and gather tables), the per-row analysis and the row table. On
  * ESP-IDF they go to internal RAM when it has room, since malloc may use
- * PSRAM, where they compete in the data cache with the image data. free()
- * releases either.
+ * PSRAM, where they compete in the data cache with the image data. The vector
+ * kernels read them, so never RTC RAM. free() releases either.
  */
 static void* allocate_fast(size_t size) {
 #if defined(ESP_PLATFORM)
-    void* memory = heap_caps_calloc(1, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (memory) return memory;
-#endif
+    void* memory = heap_caps_calloc(1, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_SIMD);
+    return memory ? memory : heap_caps_calloc(1, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
     return calloc(1, size);
+#endif
 }
 
-/* 16-byte aligned allocation (vector loads need it). aligned_alloc wants the
- * size to be a multiple of the alignment. */
+/* 16-byte aligned memory (vector loads need it), for free_aligned(). */
 static void* allocate_aligned(size_t size) {
+#if defined(_WIN32)
+    return _aligned_malloc(size, 16);
+#else
+    /* It wants the size to be a multiple of the alignment. */
     return aligned_alloc(16, (size + 15) / 16 * 16);
+#endif
+}
+
+static void free_aligned(void* memory) {
+#if defined(_WIN32)
+    _aligned_free(memory);
+#else
+    free(memory);
+#endif
 }
 
 squid_err_t squid_engine_create(const squid_engine_config_t* config, squid_engine_t** engine_out) {
@@ -228,9 +244,9 @@ squid_err_t squid_engine_create(const squid_engine_config_t* config, squid_engin
 
 void squid_engine_destroy(squid_engine_t* engine) {
     if (!engine) return;
-    if (engine->engine_owns_glass_state) free(engine->glass_state);
-    if (engine->engine_owns_frame_buffer) free(engine->frame_buffers[0]);
-    if (engine->engine_owns_transition_buffer) free(engine->transition_buffer);
+    if (engine->engine_owns_glass_state) free_aligned(engine->glass_state);
+    if (engine->engine_owns_frame_buffer) free_aligned(engine->frame_buffers[0]);
+    if (engine->engine_owns_transition_buffer) free_aligned(engine->transition_buffer);
     free(engine->frame_row_table);
     free(engine->all_hold_row);
     free(engine->row_spans);
@@ -436,8 +452,8 @@ static void collect_row_transitions(squid_engine_t* engine, const uint8_t* trans
  * unchanged groups inside it belong to), find the span from both ends, and
  * build the set from the bytes just written (still in the cache).
  *
- * The vector kernel writes whole 32-pixel blocks when both images are
- * 16-byte aligned (rows are then aligned too: a transition buffer needs a
+ * The vector kernel writes whole 32-pixel blocks when it can access both
+ * images (their rows are then 16-byte aligned too: a transition buffer needs a
  * width that is a multiple of 32, so image rows are multiples of 16 bytes).
  * Pixels of a block outside the area get their true transitions as well,
  * which nothing reads.
@@ -451,8 +467,8 @@ static row_span_t analyze_row_with_transitions(squid_engine_t* engine, const uin
     uint8_t* transition_row = engine->transition_buffer + (size_t)row * engine->width;
     row_span_t span = {0, 0};
 
-    bool use_vector = squid_vector_kernel_available() && is_aligned(target_image, 16) &&
-                      is_aligned(engine->glass_state, 16);
+    bool use_vector = squid_vector_kernel_can_access(target_image) &&
+                      squid_vector_kernel_can_access(engine->glass_state);
     if (use_vector) {
         const int groups_per_block = SQUID_VECTOR_PIXEL_BLOCK / SQUID_RENDER_PIXEL_GROUP;
         int first_block = area->first_group / groups_per_block;
@@ -530,9 +546,10 @@ static bool row_is_dirty(const squid_engine_t* engine, int row) {
 /*
  * For SQUID_UPDATE_START_ALL_TRANSITIONS_AT_ONCE: a copy of `source` in which
  * every transition in `present` starts at phase 0. Each keeps its own
- * sequence from its first push to its last, idle gaps inside it included,
- * and the table keeps the number of hold phases the source has after the
- * latest of those last pushes. Transitions not present are all hold.
+ * sequence from its first push to its last, idle gaps inside it included;
+ * trailing hold phases after the latest last push are omitted because
+ * render_and_scan() appends SQUID_ENGINE_DISCHARGE_FRAMES (0 V) at the end of
+ * every update. Transitions not present are all hold.
  * Returns `source` unchanged when it has per-phase times, nothing in
  * `present` is driven, or the table cannot be allocated.
  */
@@ -543,7 +560,6 @@ static const squid_waveform_phases_t* reschedule_to_start_at_once(squid_engine_t
     const int phase_count = source->phases;
     int first_push[256];
     int sequence_length_max = 0;
-    int latest_last_push = -1;
     for (int transition = 0; transition < 256; transition++) {
         first_push[transition] = -1;
         if (!squid_transition_set_contains(present, (uint8_t)transition)) continue;
@@ -558,11 +574,9 @@ static const squid_waveform_phases_t* reschedule_to_start_at_once(squid_engine_t
         if (last_push < 0) continue;
         int sequence_length = last_push - first_push[transition] + 1;
         if (sequence_length > sequence_length_max) sequence_length_max = sequence_length;
-        if (last_push > latest_last_push) latest_last_push = last_push;
     }
     if (sequence_length_max == 0) return source;
-    const int trailing_hold_phases = phase_count - 1 - latest_last_push;
-    const int new_phase_count = sequence_length_max + trailing_hold_phases;
+    const int new_phase_count = sequence_length_max;
 
     if (new_phase_count > engine->rescheduled_capacity_phases) {
         uint8_t* grown = realloc(engine->rescheduled_luts, (size_t)new_phase_count * 64);
@@ -638,16 +652,18 @@ static squid_err_t plan_frames(squid_engine_t* engine, const squid_waveform_phas
     return squid_frame_plan_build(phases, transitions_present, plan_flags, &engine->plan);
 }
 
-/* Zero the frame-buffer rows that will be rendered, once per update and in
- * every frame buffer, so each frame only has to write the changed span of a
- * row. */
-static void clear_dirty_frame_rows(squid_engine_t* engine) {
-    for (int buffer = 0; buffer < engine->frame_buffer_count; buffer++) {
-        for (int row = 0; row < engine->height; row++) {
-            if (!row_is_dirty(engine, row)) continue;
-            memset(engine->frame_buffers[buffer] + (size_t)row * engine->drive_row_bytes, 0,
-                   (size_t)engine->drive_row_bytes);
-        }
+/* Zero the clean left and right margins outside `span` on a rendered drive row,
+ * lazily when that row is actually rendered into `frame_buffer` (avoiding an
+ * upfront memset of all dirty rows across every frame buffer before Frame 0). */
+static void zero_row_clean_margins(const squid_engine_t* engine, uint8_t* drive_row,
+                                   const row_span_t* span) {
+    const size_t first_byte = (size_t)span->first_group * GROUP_DRIVE_BYTES;
+    const size_t end_byte = (size_t)span->end_group * GROUP_DRIVE_BYTES;
+    if (first_byte > 0) {
+        memset(drive_row, 0, first_byte);
+    }
+    if (end_byte < (size_t)engine->drive_row_bytes) {
+        memset(drive_row + end_byte, 0, (size_t)engine->drive_row_bytes - end_byte);
     }
 }
 
@@ -690,6 +706,7 @@ static void render_row_from_transitions(squid_engine_t* engine, const squid_phas
                                         uint8_t* frame_buffer, squid_update_stats_t* stats) {
     const row_span_t* span = &engine->row_spans[row];
     uint8_t* drive_row = frame_buffer + (size_t)row * engine->drive_row_bytes;
+    zero_row_clean_margins(engine, drive_row, span);
     squid_render_transitions_span(tables, transition_row, drive_row,
                                 span->first_group * SQUID_RENDER_PIXEL_GROUP,
                                 span->end_group * SQUID_RENDER_PIXEL_GROUP);
@@ -801,6 +818,7 @@ static squid_err_t render_frame(squid_engine_t* engine, const squid_phase_tables
             image_row(engine, engine->glass_state, row) + span->first_group * GROUP_IMAGE_BYTES,
             drive_row + span->first_group * GROUP_DRIVE_BYTES, span_pixels);
         if (row_drives_something) {
+            zero_row_clean_margins(engine, drive_row, span);
             engine->frame_row_table[row] = drive_row;
         } else {
             stats->rows_sent_as_zero++;
@@ -819,7 +837,6 @@ static squid_err_t queue_frames(squid_engine_t* engine, const squid_waveform_pha
                               const uint8_t* target_image, bool drive_all_pixels,
                               const squid_frame_sink_t* sink, squid_update_stats_t* stats) {
     bool queueing = sink_queues_frames(sink);
-    clear_dirty_frame_rows(engine);
     for (int run_index = 0; run_index < engine->plan.run_count; run_index++) {
         const squid_phase_run_t* run = &engine->plan.runs[run_index];
         int buffer_index = run_index % engine->frame_buffer_count;

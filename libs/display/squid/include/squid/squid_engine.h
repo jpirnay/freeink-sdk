@@ -161,12 +161,12 @@ enum {
      * Start every transition's drive in the first frame, instead of where the
      * waveform table puts it. Tables line transitions up to finish together,
      * so a short one waits idle phases before its first push. Each pixel still
-     * gets exactly its table
-     * sequence, gaps inside it included; only the idle phases before its
-     * first push go. The update is as long as the longest sequence present,
-     * plus the table's trailing hold phases. Pixels then finish at different
-     * times during the update; the end state is the same. (Tables with
-     * per-phase times are refused; see squid_engine_update.)
+     * gets exactly its table sequence, gaps inside it included; only the idle
+     * phases before its first push and redundant trailing holds after the
+     * latest last push go (SQUID_ENGINE_DISCHARGE_FRAMES rewrites every pixel
+     * to 0 V at the end). Pixels then finish at different times during the
+     * update; the end state is the same. (Tables with per-phase times are
+     * refused; see squid_engine_update.)
      */
     SQUID_UPDATE_START_ALL_TRANSITIONS_AT_ONCE = 1u << 3,
     /**

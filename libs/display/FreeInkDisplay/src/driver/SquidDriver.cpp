@@ -72,8 +72,33 @@ void expand1BitToSquid4Bit(uint8_t* dst4bpp, const uint8_t* src1bpp, uint32_t wi
   }
 }
 
-// Overlay LSB (moreInk) and MSB-only (lessInk) 1-bpp masks onto SQUID 4-bpp buffer
-// (even pixel in low nibble, odd pixel in high nibble).
+// Fused single-pass 32-bit composition of 1-bpp B/W base + LSB/MSB AA masks into SQUID 4-bpp:
+// avoids a second 518 KB PSRAM walk and eliminates bytewise read-modify-writes.
+void composeBwAndGrayToSquid4Bit(uint8_t* dst4bpp, const uint8_t* src1bpp, const uint8_t* lsb, const uint8_t* msb,
+                                 uint32_t widthBytes, uint32_t height, uint8_t moreInk, uint8_t lessInk) {
+  auto* dst = reinterpret_cast<uint32_t*>(dst4bpp);
+  const uint32_t more = static_cast<uint32_t>(moreInk & 0x0Fu);
+  const uint32_t less = static_cast<uint32_t>(lessInk & 0x0Fu);
+  for (uint32_t n = widthBytes * height; n != 0; --n) {
+    const uint8_t bw = *src1bpp++;
+    const uint8_t l = *lsb++;
+    const uint8_t selected = static_cast<uint8_t>(l | *msb++);
+    uint32_t word = kSquidRails.entry[bw];
+    if (selected != 0) {
+      for (uint32_t px = 0; px < 8; ++px) {
+        const uint8_t bit = static_cast<uint8_t>(0x80u >> px);
+        if ((selected & bit) == 0) continue;
+        const uint32_t shift = px * 4u;
+        const uint32_t level = (l & bit) ? more : less;
+        word = (word & ~(0xFu << shift)) | (level << shift);
+      }
+    }
+    *dst++ = word;
+  }
+}
+
+// Overlay LSB (moreInk) and MSB-only (lessInk) 1-bpp masks onto an already-expanded SQUID 4-bpp buffer
+// (used by two-pass displayGrayscaleBase + displayGrayStart).
 void overlaySquidGray(uint8_t* dst4bpp, const uint8_t* lsb, const uint8_t* msb, uint32_t widthBytes, uint32_t height,
                       uint8_t moreInk, uint8_t lessInk) {
   const uint8_t more = static_cast<uint8_t>(moreInk & 0x0Fu);
@@ -138,6 +163,8 @@ const char* refreshName(squid_refresh_t r) {
       return "FAST(DU)";
     case SQUID_REFRESH_PARTIAL:
       return "PARTIAL(GC16)";
+    case SQUID_REFRESH_CLEAN:
+      return "CLEAN(GL16)";
     case SQUID_REFRESH_FULL:
       return "FULL(GC16)";
     case SQUID_REFRESH_CLEAR:
@@ -165,11 +192,15 @@ void squidWorkerTask(void* /*arg*/) {
       SQUID_LOG("update FAILED: req=%s err=%d dur=%luus", refreshName(req), static_cast<int>(err),
                 static_cast<unsigned long>(stats.duration_us));
     } else {
-      SQUID_LOG("update ok: mode=%s->%s frames=%d/%d dirty_rows=%d pwr=%lums total=%lums frame_avg=%luus late=%lu",
-                refreshName(req), refreshName(stats.refresh), stats.update.frames_rendered, stats.update.frames_scanned,
-                stats.update.dirty_rows, static_cast<unsigned long>(stats.power_on_us / 1000u),
-                static_cast<unsigned long>(stats.duration_us / 1000u),
-                static_cast<unsigned long>(stats.average_frame_us), static_cast<unsigned long>(stats.filler_frames));
+      SQUID_LOG(
+          "update ok: mode=%s->%s frames=%d/%d dirty_rows=%d pwr=%lums ana=%luus rnd=%luus(max=%luus) total=%lums "
+          "frame_avg=%luus late=%lu",
+          refreshName(req), refreshName(stats.refresh), stats.update.frames_rendered, stats.update.frames_scanned,
+          stats.update.dirty_rows, static_cast<unsigned long>(stats.power_on_us / 1000u),
+          static_cast<unsigned long>(stats.update.analysis_us),
+          static_cast<unsigned long>(stats.update.render_total_us),
+          static_cast<unsigned long>(stats.update.render_max_us), static_cast<unsigned long>(stats.duration_us / 1000u),
+          static_cast<unsigned long>(stats.average_frame_us), static_cast<unsigned long>(stats.filler_frames));
     }
 
     g_workerBusy.store(false, std::memory_order_release);
@@ -203,7 +234,7 @@ squid_refresh_t mapBwRefresh(RefreshMode mode) {
     case RefreshMode::Full:
       return SQUID_REFRESH_CLEAR;
     case RefreshMode::Half:
-      return SQUID_REFRESH_FULL;
+      return g_darkBackground ? SQUID_REFRESH_FULL : SQUID_REFRESH_CLEAN;
     case RefreshMode::Fast:
     default:
       return SQUID_REFRESH_FAST;
@@ -215,7 +246,7 @@ squid_refresh_t mapGrayRefresh(RefreshMode mode) {
     case RefreshMode::Full:
       return SQUID_REFRESH_CLEAR;
     case RefreshMode::Half:
-      return SQUID_REFRESH_FULL;
+      return g_darkBackground ? SQUID_REFRESH_FULL : SQUID_REFRESH_CLEAN;
     case RefreshMode::Fast:
     default:
       return SQUID_REFRESH_PARTIAL;
@@ -456,10 +487,9 @@ bool SquidDriver::displayGrayFrameStart(EpdBus& bus, const uint8_t* fb, RefreshM
   if (!fb || !g_front || !g_lsb || !g_msb || !g_display) return false;
   awaitWorker();
   g_baseStaged = false;
-  expand1BitToSquid4Bit(g_front, fb, g_wb, g_h);
   const uint8_t moreInk = g_darkBackground ? _cfg.darkModeGrayMoreInk : _cfg.grayDark;
   const uint8_t lessInk = g_darkBackground ? _cfg.darkModeGrayLessInk : _cfg.grayLight;
-  overlaySquidGray(g_front, g_lsb, g_msb, g_wb, g_h, moreInk, lessInk);
+  composeBwAndGrayToSquid4Bit(g_front, fb, g_lsb, g_msb, g_wb, g_h, moreInk, lessInk);
   return launchWorker(mapGrayRefresh(mode), turnOff, /*allowPartialFallback=*/false);
 #else
   (void)fb;

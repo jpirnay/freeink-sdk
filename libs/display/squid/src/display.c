@@ -13,6 +13,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "core/kernels.h"
 #include "esp32/timer_task.h"
 
 static const char* TAG = "squid_display";
@@ -39,6 +40,8 @@ static const char* TAG = "squid_display";
 #define PLAUSIBLE_MAX_CELSIUS 70
 
 #define BUFFER_ALIGNMENT 16
+/* The longest data cache line of the supported chips. */
+#define CACHE_LINE_BYTES_MAX 64
 
 struct squid_display {
     const squid_board_t* board;
@@ -173,6 +176,15 @@ static squid_err_t run_refresh(squid_display_t* display, const uint8_t* image, s
              * line up with: all transitions start at once. */
             return run_pass(display, image, waveforms->partial, SQUID_MODE_GC16,
                             SQUID_UPDATE_START_ALL_TRANSITIONS_AT_ONCE, stats);
+        case SQUID_REFRESH_CLEAN: {
+            squid_err_t result =
+                run_pass(display, image, waveforms->full, SQUID_MODE_GL16, SQUID_UPDATE_DRIVE_ALL_PIXELS, stats);
+            if (result == SQUID_ERR_NOT_FOUND) {
+                result =
+                    run_pass(display, image, waveforms->full, SQUID_MODE_GC16, SQUID_UPDATE_DRIVE_ALL_PIXELS, stats);
+            }
+            return result;
+        }
         case SQUID_REFRESH_FULL:
             return run_pass(display, image, waveforms->full, SQUID_MODE_GC16, SQUID_UPDATE_DRIVE_ALL_PIXELS,
                             stats);
@@ -309,16 +321,17 @@ squid_err_t squid_display_calibrate_vcom(squid_display_t* display, int* millivol
 
 /* ---- create / destroy ---- */
 
-#define CACHE_LINE_ALIGNMENT 64
+static uint8_t* allocate_image_memory(size_t bytes) {
+    return heap_caps_aligned_alloc(BUFFER_ALIGNMENT, bytes, MALLOC_CAP_SPIRAM);
+}
 
-static uint8_t* allocate_image_memory(size_t bytes, uint32_t extra_capabilities) {
-    uint8_t* memory = heap_caps_aligned_alloc(CACHE_LINE_ALIGNMENT, bytes, MALLOC_CAP_SPIRAM | extra_capabilities);
-    if (!memory && (extra_capabilities & MALLOC_CAP_DMA)) {
-        /* On the ESP32-S3 PSRAM is not tagged MALLOC_CAP_DMA, although AHB GDMA
-         * reads it directly when access_ext_mem is enabled. */
-        memory = heap_caps_aligned_alloc(CACHE_LINE_ALIGNMENT, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    }
-    return memory;
+static uint8_t* allocate_frame_memory(size_t bytes) {
+    uint8_t* memory = heap_caps_aligned_alloc(BUFFER_ALIGNMENT, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA);
+    if (memory) return memory;
+    /* Where the heap does not count PSRAM as DMA memory (ESP32-S3), ask for
+     * whole cache lines instead. */
+    size_t whole_lines = (bytes + CACHE_LINE_BYTES_MAX - 1) / CACHE_LINE_BYTES_MAX * CACHE_LINE_BYTES_MAX;
+    return heap_caps_aligned_alloc(CACHE_LINE_BYTES_MAX, whole_lines, MALLOC_CAP_SPIRAM);
 }
 
 static squid_err_t create_power(squid_display_t* display, const squid_display_config_t* config) {
@@ -337,11 +350,13 @@ static squid_err_t create_power(squid_display_t* display, const squid_display_co
 static squid_err_t create_engine(squid_display_t* display, int frame_buffer_count) {
     const squid_panel_timing_t* panel = display->board->panel;
     size_t pixels = (size_t)panel->width * panel->height;
-    display->glass_state = allocate_image_memory(display->image_bytes, 0);
-    display->transition_buffer = allocate_image_memory(pixels, 0);
-    display->frame_buffer = allocate_image_memory((size_t)frame_buffer_count * (pixels / 4), MALLOC_CAP_DMA);
+    const bool use_transitions = squid_vector_kernel_available();
+    display->glass_state = allocate_image_memory(display->image_bytes);
+    display->transition_buffer = use_transitions ? allocate_image_memory(pixels) : NULL;
+    display->frame_buffer = allocate_frame_memory((size_t)frame_buffer_count * (pixels / 4));
     display->white_row = heap_caps_aligned_alloc(BUFFER_ALIGNMENT, panel->width / 2u, MALLOC_CAP_8BIT);
-    if (!display->glass_state || !display->transition_buffer || !display->frame_buffer || !display->white_row) {
+    if (!display->glass_state || (use_transitions && !display->transition_buffer) || !display->frame_buffer ||
+        !display->white_row) {
         return SQUID_ERR_NO_MEM;
     }
     memset(display->white_row, SQUID_LEVEL_WHITE << 4 | SQUID_LEVEL_WHITE, panel->width / 2u);
@@ -349,7 +364,7 @@ static squid_err_t create_engine(squid_display_t* display, int frame_buffer_coun
         .width = panel->width,
         .height = panel->height,
         .packing = display->board->packing,
-        .use_transition_buffer = true,
+        .use_transition_buffer = use_transitions,
         .frame_buffer_count = frame_buffer_count,
         .glass_state_buffer = display->glass_state,
         .frame_buffer = display->frame_buffer,

@@ -41,7 +41,7 @@ class SquidDriver : public PanelDriver {
   // intermediate B/W flash, in both light and Dark Mode.
   GrayscaleCapabilities grayscaleCapabilities(GrayscaleMode mode = GrayscaleMode::Overlay) const override {
     if (mode != GrayscaleMode::Overlay) return {};
-    return {GrayscaleEncoding::OverlayMasks, GrayscaleBase::Combined, true, false, false};
+    return {GrayscaleEncoding::OverlayMasks, GrayscaleBase::Combined, true, false, true};
   }
   bool supportsGrayFrame() const override { return true; }
   bool invertsGrayFrame() const override { return true; }

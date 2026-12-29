@@ -50,6 +50,7 @@ typedef struct {
 typedef enum {
     SQUID_REFRESH_FAST,    /**< changed pixels, DU: black and white targets only */
     SQUID_REFRESH_PARTIAL, /**< changed pixels, GC16 */
+    SQUID_REFRESH_CLEAN,   /**< every pixel, GL16 (non-flashing white->white; falls back to GC16) */
     SQUID_REFRESH_FULL,    /**< every pixel, GC16 */
     SQUID_REFRESH_CLEAR,   /**< every pixel to white, then every pixel to the image */
 } squid_refresh_t;
