@@ -125,8 +125,18 @@ void disableGpsLora() {
   setPca9535PinMode(PCA9535_IO00_LORA_GPS_EN, OUTPUT);
 }
 
+// The expander keeps its outputs through a reset of the ESP32: after a crash in the middle of a refresh the panel is
+// still driven, with what its source driver took last. The display is created about a second later.
+static void cutPanelPower() {
+  constexpr uint8_t kPanelPower = (1u << (PCA9535_IO10_EP_OE - 8)) | (1u << (PCA9535_IO11_EP_MODE - 8)) |
+                                  (1u << (PCA9535_IO13_TPS_PWRUP - 8)) | (1u << (PCA9535_IO14_VCOM_CTRL - 8)) |
+                                  (1u << (PCA9535_IO15_TPS_WAKEUP - 8));
+  writePca9535Port1Bits(kPanelPower, 0);
+}
+
 void begin() {
   beginI2C();
+  cutPanelPower();
   pinMode(T5S3_BOOT_BTN, INPUT_PULLUP);
   if (T5S3_PCA9535_INT > 0) {
     pinMode(T5S3_PCA9535_INT, INPUT_PULLUP);

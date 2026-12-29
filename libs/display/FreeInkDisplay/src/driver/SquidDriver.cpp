@@ -279,11 +279,13 @@ bool loadSavedVcomMv(int* outMv) {
 void saveVcomMv(int mv) {
   if (mv < kMinPlausibleVcomMv || mv > kMaxPlausibleVcomMv) return;
   nvs_handle_t handle = 0;
-  if (nvs_open(kNvsNamespace, NVS_READWRITE, &handle) != ESP_OK) return;
-  if (nvs_set_i32(handle, kNvsKeyVcomMv, static_cast<int32_t>(mv)) == ESP_OK) {
-    nvs_commit(handle);
+  esp_err_t err = nvs_open(kNvsNamespace, NVS_READWRITE, &handle);
+  if (err == ESP_OK) {
+    err = nvs_set_i32(handle, kNvsKeyVcomMv, static_cast<int32_t>(mv));
+    if (err == ESP_OK) err = nvs_commit(handle);
+    nvs_close(handle);
   }
-  nvs_close(handle);
+  if (err != ESP_OK) SQUID_LOG("VCOM not saved (err=%d): the next start measures it again", static_cast<int>(err));
 }
 
 bool runAndPersistVcomCalibration() {
@@ -298,12 +300,26 @@ bool runAndPersistVcomCalibration() {
   }
   saveVcomMv(measuredMv);
   g_vcomCalibrated = true;
-  SQUID_LOG("VCOM calibrated and saved to NVS: -%d mV", measuredMv);
+  SQUID_LOG("VCOM calibrated: -%d mV", measuredMv);
   return true;
 }
 
+bool ensureWorker() {
+  if (g_workerTask) return true;
+  if (!g_jobReadySem) g_jobReadySem = xSemaphoreCreateBinary();
+  if (!g_jobDoneSem) g_jobDoneSem = xSemaphoreCreateBinary();
+  if (g_jobReadySem && g_jobDoneSem) {
+    const UBaseType_t prio = (configMAX_PRIORITIES > 6) ? 5 : (configMAX_PRIORITIES - 1);
+    if (xTaskCreate(squidWorkerTask, "squid_worker", 4096, nullptr, prio, &g_workerTask) != pdPASS) {
+      g_workerTask = nullptr;
+    }
+  }
+  if (!g_workerTask) SQUID_LOG("no memory for the worker task: refresh not shown");
+  return g_workerTask != nullptr;
+}
+
 bool ensureDisplay(const SquidPanelConfig& cfg) {
-  if (g_display) return g_workerTask != nullptr;
+  if (g_display) return ensureWorker();
   if (!g_front) return false;
   const size_t dmaBefore = heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
   const size_t psramBefore = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
@@ -331,12 +347,7 @@ bool ensureDisplay(const SquidPanelConfig& cfg) {
     return false;
   }
 
-  if (!g_jobReadySem) g_jobReadySem = xSemaphoreCreateBinary();
-  if (!g_jobDoneSem) g_jobDoneSem = xSemaphoreCreateBinary();
-  if (!g_workerTask && g_jobReadySem && g_jobDoneSem) {
-    const UBaseType_t prio = (configMAX_PRIORITIES > 6) ? 5 : (configMAX_PRIORITIES - 1);
-    xTaskCreate(squidWorkerTask, "squid_worker", 4096, nullptr, prio, &g_workerTask);
-  }
+  const bool workerReady = ensureWorker();
 
   const squid_scan_timing_t* timing = squid_display_timing(g_display);
   const size_t dmaAfter = heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
@@ -353,7 +364,7 @@ bool ensureDisplay(const SquidPanelConfig& cfg) {
   if (!g_vcomCalibrated && cfg.autoCalibrateVcomOnFirstBoot) {
     runAndPersistVcomCalibration();
   }
-  return g_workerTask != nullptr;
+  return workerReady;
 }
 
 // An 8-bit gray to one of the panel's 16 tone codes, `bayer` (0..15) dithering between neighbours: v = 17 * code
