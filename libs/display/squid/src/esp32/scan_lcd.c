@@ -18,6 +18,7 @@
  */
 #include <string.h>
 
+#include "esp32/frame_pass.h"
 #include "sdkconfig.h"
 #include "squid/squid_scan.h"
 
@@ -41,6 +42,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "hal/gdma_ll.h"
 #include "hal/lcd_hal.h"
 #include "hal/lcd_ll.h"
@@ -222,7 +224,9 @@ struct squid_scan {
 #if defined(SQUID_USE_SRAM_BOUNCE) && SQUID_USE_SRAM_BOUNCE
   dma_descriptor_t* bounce_descs;
   uint8_t* bounce_bufs[SQUID_BOUNCE_SLOTS];
-  const uint8_t** slot_rows; /* SQUID_SCAN_QUEUE_SLOTS * panel->height pointers in internal DRAM */
+  const uint8_t** slot_rows; /* SQUID_SCAN_QUEUE_SLOTS * panel_rows pointers in internal DRAM */
+  int panel_rows;            /* config.panel->height: the panel description itself is in flash */
+  squid_frame_pass_t pass;   /* what the pass over the playing frame drives */
   int bounce_lines;
   int bounce_refill_idx;
   int feed_line;
@@ -284,6 +288,7 @@ struct squid_scan {
   volatile uint32_t late_frames;
   volatile uint32_t missed_decisions;
   volatile uint32_t late_decisions;
+  volatile uint32_t repeated_frames;
 
   squid_scan_stats_t stats;
 };
@@ -381,6 +386,22 @@ FORCE_INLINE_ATTR void iram_copy_words(uint32_t* dst, const uint32_t* src, size_
   }
 }
 
+/*
+ * Whether flash and PSRAM can be read until the caller returns, from a task or
+ * an interrupt. ESP-IDF suspends the scheduler on both cores before it turns
+ * the cache off for a flash operation (cache_utils.c,
+ * spi_flash_disable_interrupts_caches_and_other_cpu). So a suspended scheduler
+ * means the cache may be off or about to go off; and while it is not suspended
+ * on this core, an operation started on the other core waits for a task here,
+ * which cannot run before an interrupt returns. Asking whether the cache is on
+ * would miss that case: it could go off in the middle of the copy.
+ */
+FORCE_INLINE_ATTR bool external_memory_stays_readable(void) {
+  return xTaskGetSchedulerState() != taskSCHEDULER_SUSPENDED;
+}
+
+/* Runs with the cache off too (see frame_pass.h): reads the rows only when
+ * squid_frame_pass_drives() says so, and nothing else outside internal RAM. */
 static void IRAM_ATTR fill_next_bounce_slot(squid_scan_t* scan, int bounce_idx) {
   uint8_t* dst = scan->bounce_bufs[bounce_idx];
   const size_t row_bytes = scan->row_bytes;
@@ -400,10 +421,12 @@ static void IRAM_ATTR fill_next_bounce_slot(squid_scan_t* scan, int bounce_idx) 
   const int lines_left = scan->data_line_count - scan->feed_line;
   const int chunk_lines = lines_left < scan->bounce_lines ? lines_left : scan->bounce_lines;
   const int lead = scan->leading_hold_lines;
-  const int panel_height = (int)scan->config.panel->height;
-  const int active_end = lead + panel_height;
+  const int active_end = lead + scan->panel_rows;
+  const bool has_rows = !scan->playing_hold && scan->feed_line + chunk_lines > lead && scan->feed_line < active_end;
+  const bool drives = has_rows && squid_frame_pass_drives(&scan->pass, scan->feed_line / scan->bounce_lines,
+                                                          external_memory_stays_readable());
   const uint8_t* const* active_rows =
-      scan->playing_hold ? NULL : &scan->slot_rows[(size_t)scan->playing_slot * (size_t)panel_height];
+      drives ? &scan->slot_rows[(size_t)scan->playing_slot * (size_t)scan->panel_rows] : NULL;
 
   for (int i = 0; i < chunk_lines; ++i) {
     const int line = scan->feed_line + i;
@@ -424,13 +447,19 @@ static void IRAM_ATTR fill_next_bounce_slot(squid_scan_t* scan, int bounce_idx) 
   scan->feed_line += chunk_lines;
   if (scan->feed_line >= scan->data_line_count) {
     scan->feed_line = 0;
+    const bool same_frame_again = squid_frame_pass_again(&scan->pass);
     const bool repeats_left =
         !scan->playing_hold && (scan->playing_repeats_started < scan->slot_repeats[scan->playing_slot]);
-    const uint32_t finished_at_vsync = repeats_left ? (scan->next_call - 1) : scan->next_call;
+    const uint32_t finished_at_vsync = same_frame_again || repeats_left ? (scan->next_call - 1) : scan->next_call;
     const uint32_t frame_num = scan->frames_fed;
     scan->frame_done_calls[frame_num & 3u] = finished_at_vsync;
     scan->frames_fed = frame_num + 1;
     scan->decisions++;
+    if (same_frame_again) {
+      scan->repeated_frames++;
+      return;
+    }
+    squid_frame_pass_begin(&scan->pass);
 
     const bool end_requested = __atomic_load_n(&scan->end_requested, __ATOMIC_ACQUIRE);
     const uint32_t calls_queued = __atomic_load_n(&scan->calls_queued, __ATOMIC_ACQUIRE);
@@ -958,11 +987,13 @@ static squid_err_t create_dma(squid_scan_t* scan) {
   scan->bounce_lines = (int)(DMA_ITEM_MAX_BYTES / scan->row_bytes);
   if (scan->bounce_lines > SQUID_BOUNCE_MAX_LINES) scan->bounce_lines = SQUID_BOUNCE_MAX_LINES;
   if (scan->bounce_lines < 1) return SQUID_ERR_ARG;
+  if (scan->data_line_count > SQUID_FRAME_PASS_MAX_PARTS * scan->bounce_lines) return SQUID_ERR_ARG;
+  scan->panel_rows = scan->config.panel->height;
 
   const size_t bounce_bytes = (size_t)scan->bounce_lines * scan->row_bytes;
   scan->bounce_descs = heap_caps_aligned_calloc(4, SQUID_BOUNCE_SLOTS, sizeof(*scan->bounce_descs),
                                                 MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
-  scan->slot_rows = heap_caps_calloc((size_t)SQUID_SCAN_QUEUE_SLOTS * (size_t)scan->config.panel->height,
+  scan->slot_rows = heap_caps_calloc((size_t)SQUID_SCAN_QUEUE_SLOTS * (size_t)scan->panel_rows,
                                      sizeof(*scan->slot_rows), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   if (!scan->bounce_descs || !scan->slot_rows) return SQUID_ERR_NO_MEM;
 
@@ -1304,6 +1335,7 @@ static void record_stream_stats(squid_scan_t* scan) {
   stats->late_frames = scan->late_frames;
   stats->missed_decisions = scan->missed_decisions;
   stats->late_decisions = scan->late_decisions;
+  stats->repeated_frames = scan->repeated_frames;
   stats->last_stream_frames = scan->stream_frames;
   stats->last_stream_shortest_frame_us = scan->stream_frames > 1 ? scan->shortest_frame_us : 0;
   stats->last_stream_longest_frame_us = scan->longest_frame_us;
@@ -1337,7 +1369,8 @@ static void start_stream_if_stopped(squid_scan_t* scan) {
 /*
  * Waits for the interrupts to report progress, for at most twice the time
  * the frames still queued take (plus a margin). On a timeout the stream is
- * stopped.
+ * stopped, unless frames were scanned again meanwhile: flash writes hold the
+ * scan up for as long as they last, and it goes on by itself.
  */
 static squid_err_t wait_for_progress(squid_scan_t* scan) {
   uint32_t frames_left = 1; /* the frame playing, or a filler */
@@ -1346,7 +1379,11 @@ static squid_err_t wait_for_progress(squid_scan_t* scan) {
   }
   uint32_t nominal_ms = (uint32_t)(((uint64_t)scan->timing.frame_us * frames_left) / 1000u);
   TickType_t timeout = pdMS_TO_TICKS(2u * nominal_ms + SCAN_TIMEOUT_MARGIN_MS);
-  if (xSemaphoreTake(scan->progress, timeout) == pdTRUE) return SQUID_OK;
+  uint32_t repeated_frames;
+  do {
+    repeated_frames = scan->repeated_frames;
+    if (xSemaphoreTake(scan->progress, timeout) == pdTRUE) return SQUID_OK;
+  } while (scan->repeated_frames != repeated_frames);
   ESP_LOGE(TAG, "scan stalled: %u calls pending, %u frames into the stream", (unsigned)pending_calls(scan),
            (unsigned)scan->stream_frames);
   abort_stream(scan);
@@ -1388,6 +1425,7 @@ static void start_stream(squid_scan_t* scan) {
   scan->bounce_refill_idx = 0;
   scan->frames_fed = 0;
   scan->stop_after_frame = UINT32_MAX;
+  squid_frame_pass_begin(&scan->pass);
   for (int i = 0; i < SQUID_BOUNCE_SLOTS; ++i) {
     scan->bounce_descs[i].next = &scan->bounce_descs[(i + 1) % SQUID_BOUNCE_SLOTS];
     fill_next_bounce_slot(scan, i);

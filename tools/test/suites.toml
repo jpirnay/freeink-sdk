@@ -114,6 +114,11 @@ id = "FreeInkDisplay:uc8279c-a4"
 cmd = ["python", "libs/display/FreeInkDisplay/test/host/run_uc8279c_a4.py"]
 expect = "PASS: A4 FAST cadence"
 
+[[suite]]
+id = "squid"
+cmd = ["python", "libs/display/squid/test/host/run.py"]
+expect = "squid frame passes PASS"
+
 # --- font ---
 
 [[suite]]

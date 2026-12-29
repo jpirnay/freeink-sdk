@@ -115,6 +115,9 @@ typedef struct {
      * frame's list (should stay 0): the frame after was played, and booked,
      * as a filler. Counted in late_frames too. */
     uint32_t late_decisions;
+    /** Frames scanned again because a flash write kept some of their rows from
+     * being read. No drive is lost; each one delays the update by a frame. */
+    uint32_t repeated_frames;
     uint32_t last_scan_us;     /**< duration of the last squid_scan_queue_frame call, waiting included */
     uint32_t last_prepare_us;  /**< part of it spent on cache write-back and DMA list setup */
     /** The last stream, measured between frame-end interrupts. */

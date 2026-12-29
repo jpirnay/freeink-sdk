@@ -63,6 +63,7 @@ typedef struct {
     uint32_t power_on_us;        /**< part of duration_us spent powering up */
     uint32_t duration_us;        /**< the whole call */
     uint32_t filler_frames;      /**< see squid_scan_stats_t.late_frames */
+    uint32_t repeated_frames;    /**< see squid_scan_stats_t.repeated_frames */
     uint32_t average_frame_us;   /**< of the last pass */
 } squid_display_stats_t;
 

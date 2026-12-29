@@ -247,6 +247,7 @@ squid_err_t squid_display_update(squid_display_t* display, const uint8_t* image,
 
     squid_scan_get_stats(display->scan, &scan_after);
     stats.filler_frames = scan_after.late_frames - scan_before.late_frames;
+    stats.repeated_frames = scan_after.repeated_frames - scan_before.repeated_frames;
     stats.average_frame_us = scan_after.last_stream_average_frame_us;
     if (stats_out) *stats_out = stats;
     return result;
