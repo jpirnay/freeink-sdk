@@ -1246,6 +1246,8 @@ bool FreeInkDisplay::supportsGrayFrame() const {
 
 bool FreeInkDisplay::invertsGrayFrame() const { return _driver && _driver->invertsGrayFrame(); }
 
+bool FreeInkDisplay::picturesWantFull() const { return _driver && _driver->picturesWantFull(); }
+
 bool FreeInkDisplay::supportsOnePassText() const { return _driver && _driver->supportsOnePassText(); }
 
 void FreeInkDisplay::setOnePassText(const bool on) {

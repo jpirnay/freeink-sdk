@@ -302,6 +302,11 @@ class PanelDriver {
   // displayGrayFrameStart() returns, so the facade can turn the host's frame back at once. Everyone
   // else answers false, and the facade sends their frames B/W while inverted.
   virtual bool invertsGrayFrame() const { return false; }
+
+  // Whether a new frame with a picture or a large gray area, dithered or from the plane pair, wants RefreshMode::Full.
+  // True where a Fast takes each pixel straight from its old level to the new one, so that the frame before shows
+  // through such areas, and a Full empties the glass first and is still short (SQUID: about 1.05 s against 0.55 s).
+  virtual bool picturesWantFull() const { return false; }
   // One-pass text: this panel can put a text page and its grays up in one waveform. Only the
   // host decides when: setOnePassText(true) makes supportsGrayFrame() answer for the frames
   // that follow, and copyGrayscale* stage instead of upload, so a host sets it around a page

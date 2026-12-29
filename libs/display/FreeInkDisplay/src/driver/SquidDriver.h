@@ -45,6 +45,7 @@ class SquidDriver : public PanelDriver {
   }
   bool supportsGrayFrame() const override { return true; }
   bool invertsGrayFrame() const override { return true; }
+  bool picturesWantFull() const override { return true; }
   void setBackgroundHint(bool darkBackground) override;
   bool displayGrayFrameStart(EpdBus& bus, const uint8_t* fb, RefreshMode mode, bool turnOff) override;
   void displayGrayFrame(EpdBus& bus, const uint8_t* fb, RefreshMode mode, bool turnOff) override;
