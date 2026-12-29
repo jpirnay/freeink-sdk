@@ -637,11 +637,9 @@ bool SquidDriver::displayGray8Canvas(EpdBus& bus, RefreshMode mode, bool turnOff
     }
   }
 
-  // SQUID's 2D GC16 table drives every pixel from its tracked glass_state to its exact 4-bit
-  // target in a single pass (~625 ms), matching LgfxEpdDriver's single clean-bank push without
-  // an unnecessary extra white-clear pass.
-  (void)mode;
-  if (launchWorker(SQUID_REFRESH_FULL, turnOff, /*allowPartialFallback=*/false)) {
+  // The app asks for FULL: white first, then the picture. Straight from the old screen its text shows through dark and
+  // middle grays, and smooth shading gets rings. About 1.05 s at 24 C.
+  if (launchWorker(mapGrayRefresh(mode), turnOff, /*allowPartialFallback=*/false)) {
     awaitWorker();
     return g_lastFrameShown.load(std::memory_order_acquire);
   }
