@@ -42,16 +42,24 @@
 #define GROUP_IMAGE_BYTES (SQUID_RENDER_PIXEL_GROUP / 2)
 #define GROUP_DRIVE_BYTES (SQUID_RENDER_PIXEL_GROUP / 4)
 
-/* SQUID_UPDATE_DARKEN_ERASED_EDGES: how far from an erased pixel, in rows and
- * columns, and how many rows are in reach of one row. */
+/* SQUID_UPDATE_DARKEN_ERASED_EDGES and SQUID_UPDATE_LIGHTEN_ERASED_EDGES: how far
+ * from an erased pixel, in rows and columns, and how many rows are in reach of
+ * one row. */
 #define EDGE_PIXELS 2
 #define EDGE_ROWS (2 * EDGE_PIXELS + 1)
-#define EDGE_SHARE_GC16 3 /* an edge gets the last 1/n of the white -> black drive */
-#define EDGE_SHARE_DU 7
-/* The transition index that stands for "black, next to an erased pixel" in such
- * an update: 14 -> 1, which text on black does not make. An update that does
- * make it is analyzed again without the edges. */
-#define EDGE_TRANSITION 0x1E
+/* An edge gets the end of the drive an erased pixel gets: as many frames as 1/n
+ * of what that pushes on balance. (Below 24 C, black -> white in GC16 begins
+ * with pushes toward black.) Measured on an ED047TC2 at 24 C: on white fewer
+ * frames do as well as on black, and leave less behind in the panel. */
+#define EDGE_SHARE_GC16_ON_BLACK 3
+#define EDGE_SHARE_DU_ON_BLACK 7
+#define EDGE_SHARE_GC16_ON_WHITE 4
+#define EDGE_SHARE_DU_ON_WHITE 8
+/* What turns the transition of a background pixel that stays (0 for black, 0xFF
+ * for white) into the index that stands for "next to an erased pixel" in such an
+ * update: 14 -> 1 on black, 1 -> 14 on white, which text does not make. An update
+ * that does make it is analyzed again without the edges. */
+#define EDGE_TRANSITION_BITS 0x1E
 
 /* Per-row result of the analysis pass. Groups are 8-pixel groups. */
 typedef struct {
@@ -131,10 +139,11 @@ struct squid_engine {
 
     /* With a transition buffer, one bit per pixel each: the last EDGE_ROWS rows
      * compared, set within EDGE_PIXELS columns of an erased pixel, and the
-     * pixels of the row being finished that get EDGE_TRANSITION. Only the words
+     * pixels of the row being finished within reach of one. Only the words
      * in the ranges beside them are filled. */
     uint32_t* edge_rows;
     word_range_t edge_row_words[EDGE_ROWS];
+    uint32_t edge_background; /* the level edges belong to, in all 8 pixels of an image word */
     uint32_t* edge_pixels;
     word_range_t edge_pixel_words;
 
@@ -576,9 +585,13 @@ static bool row_is_dirty(const squid_engine_t* engine, int row) {
     return engine->row_spans[row].end_group > engine->row_spans[row].first_group;
 }
 
-/* The lowest bit of each pixel of an 8-pixel group of an image, set where the pixel is not black. */
-static uint32_t pixels_not_black(uint32_t image_word) {
-    uint32_t bits = image_word | (image_word >> 2);
+static uint8_t edge_transition(const squid_engine_t* engine) {
+    return (uint8_t)engine->edge_background ^ EDGE_TRANSITION_BITS;
+}
+
+/* The lowest bit of each pixel of an 8-pixel group, set where the pixel is not 0. */
+static uint32_t pixels_not_zero(uint32_t pixels) {
+    uint32_t bits = pixels | (pixels >> 2);
     return (bits | (bits >> 1)) & 0x11111111u;
 }
 
@@ -589,8 +602,24 @@ static uint32_t one_bit_per_pixel(uint32_t bits) {
     return (bits | (bits >> 12)) & 0xFFu;
 }
 
+/* The pixels of `drawn` in a group of the target row (without its background) that
+ * have background left and right of them: the dots of a dithered gray. Text and
+ * lines have none but where they are one pixel wide. */
+static uint32_t single_dots(const squid_engine_t* engine, const uint8_t* target_row, int group, uint32_t drawn) {
+    uint32_t here = pixels_not_zero(load_word(target_row + group * GROUP_IMAGE_BYTES) ^ engine->edge_background);
+    uint32_t beside = here << 4 | here >> 4;
+    if (group > 0) {
+        beside |= pixels_not_zero(load_word(target_row + (group - 1) * GROUP_IMAGE_BYTES) ^ engine->edge_background) >> 28;
+    }
+    if (group + 1 < engine->width / SQUID_RENDER_PIXEL_GROUP) {
+        beside |= pixels_not_zero(load_word(target_row + (group + 1) * GROUP_IMAGE_BYTES) ^ engine->edge_background) << 28;
+    }
+    return drawn & ~beside;
+}
+
 /* Fills the place of `row` in edge_rows: a bit per pixel, set within
- * EDGE_PIXELS columns of a pixel of the row that turns black. */
+ * EDGE_PIXELS columns of a pixel of the row that turns into background, or of a
+ * new single dot. */
 static void find_erased_edges(squid_engine_t* engine, const uint8_t* target_image, int row) {
     word_range_t* words = &engine->edge_row_words[row % EDGE_ROWS];
     words->first = words->end = 0;
@@ -604,15 +633,19 @@ static void find_erased_edges(squid_engine_t* engine, const uint8_t* target_imag
     memset(edges + first_word, 0, (size_t)(end_word - first_word) * sizeof(*edges));
     const uint8_t* target_row = target_image_row(engine, target_image, row);
     const uint8_t* glass_row = image_row(engine, engine->glass_state, row);
+    const uint32_t background = engine->edge_background; /* background pixels become 0 */
     bool any = false;
     for (int group = span->first_group; group < span->end_group; group++) {
-        uint32_t glass_word = load_word(glass_row + group * GROUP_IMAGE_BYTES);
-        if (!glass_word) continue; /* all black already: most of a dark page */
-        uint32_t target_word = load_word(target_row + group * GROUP_IMAGE_BYTES);
+        uint32_t glass_word = load_word(glass_row + group * GROUP_IMAGE_BYTES) ^ background;
+        uint32_t target_word = load_word(target_row + group * GROUP_IMAGE_BYTES) ^ background;
         if (target_word == glass_word) continue;
-        uint32_t erased = pixels_not_black(glass_word) & ~pixels_not_black(target_word);
-        if (!erased) continue;
-        edges[group / 4] |= one_bit_per_pixel(erased) << (group % 4 * 8);
+        uint32_t before_pixels = pixels_not_zero(glass_word);
+        uint32_t after_pixels = pixels_not_zero(target_word);
+        uint32_t sources = before_pixels & ~after_pixels;
+        uint32_t drawn = after_pixels & ~before_pixels;
+        if (drawn) sources |= single_dots(engine, target_row, group, drawn);
+        if (!sources) continue;
+        edges[group / 4] |= one_bit_per_pixel(sources) << (group % 4 * 8);
         any = true;
     }
     if (!any) return;
@@ -634,72 +667,70 @@ static void find_erased_edges(squid_engine_t* engine, const uint8_t* target_imag
 }
 
 /*
- * Sets edge_pixels to the black pixels of `row` that stay black next to an
- * erased pixel, when edge_rows has all rows in reach, and widens the row's span
- * to them. Returns false when there are none.
+ * Sets edge_pixels to the pixels of `row` within reach of an erased one, when
+ * edge_rows has all rows in reach, and widens the row's span to them. Returns
+ * false when there are none.
  */
-static bool find_edge_pixels(squid_engine_t* engine, const uint8_t* target_image, const group_area_t* area, int row) {
-    word_range_t words = {engine->width / 32, 0};
+static bool find_edge_pixels(squid_engine_t* engine, const group_area_t* area, int row) {
+    word_range_t words = {0, 0};
     for (int near_row = 0; near_row < EDGE_ROWS; near_row++) {
-        const word_range_t* near_words = &engine->edge_row_words[near_row];
-        if (near_words->first == near_words->end) continue;
-        if (near_words->first < words.first) words.first = near_words->first;
-        if (near_words->end > words.end) words.end = near_words->end;
+        const word_range_t* near = &engine->edge_row_words[near_row];
+        if (near->first == near->end) continue;
+        if (words.first == words.end || near->first < words.first) words.first = near->first;
+        if (near->end > words.end) words.end = near->end;
     }
-    if (words.first >= words.end) return false;
+    if (words.first == words.end) return false;
     memset(engine->edge_pixels + words.first, 0, (size_t)(words.end - words.first) * sizeof(*engine->edge_pixels));
     for (int near_row = 0; near_row < EDGE_ROWS; near_row++) {
         const uint32_t* edges = engine->edge_rows + near_row * (engine->width / 32);
-        const word_range_t* near_words = &engine->edge_row_words[near_row];
-        for (int word = near_words->first; word < near_words->end; word++) engine->edge_pixels[word] |= edges[word];
+        const word_range_t* near = &engine->edge_row_words[near_row];
+        for (int word = near->first; word < near->end; word++) engine->edge_pixels[word] |= edges[word];
     }
-    engine->edge_pixel_words = words;
 
-    const uint8_t* target_row = target_image_row(engine, target_image, row);
-    const uint8_t* glass_row = image_row(engine, engine->glass_state, row);
-    int first_group = -1;
-    int last_group = -1;
-    for (int word = words.first; word < words.end; word++) {
-        uint32_t edges = engine->edge_pixels[word];
-        uint32_t black = 0;
-        for (int group = word * 4; edges; group++, edges >>= 8) {
-            uint32_t pixels = edges & 0xFFu;
-            if (!pixels || group < area->first_group || group >= area->end_group) continue;
-            uint32_t either_image = load_word(target_row + group * GROUP_IMAGE_BYTES) |
-                                    load_word(glass_row + group * GROUP_IMAGE_BYTES);
-            pixels &= ~one_bit_per_pixel(pixels_not_black(either_image));
-            if (!pixels) continue;
-            black |= pixels << (group % 4 * 8);
-            if (first_group < 0) first_group = group;
-            last_group = group;
-        }
-        engine->edge_pixels[word] = black;
+    /* Only inside the area, whose ends can be within a word. */
+    if (words.first < area->first_group / 4) words.first = area->first_group / 4;
+    if (words.end > (area->end_group + 3) / 4) words.end = (area->end_group + 3) / 4;
+    if (words.first >= words.end) return false;
+    if (words.first == area->first_group / 4) engine->edge_pixels[words.first] &= ~0u << (area->first_group % 4 * 8);
+    if (area->end_group % 4 && words.end - 1 == area->end_group / 4) {
+        engine->edge_pixels[words.end - 1] &= ~(~0u << (area->end_group % 4 * 8));
     }
-    if (first_group < 0) return false;
+    while (words.first < words.end && !engine->edge_pixels[words.first]) words.first++;
+    while (words.first < words.end && !engine->edge_pixels[words.end - 1]) words.end--;
+    engine->edge_pixel_words = words;
+    if (words.first == words.end) return false;
+    int first_group = words.first * 4 + __builtin_ctz(engine->edge_pixels[words.first]) / 8;
+    int end_group = words.end * 4 - __builtin_clz(engine->edge_pixels[words.end - 1]) / 8;
     row_span_t* span = &engine->row_spans[row];
     if (!row_is_dirty(engine, row)) {
-        span->first_group = (uint16_t)first_group;
-        span->end_group = (uint16_t)(last_group + 1);
-    } else {
-        if (first_group < span->first_group) span->first_group = (uint16_t)first_group;
-        if (last_group >= span->end_group) span->end_group = (uint16_t)(last_group + 1);
+        *span = (row_span_t){(uint16_t)first_group, (uint16_t)end_group};
+        return true;
     }
+    if (first_group < span->first_group) span->first_group = (uint16_t)first_group;
+    if (end_group > span->end_group) span->end_group = (uint16_t)end_group;
     return true;
 }
 
-/* Gives the pixels of edge_pixels EDGE_TRANSITION. Black that stays black is
- * transition 0, so setting bits is enough. */
-static void mark_edge_pixels(squid_engine_t* engine, int row) {
+/* Gives those pixels of edge_pixels edge_transition() that are background and stay
+ * it: their transition is 0 on black, 0xFF on white. Returns false when none are. */
+static bool mark_edge_pixels(squid_engine_t* engine, int row) {
     uint8_t* transition_row = engine->transition_buffer + (size_t)row * engine->width;
+    const uint32_t background = engine->edge_background;
+    uint32_t any = 0;
     for (int word = engine->edge_pixel_words.first; word < engine->edge_pixel_words.end; word++) {
         uint8_t* four_pixels = transition_row + word * 32;
         for (uint32_t pixels = engine->edge_pixels[word]; pixels; pixels >>= 4, four_pixels += 4) {
             if (!(pixels & 0xFu)) continue;
+            uint32_t transitions = load_word(four_pixels);
+            uint32_t others = transitions ^ background; /* a byte of 0: a background pixel that stays */
+            uint32_t staying = ~(((others & 0x7F7F7F7Fu) + 0x7F7F7F7Fu) | others) >> 7;
             /* The product puts bit n of the four at bit 8 * n. */
-            uint32_t marks = ((pixels & 0xFu) * 0x00204081u & 0x01010101u) * EDGE_TRANSITION;
-            store_word(four_pixels, load_word(four_pixels) | marks);
+            uint32_t marks = (pixels & 0xFu) * 0x00204081u & staying & 0x01010101u;
+            any |= marks;
+            store_word(four_pixels, transitions ^ marks * EDGE_TRANSITION_BITS);
         }
     }
+    return any != 0;
 }
 
 /*
@@ -710,7 +741,7 @@ static void mark_edge_pixels(squid_engine_t* engine, int row) {
 static void finish_row(squid_engine_t* engine, const uint8_t* target_image, const group_area_t* area, int row,
                        bool drive_all_pixels, squid_transition_set_t* transitions_present, bool* erased_edges) {
     const row_span_t changed = engine->row_spans[row];
-    const bool has_edges = erased_edges && find_edge_pixels(engine, target_image, area, row);
+    const bool has_edges = erased_edges && find_edge_pixels(engine, area, row);
     if (!row_is_dirty(engine, row)) return;
     build_row_transitions(engine, target_image, row);
 
@@ -726,8 +757,11 @@ static void finish_row(squid_engine_t* engine, const uint8_t* target_image, cons
         squid_transition_set_clear(row_transitions);
     }
     if (!has_edges) return;
-    mark_edge_pixels(engine, row);
-    squid_transition_set_add(row_transitions, EDGE_TRANSITION);
+    if (!mark_edge_pixels(engine, row)) {
+        engine->row_spans[row] = changed;
+        return;
+    }
+    squid_transition_set_add(row_transitions, edge_transition(engine));
     *erased_edges = true;
 }
 
@@ -737,9 +771,10 @@ static void finish_row(squid_engine_t* engine, const uint8_t* target_image, cons
  * Rows outside the area get an empty span. Returns the dirty-row count.
  *
  * `erased_edges` (NULL: not wanted) also marks the pixels of
- * SQUID_UPDATE_DARKEN_ERASED_EDGES: each row is finished as soon as the rows
- * below it that are in reach are compared, while it is still in the cache.
- * It receives whether there are any; EDGE_TRANSITION is in
+ * SQUID_UPDATE_DARKEN_ERASED_EDGES or SQUID_UPDATE_LIGHTEN_ERASED_EDGES: each
+ * row is finished as soon as the rows below it that are in reach are compared,
+ * while it is still in the cache.
+ * It receives whether there are any; edge_transition() is in
  * `transitions_present` only when a pixel of the image makes it.
  */
 static int analyze_rows(squid_engine_t* engine, const uint8_t* target_image,
@@ -805,8 +840,9 @@ static bool reserve_rescheduled_phases(squid_engine_t* engine, int phase_count) 
  * trailing hold phases after the latest last push are omitted because
  * render_and_scan() appends SQUID_ENGINE_DISCHARGE_FRAMES (0 V) at the end of
  * every update. Transitions not present are all hold.
- * With `edge_share` (0: no erased edges), EDGE_TRANSITION gets the last
- * 1/edge_share of white -> black, at the time an erased pixel gets it.
+ * With `edge_share` (0: no erased edges), edge_transition() gets the end of the
+ * drive from the other of black and white to the background, 1/edge_share as many
+ * frames as that pushes on balance, at the time an erased pixel gets it.
  * Returns `source` unchanged when it has per-phase times, nothing in
  * `present` is driven, or the table cannot be allocated.
  */
@@ -816,24 +852,32 @@ static const squid_waveform_phases_t* reschedule_to_start_at_once(squid_engine_t
                                                                 int edge_share) {
     if (source->phase_times) return source; /* refused before this; kept for safety */
     const int phase_count = source->phases;
+    const uint8_t background = (uint8_t)(engine->edge_background & 0xFu);
     int first_push[256];
     int erase_length = 0;
+    int edge_length = 0;
     int sequence_length_max = 0;
     for (int transition = 0; transition < 256; transition++) {
         first_push[transition] = -1;
-        const bool edge = edge_share && transition == EDGE_TRANSITION;
+        const bool edge = edge_share && transition == edge_transition(engine);
         if (!edge && !squid_transition_set_contains(present, (uint8_t)transition)) continue;
-        uint8_t target_level = edge ? SQUID_LEVEL_BLACK : squid_transition_target((uint8_t)transition);
-        uint8_t current_level = edge ? SQUID_LEVEL_WHITE : squid_transition_current((uint8_t)transition);
+        uint8_t target_level = edge ? background : squid_transition_target((uint8_t)transition);
+        uint8_t current_level = edge ? background ^ 0xFu : squid_transition_current((uint8_t)transition);
         int last_push = -1;
+        int pushes_toward_white = 0;
         for (int phase = 0; phase < phase_count; phase++) {
-            if (squid_waveform_drive_code(source, phase, current_level, target_level) == SQUID_DRIVE_HOLD) continue;
+            const uint8_t code = squid_waveform_drive_code(source, phase, current_level, target_level);
+            if (code == SQUID_DRIVE_HOLD) continue;
             if (first_push[transition] < 0) first_push[transition] = phase;
             last_push = phase;
+            pushes_toward_white += code == SQUID_DRIVE_TOWARD_WHITE ? 1 : -1;
         }
         if (last_push < 0) continue;
         int sequence_length = last_push - first_push[transition] + 1;
-        if (edge) erase_length = sequence_length;
+        if (edge) {
+            erase_length = sequence_length;
+            edge_length = abs(pushes_toward_white) / edge_share;
+        }
         if (sequence_length > sequence_length_max) sequence_length_max = sequence_length;
     }
     if (sequence_length_max == 0) return source;
@@ -847,13 +891,13 @@ static const squid_waveform_phases_t* reschedule_to_start_at_once(squid_engine_t
         uint8_t target_level = squid_transition_target((uint8_t)transition);
         uint8_t current_level = squid_transition_current((uint8_t)transition);
         int shift = 6 - 2 * (current_level % 4);
-        const bool edge = edge_share && transition == EDGE_TRANSITION;
-        const int first_new_phase = edge ? erase_length - erase_length / edge_share : 0;
+        const bool edge = edge_share && transition == edge_transition(engine);
+        const int first_new_phase = edge ? erase_length - edge_length : 0;
         for (int phase = first_push[transition] + first_new_phase; phase < phase_count; phase++) {
             int new_phase = phase - first_push[transition];
             if (new_phase >= new_phase_count) break;
-            uint8_t code = squid_waveform_drive_code(source, phase, edge ? SQUID_LEVEL_WHITE : current_level,
-                                                     edge ? SQUID_LEVEL_BLACK : target_level);
+            uint8_t code = squid_waveform_drive_code(source, phase, edge ? background ^ 0xFu : current_level,
+                                                     edge ? background : target_level);
             luts[(size_t)new_phase * 64 + target_level * 4 + current_level / 4] |= (uint8_t)(code << shift);
         }
     }
@@ -1347,15 +1391,18 @@ squid_err_t squid_engine_update(squid_engine_t* engine, const squid_update_reque
     int64_t analysis_start_us = engine_now_us(engine);
     /* Edges need the rescheduled table, which is this update's own; its memory
      * comes first, for the table in flash cannot replace it once edges are marked. */
-    const unsigned edge_flags = SQUID_UPDATE_DARKEN_ERASED_EDGES | SQUID_UPDATE_START_ALL_TRANSITIONS_AT_ONCE;
-    const bool want_edges = (request->flags & edge_flags) == edge_flags && !drive_all_pixels &&
+    const unsigned edge_flags = SQUID_UPDATE_DARKEN_ERASED_EDGES | SQUID_UPDATE_LIGHTEN_ERASED_EDGES;
+    engine->edge_background = request->flags & SQUID_UPDATE_LIGHTEN_ERASED_EDGES ? 0xFFFFFFFFu : 0;
+    const uint8_t background = (uint8_t)(engine->edge_background & 0xFu);
+    const bool want_edges = (request->flags & edge_flags) &&
+                            (request->flags & SQUID_UPDATE_START_ALL_TRANSITIONS_AT_ONCE) && !drive_all_pixels &&
                             engine->transition_buffer &&
-                            transition_is_driven(phases, SQUID_LEVEL_WHITE, SQUID_LEVEL_BLACK) &&
+                            transition_is_driven(phases, background ^ 0xFu, background) &&
                             reserve_rescheduled_phases(engine, stats.waveform_phases);
     bool erased_edges = false;
     stats.dirty_rows = analyze_rows(engine, request->target_image, &area, drive_all_pixels,
                                     &transitions_present, want_edges ? &erased_edges : NULL);
-    if (erased_edges && squid_transition_set_contains(&transitions_present, EDGE_TRANSITION)) {
+    if (erased_edges && squid_transition_set_contains(&transitions_present, edge_transition(engine))) {
         erased_edges = false;
         stats.dirty_rows = analyze_rows(engine, request->target_image, &area, drive_all_pixels,
                                         &transitions_present, NULL);
@@ -1369,11 +1416,13 @@ squid_err_t squid_engine_update(squid_engine_t* engine, const squid_update_reque
             return SQUID_ERR_NOT_FOUND;
         }
         if (request->flags & SQUID_UPDATE_START_ALL_TRANSITIONS_AT_ONCE) {
-            const int edge_share = request->mode == SQUID_MODE_DU ? EDGE_SHARE_DU : EDGE_SHARE_GC16;
+            const bool du = request->mode == SQUID_MODE_DU;
+            const int edge_share = background ? (du ? EDGE_SHARE_DU_ON_WHITE : EDGE_SHARE_GC16_ON_WHITE)
+                                              : (du ? EDGE_SHARE_DU_ON_BLACK : EDGE_SHARE_GC16_ON_BLACK);
             phases = reschedule_to_start_at_once(engine, phases, &transitions_present, erased_edges ? edge_share : 0);
             if (phases == &engine->rescheduled_phases) stats.rescheduled_phases = phases->phases;
         }
-        if (erased_edges) squid_transition_set_add(&transitions_present, EDGE_TRANSITION);
+        if (erased_edges) squid_transition_set_add(&transitions_present, edge_transition(engine));
         squid_err_t plan_result = plan_frames(engine, phases, &transitions_present, request->flags);
         if (plan_result != SQUID_OK) {
             if (stats_out) *stats_out = stats; /* nothing was scanned */

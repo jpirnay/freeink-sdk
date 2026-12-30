@@ -39,10 +39,10 @@ static const char* TAG = "squid_display";
 #define PLAUSIBLE_MIN_CELSIUS (-20)
 #define PLAUSIBLE_MAX_CELSIUS 70
 
-/* The rest after darkened edges: 500 ms at 85 Hz, in pieces of this many frames. */
+/* The rest after driven edges: 500 ms at 85 Hz, in pieces of this many frames. */
 #define REST_FRAMES 43
 #define REST_STEP_FRAMES 4
-/* So many updates in a row may darken edges without one. Not a measured limit. */
+/* So many updates in a row may drive edges without one. Not a measured limit. */
 #define UPDATES_WITHOUT_REST_MAX 10
 
 #define BUFFER_ALIGNMENT 16
@@ -69,7 +69,7 @@ struct squid_display {
     uint8_t* transition_buffer;
     uint8_t* clear_row;         /* target of a clearing pass, 4 bits per pixel */
     bool black_background;      /* squid_display_set_background() */
-    int updates_without_rest;   /* updates that darkened edges since the last whole rest */
+    int updates_without_rest;   /* updates that drove edges since the last whole rest */
 
     bool needs_full;  /* the next update drives every pixel */
     bool needs_clear; /* the panel shows an unknown image: the next update is a CLEAR, through white */
@@ -200,16 +200,18 @@ static squid_err_t run_pass(squid_display_t* display, const uint8_t* image, cons
 static squid_err_t run_refresh(squid_display_t* display, const uint8_t* image, squid_refresh_t refresh,
                                squid_update_stats_t* stats) {
     const squid_display_waveforms_t* waveforms = &display->waveforms;
-    const unsigned erased_edges = SQUID_UPDATE_START_ALL_TRANSITIONS_AT_ONCE | SQUID_UPDATE_DARKEN_ERASED_EDGES;
-    const bool darken_edges = display->black_background && display->updates_without_rest < UPDATES_WITHOUT_REST_MAX;
+    const unsigned erased_edges =
+        SQUID_UPDATE_START_ALL_TRANSITIONS_AT_ONCE |
+        (display->black_background ? SQUID_UPDATE_DARKEN_ERASED_EDGES : SQUID_UPDATE_LIGHTEN_ERASED_EDGES);
+    const bool drive_edges = display->updates_without_rest < UPDATES_WITHOUT_REST_MAX;
     switch (refresh) {
         case SQUID_REFRESH_FAST:
-            return run_pass(display, image, waveforms->fast, SQUID_MODE_DU, darken_edges ? erased_edges : 0, stats);
+            return run_pass(display, image, waveforms->fast, SQUID_MODE_DU, drive_edges ? erased_edges : 0, stats);
         case SQUID_REFRESH_PARTIAL:
             /* Unchanged pixels are left alone, so delayed starts have nothing to
              * line up with: all transitions start at once. */
             return run_pass(display, image, waveforms->partial, SQUID_MODE_GC16,
-                            darken_edges ? erased_edges : SQUID_UPDATE_START_ALL_TRANSITIONS_AT_ONCE, stats);
+                            drive_edges ? erased_edges : SQUID_UPDATE_START_ALL_TRANSITIONS_AT_ONCE, stats);
         case SQUID_REFRESH_FULL:
             return run_pass(display, image, waveforms->full, SQUID_MODE_GC16, SQUID_UPDATE_DRIVE_ALL_PIXELS,
                             stats);

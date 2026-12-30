@@ -197,7 +197,7 @@ void squidWorkerTask(void* /*arg*/) {
       err = squid_display_update(g_display, g_front, req, &stats);
     }
     g_lastFrameShown.store(err == SQUID_OK, std::memory_order_release);
-    // After darkened edges in Dark Mode the panel rests for half a second. The page is there, so nobody waits for that.
+    // After driven edges the panel rests for half a second. The page is there, so nobody waits for that.
     const bool turnOffLater = g_jobTurnOff && stats.update.erased_edges_driven;
     if (g_jobTurnOff && !turnOffLater) {
       squid_display_power_off(g_display);
