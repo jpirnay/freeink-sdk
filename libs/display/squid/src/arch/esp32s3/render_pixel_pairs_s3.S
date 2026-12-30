@@ -1,10 +1,11 @@
 /*
  * SQUID: pixel pair kernel for the ESP32-S3. Contract: src/core/simd.h.
+ * The ESP32-S31 has none yet.
  * SPDX-License-Identifier: MIT
  */
 #include "../../core/simd.h"
 
-#if SQUID_USE_SIMD && defined(CONFIG_IDF_TARGET_ESP32S3) && CONFIG_IDF_TARGET_ESP32S3
+#if SQUID_USE_SIMD && CONFIG_IDF_TARGET_ESP32S3
     .text
     .align 4
     .global squid_simd_render_pixel_pairs

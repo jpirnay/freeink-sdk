@@ -25,6 +25,7 @@ set(SQUID_CORE_SOURCES
 # One folder per chip; each file is empty on the other chips.
 set(SQUID_SIMD_SOURCES
     src/arch/esp32s3/build_transitions_s3.S
+    src/arch/esp32s3/render_pixel_pairs_s3.S
     src/arch/esp32s3/render_transitions_s3.S
     src/arch/esp32s31/build_transitions_s31.S
     src/arch/esp32s31/render_transitions_s31.S
@@ -35,6 +36,10 @@ set(SQUID_WAVEFORM_SOURCES
     third_party/metalio_waveforms/src/my_waveform.c
     third_party/metalio_waveforms/src/my_waveform_trim.c
 )
+
+# The tables of one panel from epdiy's (LGPL-3.0). Not in the host libraries: its
+# tables have the same names as those in epdiy_tables.c.
+set(SQUID_ED047TC2_SOURCES src/waveforms/ed047tc2_tables.c)
 
 # epdiy's tables (LGPL-3.0): host tests and tools only. An application that
 # wants them compiles this file itself.
@@ -53,13 +58,16 @@ set(SQUID_DEVICE_SOURCES
     src/power/tps65185_i2c.c
     src/power/tps65185_power.c
     src/esp32/scan_lcd.c
+    src/esp32/scan_feed_direct.c
+    src/esp32/scan_feed_bounce.c
     src/esp32/dma_copier.c
     src/esp32/timer_task.c
 )
 
 if(ESP_PLATFORM)
     idf_component_register(
-        SRCS ${SQUID_CORE_SOURCES} ${SQUID_SIMD_SOURCES} ${SQUID_WAVEFORM_SOURCES} ${SQUID_DEVICE_SOURCES}
+        SRCS ${SQUID_CORE_SOURCES} ${SQUID_SIMD_SOURCES} ${SQUID_WAVEFORM_SOURCES} ${SQUID_ED047TC2_SOURCES}
+             ${SQUID_DEVICE_SOURCES}
         INCLUDE_DIRS ${SQUID_PUBLIC_INCLUDE_DIRS}
         # squid_tps65185_i2c.h includes driver/i2c_master.h.
         REQUIRES esp_driver_i2c

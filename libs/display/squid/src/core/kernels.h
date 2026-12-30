@@ -158,7 +158,7 @@ void squid_render_transitions_span(const squid_phase_tables_t* tables, const uin
  * image alone then gives a pixel's transition, so a frame is rendered from its
  * 4-bit rows, two pixels per lookup: half the bytes of a transition buffer.
  * That matters where the buffer is in PSRAM and reading it takes longer than
- * the lookups (on the ESP32-S3 14.1 ms against 8.4 ms for 960 x 540).
+ * the lookups.
  * ---------------------------------------------------------------------------
  */
 
@@ -169,28 +169,28 @@ typedef struct {
     uint32_t gather_entry[2][256];
 } squid_pixel_pair_tables_t;
 
-/** Builds the tables for one phase from its lookup. Every pixel's target level
+/** Build the tables for one phase from its lookup. Every pixel's target level
  * (with `level_is_target`) or else its current level is `level`. */
 void squid_pixel_pair_tables_build(squid_pixel_pair_tables_t* tables, const squid_phase_lookup_t* lookup,
-                                 squid_code_packing_t packing, uint8_t level, bool level_is_target);
+                                   squid_code_packing_t packing, uint8_t level, bool level_is_target);
 
 /** Plain C: `width` pixels (multiple of 4) of a 4-bit image -> packed codes. */
 void squid_render_pixel_pairs_scalar(const squid_pixel_pair_tables_t* tables, const uint8_t* image_row,
-                                   uint8_t* drive_row, int width);
+                                     uint8_t* drive_row, int width);
 
 /** Vector version: block_count blocks of 32 pixels. `image_row` must be 16-byte
- * aligned and `drive_row` 8-byte aligned. Without the kernel it runs the plain
- * C version. */
+ * aligned and `drive_row` 8-byte aligned. Runs the plain C version when the
+ * chip has no such kernel. */
 void squid_render_pixel_pairs_vector(const squid_pixel_pair_tables_t* tables, const uint8_t* image_row,
-                                   uint8_t* drive_row, int block_count);
+                                     uint8_t* drive_row, int block_count);
 
-/** True when this build has the assembly version. */
+/** True when squid_render_pixel_pairs_vector runs an assembly kernel. */
 bool squid_pixel_pair_kernel_available(void);
 
-/** Renders pixels [first_pixel, end_pixel) of one row (both multiples of 8)
- * with the fastest kernel for these buffers; both point at pixel 0. */
+/** Render pixels [first_pixel, end_pixel) of one row (both multiples of 8) with
+ * the fastest kernel for these buffers. Both point at pixel 0 of the row. */
 void squid_render_pixel_pairs_span(const squid_pixel_pair_tables_t* tables, const uint8_t* image_row,
-                                 uint8_t* drive_row, int first_pixel, int end_pixel);
+                                   uint8_t* drive_row, int first_pixel, int end_pixel);
 
 /** True when two transition sets share any transition. */
 static inline bool squid_transition_sets_intersect(const squid_transition_set_t* first,

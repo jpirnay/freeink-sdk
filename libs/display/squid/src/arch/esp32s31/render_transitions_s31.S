@@ -5,7 +5,7 @@
  */
 #include "../../core/simd.h"
 
-#if SQUID_USE_SIMD && defined(CONFIG_IDF_TARGET_ESP32S31) && CONFIG_IDF_TARGET_ESP32S31
+#if SQUID_USE_SIMD && CONFIG_IDF_TARGET_ESP32S31
     .text
     .balign 4
     .global squid_simd_render_transitions

@@ -1,20 +1,22 @@
 /** @file
  * SQUID: hardware scan backend (ESP-IDF only).
  *
- * Sends frames of drive rows to a raw-parallel panel with almost no CPU work:
- * queueing a frame writes its row addresses into one of three DMA lists and
- * returns; the hardware scans the queued frames back to back (see
- * squid_scan_queue_frame).
+ * Sends frames of drive rows to a raw-parallel panel with little CPU work:
+ * queueing a frame writes down its row addresses and returns; the hardware
+ * scans the queued frames back to back (see squid_scan_queue_frame).
  *
- * Peripheral mapping (ESP32-S31):
+ * Peripheral mapping:
  *
  *   LCD_CAM in RGB mode    pixel clock -> XCL    HSYNC -> XLE
  *                          DE -> XSTL            VSYNC -> SPV
  *                          D0..D7 -> source data
- *   GDMA                   three slot lists, one item per line, each pointing
+ *   GDMA, ESP32-S31        three slot lists, one item per line, each pointing
  *                          at a drive row, and one all-hold list; an
  *                          interrupt 90 % into each frame links the list
  *                          playing to the next (itself for a repeat)
+ *   GDMA, ESP32-S3         a ring of three blocks of up to 16 lines in internal
+ *                          RAM; an interrupt at the end of each block copies
+ *                          the rows for it that come two blocks later
  *   MCPWM timer            CKV; restarted by every XLE rising edge, so it
  *                          cannot drift from the lines
  *
@@ -89,8 +91,11 @@ typedef struct {
     uint8_t latch_offset_clocks;
 
     /**
-     * Set when drive rows may live in PSRAM. The DMA is then allowed to read
-     * external memory; rows in internal RAM work either way.
+     * Set when drive rows may live in PSRAM; rows in internal RAM work either
+     * way. On the ESP32-S31 the DMA is then allowed to read external memory. On
+     * the ESP32-S3 the rows then hold while a flash write keeps PSRAM from being
+     * read. It must be set there for rows in PSRAM: without it the interrupt
+     * reads them during the write as well, and the chip crashes.
      */
     bool rows_may_be_in_external_memory;
 } squid_scan_config_t;
@@ -100,12 +105,14 @@ typedef struct {
     uint32_t scans;            /**< frames queued (squid_scan_queue_frame calls, also via squid_scan_frame) */
     uint32_t streams;          /**< streams ended by squid_scan_finish */
     uint32_t frames_scanned;   /**< frames sent, repeats and filler frames included */
-    uint32_t underruns;        /**< LCD FIFO underruns seen (should stay 0; each fails its stream) */
+    /** LCD FIFO underruns seen, or on the ESP32-S3 rows copied too late (should
+     * stay 0; each fails its stream). */
+    uint32_t underruns;
     uint32_t timeouts;         /**< streams stopped because frames did not finish in time */
     /**
      * All-hold filler frames: the next frame was not queued by the decision
-     * point (90 % into the frame before), or the decision itself came too
-     * late. Each one delays the update by a frame but keeps the frame period
+     * point (90 % into the frame before, on the ESP32-S3 at most 48 lines before
+     * its end), or the decision itself came too late. Each one delays the update by a frame but keeps the frame period
      * exact.
      */
     uint32_t late_frames;
@@ -115,25 +122,20 @@ typedef struct {
      * frame's list (should stay 0): the frame after was played, and booked,
      * as a filler. Counted in late_frames too. */
     uint32_t late_decisions;
-    /** Frames scanned again because a flash write kept some of their rows from
-     * being read. No drive is lost; each one delays the update by a frame. */
+    /** ESP32-S3: frames scanned again, because some of their rows could not be
+     * read: during a flash write, or while the scheduler was suspended on the
+     * interrupt's core. No drive is lost; each one delays the update by a frame. */
     uint32_t repeated_frames;
-    /** Streams stopped because an interrupt was held up until the DMA had read
-     * a bounce slot that was not refilled yet (ESP32-S3; should stay 0). Each
-     * fails its stream, as an underrun does. */
-    uint32_t late_refills;
-    /** Interrupts that came late enough to find two slots to refill, in time.
-     * Harmless; how often shows how close the scan is to a late refill. */
-    uint32_t caught_up_refills;
     uint32_t last_scan_us;     /**< duration of the last squid_scan_queue_frame call, waiting included */
-    uint32_t last_prepare_us;  /**< part of it spent on cache write-back and DMA list setup */
+    uint32_t last_prepare_us;  /**< part of it spent on taking over the rows (and, on the S31, on cache write-back) */
     /** The last stream, measured between frame-end interrupts. */
     uint32_t last_stream_frames;            /**< frame-end interrupts in the last stream */
     uint32_t last_stream_shortest_frame_us; /**< shortest time between two frame ends */
     uint32_t last_stream_longest_frame_us;  /**< longest time between two frame ends */
     uint32_t last_stream_average_frame_us; /**< first to last frame end, over the frames between */
-    /** Longest time between two refills (ESP32-S3). A slot lasts about 350 us at
-     * 960 pixels and 20 MHz; from about 690 us on, rows are lost. */
+    /** ESP32-S3: longest time between two copies of rows. With 960 pixels at
+     * 20 MHz it is 350 to 400 us when nothing holds the interrupt up, and rows are
+     * lost from about 1050 us (three blocks). */
     uint32_t last_stream_longest_refill_gap_us;
     int64_t last_stream_start_us; /**< esp_timer time when the last stream started */
 } squid_scan_stats_t;
@@ -155,7 +157,7 @@ void squid_scan_destroy(squid_scan_t* scan);
 /** The timing the hardware was programmed with (achieved pixel clock etc.). */
 const squid_scan_timing_t* squid_scan_get_timing(const squid_scan_t* scan);
 
-/** Most squid_scan_queue_frame() calls queued at once (one DMA list each). */
+/** Most squid_scan_queue_frame() calls queued at once. */
 #define SQUID_SCAN_QUEUE_SLOTS 3
 
 /**
@@ -170,15 +172,16 @@ const squid_scan_timing_t* squid_scan_get_timing(const squid_scan_t* scan);
  * 8-bit bus and 4-byte aligned; rows may repeat, e.g. one shared all-hold
  * row) and returns once they are queued. A stopped stream starts when the
  * queue is full, when someone waits (squid_scan_wait_until_pending,
- * squid_scan_finish), or earlier when the engine asks for it through
- * squid_scan_sink() (squid_frame_sink_t.start).
+ * squid_scan_finish), or earlier when an engine that draws into
+ * squid_scan_sink() can keep ahead of it.
  * The pointer table is only read during the call; the row data must stay
  * unchanged until the frames have been scanned. At most
  * SQUID_SCAN_QUEUE_SLOTS calls are queued at a time: the call waits for a slot.
  *
- * Once running, a frame queued later than 90 % into the frame before it
- * misses that frame's end: an all-hold frame is scanned in between
- * (see squid_scan_stats_t.late_frames).
+ * Once running, a frame queued later than 90 % into the frame before it (on
+ * the ESP32-S3: later than 48 lines before the end of that frame) may miss that
+ * frame's end: an all-hold frame is then scanned in between (see
+ * squid_scan_stats_t.late_frames).
  *
  * squid_scan_wait_until_pending returns once at most `pending_calls_allowed`
  * queued calls have not been scanned yet. squid_scan_finish ends the stream:
@@ -187,11 +190,11 @@ const squid_scan_timing_t* squid_scan_get_timing(const squid_scan_t* scan);
  *
  * SQUID_ERR_TIMING: frames did not finish in time (the scan was stopped), or
  * the LCD FIFO ran empty during the stream because row data came too slowly, or
- * (ESP32-S3) a bounce slot was refilled too late, which also stops the stream.
- * After either the panel has received wrong data and shows neither the old
- * image nor the new one. squid_scan_wait_until_pending and squid_scan_finish
- * report it, whichever comes first; squid_scan_queue_frame still accepts frames,
- * so a last all-hold frame can go out, and squid_scan_finish still ends the stream.
+ * rows were copied too late (ESP32-S3; the rest of the stream then holds).
+ * After either the panel has received wrong data and shows neither the
+ * old image nor the new one. squid_scan_wait_until_pending and
+ * squid_scan_finish report it; squid_scan_queue_frame still accepts frames, so
+ * a last all-hold frame can go out, and squid_scan_finish still ends the stream.
  */
 squid_err_t squid_scan_queue_frame(squid_scan_t* scan, const uint8_t* const* rows, int row_count,
                                int repeat_count);

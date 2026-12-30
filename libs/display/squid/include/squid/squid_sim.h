@@ -54,6 +54,7 @@ squid_err_t squid_sim_panel_scan_frame(void* panel, const uint8_t* const* drive_
 
 /** A frame sink that feeds the given simulated panel. */
 static inline squid_frame_sink_t squid_sim_panel_sink(squid_sim_panel_t* panel) {
+    /* Every member named: C++ warns about those left out. */
     squid_frame_sink_t sink = {
         .context = panel,
         .scan_frame = squid_sim_panel_scan_frame,
@@ -61,6 +62,7 @@ static inline squid_frame_sink_t squid_sim_panel_sink(squid_sim_panel_t* panel) 
         .finish = NULL,
         .start = NULL,
         .frame_us = 0,
+        .queue_lead_us = 0,
     };
     return sink;
 }

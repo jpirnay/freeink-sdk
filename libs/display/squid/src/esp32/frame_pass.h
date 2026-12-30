@@ -1,16 +1,17 @@
 /*
- * SQUID: which parts of a frame one pass over the panel drives.
+ * SQUID: which rows of a frame one pass over the panel drives.
  *
- * Rows live in PSRAM, which cannot be read while a flash write or erase has
- * the cache switched off. The scan cannot wait for that: a part (the rows of
- * one bounce slot) that cannot be read holds in this pass (0 V), and the frame
- * is scanned again for the parts left out. Every row is driven once for every
- * frame queued, however often the flash gets in the way; the update takes
- * longer. On the glass the pauses do nothing to text, but dark and middle grays
- * come out lighter, as after any hold frames between drive frames: by 12 to 16 %
- * of black to white after 80 to 90 extra passes on an ED047TC2.
+ * On the ESP32-S3 the rows are in PSRAM, which cannot be read while a flash
+ * write or erase has the cache switched off. The scan cannot wait for that.
+ * Rows that cannot be read hold in this pass (0 V), and the frame is scanned
+ * again for the rows left out. So every row is driven once for every frame
+ * queued, however often the flash gets in the way; the update takes longer.
  *
- * No hardware in here, so the host tests it (test/host).
+ * What the pauses do to the image was measured on an ED047TC2: nothing to
+ * text. Dark and middle grey levels come out lighter, by 12 to 16 % of black to
+ * white after 80 to 90 extra passes in one update.
+ *
+ * No hardware in here, so the host tests it (test/test_scan_feed.c).
  *
  * SPDX-License-Identifier: MIT
  */
@@ -19,39 +20,41 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define SQUID_FRAME_PASS_WORDS 8
-#define SQUID_FRAME_PASS_MAX_PARTS (SQUID_FRAME_PASS_WORDS * 32)
+#include "bounce_ring.h"
 
+#define SQUID_FRAME_PASS_WORDS 64
+#define SQUID_FRAME_PASS_MAX_ROWS (SQUID_FRAME_PASS_WORDS * 32)
+
+/** What is still owed of the frame playing. */
 typedef struct {
-  uint32_t driven[SQUID_FRAME_PASS_WORDS]; /* a bit per part, over all passes of this frame */
-  bool part_left_out;                      /* in this pass */
+    uint32_t driven[SQUID_FRAME_PASS_WORDS]; /**< a bit per row, over all passes of this frame */
+    bool row_left_out;                       /**< in this pass */
 } squid_frame_pass_t;
 
-/* In an interrupt that runs while the cache is off: always inlined into it. */
-#define SQUID_FRAME_PASS_INLINE static inline __attribute__((always_inline))
-
-/* The first pass over a new frame. */
-SQUID_FRAME_PASS_INLINE void squid_frame_pass_begin(squid_frame_pass_t* pass) {
-  for (int word = 0; word < SQUID_FRAME_PASS_WORDS; word++) pass->driven[word] = 0;
-  pass->part_left_out = false;
+/** The first pass over a new frame. */
+SQUID_ALWAYS_INLINE void squid_frame_pass_begin(squid_frame_pass_t* pass) {
+    for (int word = 0; word < SQUID_FRAME_PASS_WORDS; word++) pass->driven[word] = 0;
+    pass->row_left_out = false;
 }
 
-/* Whether to drive `part` now; it holds otherwise. `readable`: its rows can be read. */
-SQUID_FRAME_PASS_INLINE bool squid_frame_pass_drives(squid_frame_pass_t* pass, int part, bool readable) {
-  uint32_t* word = &pass->driven[part / 32];
-  const uint32_t bit = 1u << (part % 32);
-  if (*word & bit) return false;
-  if (!readable) {
-    pass->part_left_out = true;
-    return false;
-  }
-  *word |= bit;
-  return true;
+/** Whether to drive `row` in this pass; it holds otherwise. `readable`: the row
+ * can be read now. Call it once per row and pass. */
+SQUID_ALWAYS_INLINE bool squid_frame_pass_drives(squid_frame_pass_t* pass, int row, bool readable) {
+    uint32_t* word = &pass->driven[row / 32];
+    uint32_t bit = 1u << (row % 32);
+    if (*word & bit) return false;
+    if (!readable) {
+        pass->row_left_out = true;
+        return false;
+    }
+    *word |= bit;
+    return true;
 }
 
-/* At the end of a pass: true when the same frame needs another one, which is then set up. */
-SQUID_FRAME_PASS_INLINE bool squid_frame_pass_again(squid_frame_pass_t* pass) {
-  const bool again = pass->part_left_out;
-  pass->part_left_out = false;
-  return again;
+/** At the end of a pass: true when the same frame needs another one, which is
+ * then set up. */
+SQUID_ALWAYS_INLINE bool squid_frame_pass_end(squid_frame_pass_t* pass) {
+    bool again = pass->row_left_out;
+    pass->row_left_out = false;
+    return again;
 }

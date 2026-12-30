@@ -13,7 +13,6 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
-#include "core/kernels.h"
 #include "esp32/timer_task.h"
 
 static const char* TAG = "squid_display";
@@ -35,7 +34,7 @@ static const char* TAG = "squid_display";
 
 #define DEFAULT_TEMPERATURE_CELSIUS 25
 #define TEMPERATURE_REFRESH_US 60000000
-#define TEMPERATURE_RETRY_US 5000000 /* after a read that failed */
+#define TEMPERATURE_RETRY_US 5000000 /* after a reading that failed */
 /* Readings outside this range are taken as a bus or sensor error. */
 #define PLAUSIBLE_MIN_CELSIUS (-20)
 #define PLAUSIBLE_MAX_CELSIUS 70
@@ -68,8 +67,9 @@ struct squid_display {
     bool needs_full;  /* the next update drives every pixel */
     bool needs_clear; /* the panel shows an unknown image: the next update is a CLEAR, through white */
 
+    int temperature_celsius;    /* the last good reading; before one, the default */
     int64_t temperature_due_us; /* when to read it again */
-    int temperature_celsius;    /* the last one that was read, before that the default */
+    bool temperature_failing;   /* logged */
     uint32_t temperature_us;    /* what reading it took in this update */
     int64_t scan_start_us;      /* when the first frame of this update started, 0 before that */
 };
@@ -93,12 +93,18 @@ static squid_err_t power_off_locked(squid_display_t* display) {
     return result;
 }
 
+/* False when a held panel has lost its rails. */
+static bool power_holds(const squid_display_t* display) {
+    const squid_power_ops_t* power = &display->power;
+    return !power->check_power || power->check_power(power->context) == SQUID_OK;
+}
+
 /* Rails and VCOM up, outputs enabled: from the hold, or by a full power-up. */
 static squid_err_t power_on_locked(squid_display_t* display) {
     const squid_power_ops_t* power = &display->power;
     esp_timer_stop(display->power_off_timer);
-    if (display->powered && ((power->check_power && power->check_power(power->context) != SQUID_OK) ||
-                             power->set_vcom_enabled(power->context, true) != SQUID_OK)) {
+    if (display->powered &&
+        (!power_holds(display) || power->set_vcom_enabled(power->context, true) != SQUID_OK)) {
         ESP_LOGE(TAG, "panel power lost since the last update");
         display->powered = false;
     }
@@ -122,7 +128,7 @@ static squid_err_t power_on_locked(squid_display_t* display) {
  * or the drive failed. */
 static void hold_or_power_off_locked(squid_display_t* display, bool succeeded) {
     const squid_power_ops_t* power = &display->power;
-    /* Outputs that stay on must not meet held rails. */
+    /* Outputs that may still be on must not stay on held rails. */
     if (power->set_output_enable(power->context, false) != SQUID_OK) succeeded = false;
     if (succeeded && display->power_hold_ms && power->set_vcom_enabled &&
         power->set_vcom_enabled(power->context, false) == SQUID_OK &&
@@ -143,24 +149,25 @@ static void power_off_timer_fired(void* context) {
 
 /* ---- updates ---- */
 
-/* The temperature to choose waveform tables for, read again now and then. A read
- * that fails keeps the last good value and is tried again soon: with the default
- * in its place a cold panel would get the drive of a warm one for a minute. */
+/* The temperature to choose waveform tables for, read again now and then. A
+ * reading that fails keeps the last good one and is tried again soon: with the
+ * default in its place, a cold panel would get a warm one's drive for a minute. */
 static int panel_temperature(squid_display_t* display) {
     const squid_board_t* board = display->board;
     int64_t now_us = esp_timer_get_time();
     if (!board->read_temperature || now_us < display->temperature_due_us) return display->temperature_celsius;
     int celsius = 0;
     squid_err_t result = board->read_temperature(board->context, &celsius);
-    if (result == SQUID_OK && celsius >= PLAUSIBLE_MIN_CELSIUS && celsius <= PLAUSIBLE_MAX_CELSIUS) {
+    bool good = result == SQUID_OK && celsius >= PLAUSIBLE_MIN_CELSIUS && celsius <= PLAUSIBLE_MAX_CELSIUS;
+    if (good) {
         display->temperature_celsius = celsius;
-        display->temperature_due_us = now_us + TEMPERATURE_REFRESH_US;
-    } else {
-        ESP_LOGE(TAG, "temperature not read (result %d, value %d): still using %d C", (int)result, celsius,
+    } else if (!display->temperature_failing) {
+        ESP_LOGE(TAG, "temperature not read (result %d, value %d): using %d C, trying again", (int)result, celsius,
                  display->temperature_celsius);
-        display->temperature_due_us = now_us + TEMPERATURE_RETRY_US;
     }
+    display->temperature_failing = !good;
     display->temperature_us = (uint32_t)(esp_timer_get_time() - now_us);
+    display->temperature_due_us = now_us + (good ? TEMPERATURE_REFRESH_US : TEMPERATURE_RETRY_US);
     return display->temperature_celsius;
 }
 
@@ -174,7 +181,7 @@ static squid_err_t run_pass(squid_display_t* display, const uint8_t* image, cons
         .temperature_celsius = panel_temperature(display),
         .flags = flags,
     };
-    const squid_err_t result = squid_engine_update(display->engine, &request, &sink, stats);
+    squid_err_t result = squid_engine_update(display->engine, &request, &sink, stats);
     if (!display->scan_start_us && stats->frames_scanned > 0) {
         squid_scan_stats_t scan_stats;
         squid_scan_get_stats(display->scan, &scan_stats);
@@ -186,25 +193,17 @@ static squid_err_t run_pass(squid_display_t* display, const uint8_t* image, cons
 static squid_err_t run_refresh(squid_display_t* display, const uint8_t* image, squid_refresh_t refresh,
                                squid_update_stats_t* stats) {
     const squid_display_waveforms_t* waveforms = &display->waveforms;
-    const unsigned changes_only = SQUID_UPDATE_START_ALL_TRANSITIONS_AT_ONCE |
-                                  (display->black_background ? SQUID_UPDATE_DARKEN_ERASED_EDGES : 0u);
+    const unsigned erased_edges = SQUID_UPDATE_START_ALL_TRANSITIONS_AT_ONCE | SQUID_UPDATE_DARKEN_ERASED_EDGES;
     switch (refresh) {
         case SQUID_REFRESH_FAST:
-            return run_pass(display, image, waveforms->fast, SQUID_MODE_DU, display->black_background ? changes_only : 0u,
+            return run_pass(display, image, waveforms->fast, SQUID_MODE_DU, display->black_background ? erased_edges : 0,
                             stats);
         case SQUID_REFRESH_PARTIAL:
             /* Unchanged pixels are left alone, so delayed starts have nothing to
              * line up with: all transitions start at once. */
-            return run_pass(display, image, waveforms->partial, SQUID_MODE_GC16, changes_only, stats);
-        case SQUID_REFRESH_CLEAN: {
-            squid_err_t result =
-                run_pass(display, image, waveforms->full, SQUID_MODE_GL16, SQUID_UPDATE_DRIVE_ALL_PIXELS, stats);
-            if (result == SQUID_ERR_NOT_FOUND) {
-                result =
-                    run_pass(display, image, waveforms->full, SQUID_MODE_GC16, SQUID_UPDATE_DRIVE_ALL_PIXELS, stats);
-            }
-            return result;
-        }
+            return run_pass(display, image, waveforms->partial, SQUID_MODE_GC16,
+                            display->black_background ? erased_edges : SQUID_UPDATE_START_ALL_TRANSITIONS_AT_ONCE,
+                            stats);
         case SQUID_REFRESH_FULL:
             return run_pass(display, image, waveforms->full, SQUID_MODE_GC16, SQUID_UPDATE_DRIVE_ALL_PIXELS,
                             stats);
@@ -213,18 +212,15 @@ static squid_err_t run_refresh(squid_display_t* display, const uint8_t* image, s
              * before, through white 0.3 to 1.2 % (an ED047TC2 at 24 C, text under
              * grays). An unknown image through white: where it is black and the
              * engine takes it for white, black would be driven darker still. */
-            const bool to_black = !display->needs_clear;
-            const uint8_t level = to_black ? SQUID_LEVEL_BLACK : SQUID_LEVEL_WHITE;
+            uint8_t level = display->needs_clear ? SQUID_LEVEL_WHITE : SQUID_LEVEL_BLACK;
             memset(display->clear_row, level << 4 | level, display->board->panel->width / 2u);
             squid_err_t result =
                 run_pass(display, display->clear_row, waveforms->full, SQUID_MODE_GC16,
                          SQUID_UPDATE_DRIVE_ALL_PIXELS | SQUID_UPDATE_TARGET_IS_ONE_ROW, stats);
             if (result != SQUID_OK) return result;
             squid_update_stats_t clearing = *stats;
-            /* Every pixel again, also those that stay at the background: after the
-             * first pass alone the image before still shows there (on a black
-             * background 0.5 to 0.9 %, after the second 0.1 %). */
-            result = run_pass(display, image, waveforms->full, SQUID_MODE_GC16, SQUID_UPDATE_DRIVE_ALL_PIXELS, stats);
+            result = run_pass(display, image, waveforms->full, SQUID_MODE_GC16, SQUID_UPDATE_DRIVE_ALL_PIXELS,
+                              stats);
             stats->frames_scanned += clearing.frames_scanned;
             stats->frames_rendered += clearing.frames_rendered;
             if (stats->render_max_us < clearing.render_max_us) stats->render_max_us = clearing.render_max_us;
@@ -269,12 +265,11 @@ squid_err_t squid_display_update(squid_display_t* display, const uint8_t* image,
         if (result == SQUID_OK) {
             display->needs_full = false;
             display->needs_clear = false;
-        } else if (stats.update.frames_scanned > 0) {
-            /* Part of the waveform reached the panel: it shows neither image, and
-             * a FULL drives every pixel from the level it is believed to have. */
-            display->needs_clear = true;
         } else if (!refused) {
-            display->needs_full = true;
+            /* Part of the waveform may have reached the panel. It then shows
+             * neither image, and a FULL would drive every pixel from a level it
+             * does not have. */
+            display->needs_clear = true;
         }
     }
     stats.duration_us = (uint32_t)(esp_timer_get_time() - start_us);
@@ -285,34 +280,14 @@ squid_err_t squid_display_update(squid_display_t* display, const uint8_t* image,
     squid_scan_get_stats(display->scan, &scan_after);
     stats.filler_frames = scan_after.late_frames - scan_before.late_frames;
     stats.repeated_frames = scan_after.repeated_frames - scan_before.repeated_frames;
-    stats.caught_up_refills = scan_after.caught_up_refills - scan_before.caught_up_refills;
-    stats.longest_refill_gap_us = scan_after.last_stream_longest_refill_gap_us;
-    stats.average_frame_us = scan_after.last_stream_average_frame_us;
-    stats.shortest_frame_us = scan_after.last_stream_shortest_frame_us;
-    stats.longest_frame_us = scan_after.last_stream_longest_frame_us;
     stats.missed_decisions = scan_after.missed_decisions - scan_before.missed_decisions;
     stats.late_decisions = scan_after.late_decisions - scan_before.late_decisions;
+    stats.longest_refill_gap_us = scan_after.last_stream_longest_refill_gap_us;
+    stats.shortest_frame_us = scan_after.last_stream_shortest_frame_us;
+    stats.longest_frame_us = scan_after.last_stream_longest_frame_us;
+    stats.average_frame_us = scan_after.last_stream_average_frame_us;
     stats.temperature_celsius = display->temperature_celsius;
     if (stats_out) *stats_out = stats;
-    return result;
-}
-
-squid_err_t squid_display_power_on(squid_display_t* display) {
-    if (!display) return SQUID_ERR_ARG;
-    const squid_power_ops_t* power = &display->power;
-    if (!display->power_hold_ms || !power->set_vcom_enabled) return SQUID_OK;
-    squid_err_t result = SQUID_OK;
-    xSemaphoreTake(display->power_lock, portMAX_DELAY);
-    /* Held rails keep the hold they have. The outputs stay off: nothing is scanned. */
-    const bool power_up = !display->powered;
-    if (power_up) {
-        esp_timer_stop(display->power_off_timer);
-        result = power->power_on(power->context);
-        display->powered = result == SQUID_OK;
-    }
-    if (result == SQUID_OK) panel_temperature(display);
-    if (power_up) hold_or_power_off_locked(display, result == SQUID_OK);
-    xSemaphoreGive(display->power_lock);
     return result;
 }
 
@@ -326,6 +301,26 @@ squid_err_t squid_display_set_glass(squid_display_t* display, const uint8_t* ima
     display->needs_full = false;
     display->needs_clear = false;
     return SQUID_OK;
+}
+
+squid_err_t squid_display_power_on(squid_display_t* display) {
+    if (!display) return SQUID_ERR_ARG;
+    const squid_power_ops_t* power = &display->power;
+    if (!display->power_hold_ms || !power->set_vcom_enabled) return SQUID_OK; /* there is no hold */
+    squid_err_t result = SQUID_OK;
+    xSemaphoreTake(display->power_lock, portMAX_DELAY);
+    /* Also with the rails up: a timer that runs out while the lock is held here
+     * does nothing, and nobody would end that hold. */
+    esp_timer_stop(display->power_off_timer);
+    if (!display->powered || !power_holds(display)) {
+        result = power->power_on(power->context);
+        display->powered = result == SQUID_OK;
+    }
+    if (result == SQUID_OK) panel_temperature(display);
+    hold_or_power_off_locked(display, result == SQUID_OK);
+    if (result == SQUID_OK && !display->powered) result = SQUID_ERR_POWER; /* no hold: powered off again */
+    xSemaphoreGive(display->power_lock);
+    return result;
 }
 
 squid_err_t squid_display_power_off(squid_display_t* display) {
@@ -418,20 +413,18 @@ static squid_err_t create_power(squid_display_t* display, const squid_display_co
 static squid_err_t create_engine(squid_display_t* display, int frame_buffer_count) {
     const squid_panel_timing_t* panel = display->board->panel;
     size_t pixels = (size_t)panel->width * panel->height;
-    const bool use_transitions = squid_vector_kernel_available();
     display->glass_state = allocate_image_memory(display->image_bytes);
-    display->transition_buffer = use_transitions ? allocate_image_memory(pixels) : NULL;
+    display->transition_buffer = allocate_image_memory(pixels);
     display->frame_buffer = allocate_frame_memory((size_t)frame_buffer_count * (pixels / 4));
     display->clear_row = heap_caps_aligned_alloc(BUFFER_ALIGNMENT, panel->width / 2u, MALLOC_CAP_8BIT);
-    if (!display->glass_state || (use_transitions && !display->transition_buffer) || !display->frame_buffer ||
-        !display->clear_row) {
+    if (!display->glass_state || !display->transition_buffer || !display->frame_buffer || !display->clear_row) {
         return SQUID_ERR_NO_MEM;
     }
     const squid_engine_config_t engine_config = {
         .width = panel->width,
         .height = panel->height,
         .packing = display->board->packing,
-        .use_transition_buffer = use_transitions,
+        .use_transition_buffer = true,
         .frame_buffer_count = frame_buffer_count,
         .glass_state_buffer = display->glass_state,
         .frame_buffer = display->frame_buffer,

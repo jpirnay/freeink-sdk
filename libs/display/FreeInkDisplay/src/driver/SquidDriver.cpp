@@ -157,8 +157,6 @@ const char* refreshName(squid_refresh_t r) {
       return "FAST(DU)";
     case SQUID_REFRESH_PARTIAL:
       return "PARTIAL(GC16)";
-    case SQUID_REFRESH_CLEAN:
-      return "CLEAN(GL16)";
     case SQUID_REFRESH_FULL:
       return "FULL(GC16)";
     case SQUID_REFRESH_CLEAR:
@@ -209,7 +207,7 @@ void squidWorkerTask(void* /*arg*/) {
     } else {
       SQUID_LOG(
           "update ok: mode=%s->%s frames=%d/%d dirty_rows=%d pwr=%lums ana=%luus rnd=%luus(max=%luus) total=%lums "
-          "frame_avg=%luus late=%lu repeated=%lu gap=%luus(caught up %lu) temp=%dC",
+          "frame_avg=%luus late=%lu repeated=%lu gap=%luus temp=%dC",
           refreshName(req), refreshName(stats.refresh), stats.update.frames_rendered, stats.update.frames_scanned,
           stats.update.dirty_rows, static_cast<unsigned long>(stats.power_on_us / 1000u),
           static_cast<unsigned long>(stats.update.analysis_us),
@@ -217,14 +215,14 @@ void squidWorkerTask(void* /*arg*/) {
           static_cast<unsigned long>(stats.update.render_max_us), static_cast<unsigned long>(stats.duration_us / 1000u),
           static_cast<unsigned long>(stats.average_frame_us), static_cast<unsigned long>(stats.filler_frames),
           static_cast<unsigned long>(stats.repeated_frames), static_cast<unsigned long>(stats.longest_refill_gap_us),
-          static_cast<unsigned long>(stats.caught_up_refills), stats.temperature_celsius);
+          stats.temperature_celsius);
       SQUID_LOG(
-          "timing: compose %luus, scan after %luus (temp %luus plan %ldus first frame %ldus ahead=%d) waited %ldus "
+          "timing: compose %luus, scan after %luus (temp %luus plan %ldus first frame %ldus started after %d) waited %ldus "
           "commit %ldus frames %lu..%luus decisions missed=%lu late=%lu rows drawn=%d idle=%d phases=%d->%d stack free=%u",
           static_cast<unsigned long>(composeUs), static_cast<unsigned long>(stats.scan_start_us),
           static_cast<unsigned long>(stats.temperature_us),
           static_cast<long>(stats.update.planning_us), static_cast<long>(stats.update.first_frame_render_us),
-          stats.update.runs_ahead, static_cast<long>(stats.update.sink_wait_total_us),
+          stats.update.runs_before_start, static_cast<long>(stats.update.sink_wait_total_us),
           static_cast<long>(stats.update.glass_commit_us),
           static_cast<unsigned long>(stats.shortest_frame_us), static_cast<unsigned long>(stats.longest_frame_us),
           static_cast<unsigned long>(stats.missed_decisions), static_cast<unsigned long>(stats.late_decisions),
@@ -269,9 +267,9 @@ bool launchWorker(squid_refresh_t refresh, bool turnOff, bool allowPartialFallba
   return true;
 }
 
-// Half is the refresh the app cleans up with, so it has to drive the white background too. SQUID_REFRESH_CLEAN (GL16)
-// leaves white on white alone, and that is where old text stays behind: on a T5S3 after 17 turns it was still 4.2 %
-// (of black to white) darker than clean paper after a CLEAN, 0.5 % after a FULL.
+// Half is the refresh the app cleans up with, so it has to drive the white background too. The GL16 mode of
+// the tables leaves white on white alone, and that is where old text stays behind: on a T5S3 after 17 turns it was still
+// 4.2 % (of black to white) darker than clean paper after a GL16 refresh, 0.5 % after a FULL.
 squid_refresh_t mapBwRefresh(RefreshMode mode) {
   switch (mode) {
     case RefreshMode::Full:

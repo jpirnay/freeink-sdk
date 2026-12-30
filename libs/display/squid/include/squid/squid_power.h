@@ -45,8 +45,10 @@ typedef struct {
      * again until it succeeds. */
     squid_err_t (*power_off)(void* context);
 
-    /** XOE and MODE together. An error when enabling fails the update: with the
-     * outputs off a whole waveform would reach nothing and count as shown. */
+    /** XOE and MODE together. Returns an error when they may not have changed.
+     * An error when enabling fails the update: with the outputs off, a whole
+     * waveform would reach nothing and count as shown. After an error when
+     * disabling the panel is powered off, not held. */
     squid_err_t (*set_output_enable)(void* context, bool enabled);
 
     /** Checks that the panel is powered and that the power supply has had no

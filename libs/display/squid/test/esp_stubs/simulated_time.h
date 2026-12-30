@@ -25,11 +25,13 @@ static int64_t stub_time_us;
 static struct stub_timer* stub_timers;
 static int stub_mutexes_held;
 static bool stub_timer_start_fails;
+static bool stub_timers_run_while_locked;
 
-/* Runs due timers. Not while a mutex is held: a real callback would wait for it. */
+/* Runs due timers. Not while a mutex is held, since a callback may wait for it,
+ * unless a test sets stub_timers_run_while_locked: for callbacks that only try. */
 static void run_due_timers(void) {
     bool ran = true;
-    while (ran && !stub_mutexes_held) {
+    while (ran && (!stub_mutexes_held || stub_timers_run_while_locked)) {
         ran = false;
         for (struct stub_timer* timer = stub_timers; timer; timer = timer->next) {
             if (timer->due_us < 0 || timer->due_us > stub_time_us) continue;
@@ -61,6 +63,7 @@ esp_err_t esp_timer_create(const esp_timer_create_args_t* args, esp_timer_handle
 }
 esp_err_t esp_timer_start_once(esp_timer_handle_t timer, uint64_t timeout_us) {
     if (stub_timer_start_fails) return ESP_FAIL;
+    if (timer->due_us >= 0) return ESP_ERR_INVALID_STATE; /* as ESP-IDF: stop it first */
     timer->due_us = stub_time_us + (int64_t)timeout_us;
     return ESP_OK;
 }
@@ -88,7 +91,7 @@ static SemaphoreHandle_t create_semaphore(bool is_mutex) {
 SemaphoreHandle_t xSemaphoreCreateMutex(void) { return create_semaphore(true); }
 SemaphoreHandle_t xSemaphoreCreateBinary(void) { return create_semaphore(false); }
 int xSemaphoreTake(SemaphoreHandle_t semaphore, TickType_t ticks) {
-    (void)ticks;
+    if (ticks == 0 && semaphore->count == 0) return 0;
     if (semaphore->is_mutex) {
         CHECK(semaphore->count == 1); /* taken twice: a deadlock */
         stub_mutexes_held++;

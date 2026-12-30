@@ -21,11 +21,14 @@
 #define SQUID_HAS_SIMD_KERNELS 0
 #endif
 
-/* The chips whose folder also has the pixel pair kernel. */
+/* The chips whose folder also has the pixel pair kernel. The others take the
+ * plain C one. (The host tests set it for their stand-in.) */
+#ifndef SQUID_HAS_SIMD_PIXEL_PAIRS
 #if defined(CONFIG_IDF_TARGET_ESP32S3) && CONFIG_IDF_TARGET_ESP32S3
 #define SQUID_HAS_SIMD_PIXEL_PAIRS 1
 #else
 #define SQUID_HAS_SIMD_PIXEL_PAIRS 0
+#endif
 #endif
 
 /* Build with SQUID_USE_SIMD=0 to use the plain C kernels on every chip. */

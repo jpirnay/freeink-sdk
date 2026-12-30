@@ -50,9 +50,9 @@ typedef struct {
 typedef enum {
     SQUID_REFRESH_FAST,    /**< changed pixels, DU: black and white targets only */
     SQUID_REFRESH_PARTIAL, /**< changed pixels, GC16 */
-    SQUID_REFRESH_CLEAN,   /**< every pixel, GL16 (non-flashing white->white; falls back to GC16) */
     SQUID_REFRESH_FULL,    /**< every pixel, GC16 */
-    SQUID_REFRESH_CLEAR,   /**< every pixel to black, or to white when the glass state is unknown, then to the image */
+    SQUID_REFRESH_CLEAR,   /**< every pixel to black, or to white when the glass state is unknown, then to
+                                the image */
 } squid_refresh_t;
 
 /** What one update did. */
@@ -62,17 +62,16 @@ typedef struct {
                                   * frames_rendered and render_max_us cover both. */
     uint32_t power_on_us;        /**< part of duration_us spent powering up */
     uint32_t duration_us;        /**< the whole call */
-    uint32_t filler_frames;      /**< see squid_scan_stats_t.late_frames */
-    uint32_t repeated_frames;    /**< see squid_scan_stats_t.repeated_frames */
-    uint32_t caught_up_refills;  /**< see squid_scan_stats_t.caught_up_refills */
-    uint32_t longest_refill_gap_us; /**< of the last pass, see squid_scan_stats_t */
-    uint32_t average_frame_us;   /**< of the last pass */
-    uint32_t shortest_frame_us;  /**< of the last pass */
-    uint32_t longest_frame_us;   /**< of the last pass */
-    uint32_t missed_decisions;   /**< see squid_scan_stats_t.missed_decisions */
-    uint32_t late_decisions;     /**< see squid_scan_stats_t.late_decisions */
     uint32_t scan_start_us;      /**< from the call to the first frame on its way to the panel; 0: none was */
     uint32_t temperature_us;     /**< part of it spent reading the temperature; 0 when it was not due */
+    uint32_t filler_frames;      /**< see squid_scan_stats_t.late_frames */
+    uint32_t repeated_frames;    /**< see squid_scan_stats_t.repeated_frames */
+    uint32_t missed_decisions;   /**< see squid_scan_stats_t.missed_decisions */
+    uint32_t late_decisions;     /**< see squid_scan_stats_t.late_decisions */
+    uint32_t longest_refill_gap_us; /**< of the last pass, see squid_scan_stats_t */
+    uint32_t shortest_frame_us;  /**< of the last pass */
+    uint32_t longest_frame_us;   /**< of the last pass */
+    uint32_t average_frame_us;   /**< of the last pass */
     int temperature_celsius;     /**< the waveform tables were chosen for this */
 } squid_display_stats_t;
 
@@ -96,25 +95,14 @@ void squid_display_destroy(squid_display_t* display);
  * 0 = black, 15 = white), 4-byte aligned.
  *
  * When the glass state is unknown, FAST and PARTIAL become FULL or CLEAR.
- * After an error the glass state is unknown; once any of the waveform reached
- * the panel, the next update is a CLEAR. FAST returns SQUID_ERR_NOT_FOUND
- * when a changed pixel's target is a gray level. A panel that cannot be powered
- * up returns SQUID_ERR_POWER, _TIMING or _IO, a scan that failed
- * SQUID_ERR_SINK. `stats_out` may be NULL.
+ * After an error the glass state is unknown. When it came after the power-up,
+ * the panel may show neither image, and the next update is a CLEAR. FAST
+ * returns SQUID_ERR_NOT_FOUND when a changed pixel's target is a gray level.
+ * A panel that cannot be powered up returns SQUID_ERR_POWER, _TIMING or _IO, a
+ * scan that failed SQUID_ERR_SINK. `stats_out` may be NULL.
  */
 squid_err_t squid_display_update(squid_display_t* display, const uint8_t* image, squid_refresh_t refresh,
                                  squid_display_stats_t* stats_out);
-
-/**
- * Powers the panel up ahead of an update that is about to come, and starts the
- * hold: call it while the image is still being drawn, from a task that may wait
- * the 40 ms or so. It also reads the temperature when that is due. The update
- * then finds the rails up. With the rails up it does nothing, and nothing
- * without a hold (squid_display_config_t.power_hold_ms). When no update follows,
- * the hold ends as after one. After an error the panel is off, and the update
- * powers it up itself.
- */
-squid_err_t squid_display_power_on(squid_display_t* display);
 
 /**
  * What most of the screen shows: white (the default), or black for white text
@@ -126,6 +114,18 @@ void squid_display_set_background(squid_display_t* display, bool black);
 /** Tells the display what the glass shows (same format as an update's image),
  * for example an image left from before a reboot. */
 squid_err_t squid_display_set_glass(squid_display_t* display, const uint8_t* image);
+
+/**
+ * Powers the panel up for an update that is about to come, so that the update
+ * does not wait for it: call it while the image is still being drawn, from a
+ * task that may wait for the power-up. It also reads the temperature when that is
+ * due, then starts the hold, or starts it anew when the rails are up already. When
+ * no update follows, the hold ends as after one. Without a hold
+ * (squid_display_config_t.power_hold_ms, and a power supply that can switch VCOM
+ * off) it does nothing. After an error the panel is powered off again, and the
+ * update powers it up itself.
+ */
+squid_err_t squid_display_power_on(squid_display_t* display);
 
 /**
  * Ends the hold and powers the panel off, trying for up to 1 s. Returns

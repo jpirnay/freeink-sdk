@@ -8,7 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#include "src/waveforms/ed047tc2_tables.c" /* for the vendored tables, which must be compiled once */
+#include "../src/waveforms/ed047tc2_tables.c" /* for the vendored tables, which must be compiled once */
 
 #define CHECK(condition)                                                     \
     do {                                                                     \

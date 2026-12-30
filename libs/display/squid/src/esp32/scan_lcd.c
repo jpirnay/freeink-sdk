@@ -2,77 +2,45 @@
  * SQUID: LCD_CAM + GDMA + MCPWM scan backend. See squid_scan.h for the signal
  * mapping and the line layout.
  *
- * Implemented for the ESP32-S31 and ESP32-S3. Other targets build a stub that
- * reports SQUID_ERR_UNSUPPORTED, so applications still link.
+ * Implemented for the ESP32-S31 and the ESP32-S3. Other targets build a stub
+ * that reports SQUID_ERR_UNSUPPORTED, so applications still link.
  *
- * About the S31's LCD_CAM block:
- *   - It has a second clock gate and divider inside its own LCD_CLOCK register
- *     (clk_en, lcd_clk_sel, lcd_clkm_div_num). They reset to clock off and
- *     divide by 4 (soc/lcd_cam_struct.h), and ESP-IDF 6.1's hal/lcd_ll.h never
- *     writes them. They are set by hand below.
- *   - GPIO8..15 are the direct (IO_MUX function 3) pads of LCD data 0..7
- *     (soc/io_mux_reg.h).
- *   - One pixel clock per byte with the data-only phase (no dummy byte).
+ * This file is the same for every chip. How a frame's rows get to LCD_CAM is in
+ * the chip's feed (scan_internal.h), its registers are in scan_chip.h.
+ *
+ * LCD_CAM takes one pixel clock per byte with the data-only phase (no dummy
+ * byte). Data pins on the chip's direct IO_MUX pads (S31: GPIO8..15) bypass
+ * the GPIO matrix.
  *
  * SPDX-License-Identifier: MIT
  */
+#include "squid/squid_scan.h"
+
 #include <string.h>
 
-#include "esp32/bounce_ring.h"
-#include "esp32/frame_pass.h"
 #include "sdkconfig.h"
-#include "squid/squid_scan.h"
 
 #if CONFIG_IDF_TARGET_ESP32S31 || CONFIG_IDF_TARGET_ESP32S3
 
 #include "driver/gpio.h"
-#include "driver/mcpwm_prelude.h"
 #include "esp_attr.h"
-#include "esp_cache.h"
 #include "esp_clk_tree.h"
 #include "esp_heap_caps.h"
-#include "esp_intr_alloc.h"
-#include "esp_log.h"
 #include "esp_private/esp_clk_tree_common.h"
 #include "esp_private/gdma.h"
-#include "esp_private/gdma_link.h"
 #include "esp_private/gpio.h"
 #include "esp_private/periph_ctrl.h"
 #include "esp_rom_gpio.h"
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
-#include "freertos/task.h"
-#include "hal/gdma_ll.h"
-#include "hal/lcd_hal.h"
 #include "hal/lcd_ll.h"
+#include "scan_chip.h"
+#include "scan_internal.h"
 #include "soc/gpio_sig_map.h"
-#include "soc/gpio_struct.h"
-#if CONFIG_IDF_TARGET_ESP32S31
-#include "hal/axi_dma_ll.h"
-#include "hal/lcd_periph.h"
-#else
-#include "esp_memory_utils.h"
-#include "hal/dma_types.h"
-#include "soc/io_mux_reg.h"
-#include "soc/lcd_periph.h"
-#ifndef PIN_FUNC_GPIO
-#define PIN_FUNC_GPIO 1
-#endif
-/* ESP32-S3 LCD_CAM has no internal hardware trans_buffer (unlike ESP32-S31),
- * and Arduino's prebuilt S3 core uses a 32-byte PSRAM data-cache line, so
- * direct PSRAM->GDMA->LCD_CAM streaming at 20 MHz starves the small async FIFO
- * under Flash/PSRAM bus contention and shifts the horizontal byte stream.
- * Stream through a 3-slot internal-SRAM bounce ring instead. */
-#define SQUID_USE_SRAM_BOUNCE 1
-#define SQUID_BOUNCE_SLOTS 3
-#define SQUID_BOUNCE_MAX_LINES 16
-#endif
 
 static const char* TAG = "squid";
 
-/* The LCD_CAM instance and its signals. The S31 has one. */
+/* The LCD_CAM instance and its signals. Each chip has one. */
 #define LCD_PANEL_ID 0
 
 /* CKV timer resolution: 12.5 ns steps, from the 160 MHz PLL divided by 2. */
@@ -118,185 +86,8 @@ static const char* TAG = "squid";
 /* LCD_CAM's HSYNC position register is 8 bits wide. */
 #define LATCH_OFFSET_MAX_CLOCKS 255u
 
-/* DMA list items are 8-byte aligned on AXI GDMA (S31), 4-byte on AHB GDMA (S3). */
-#if CONFIG_IDF_TARGET_ESP32S31
-#define DMA_LIST_ITEM_ALIGNMENT 8
-#else
-#define DMA_LIST_ITEM_ALIGNMENT GDMA_LL_AHB_DESC_ALIGNMENT
-#endif
-
-/*
- * The all-hold list does not need an item per line: LCD_CAM cuts lines by its
- * own timing, not by DMA items, so one item may carry several rows of zeros.
- * Its items each read a block of this many zero rows (fewer if a block would
- * not fit in one item).
- */
-#define HOLD_BLOCK_MAX_ROWS 8
-#define DMA_ITEM_MAX_BYTES 4032 /* below the GDMA item limit of 4095, a multiple of 64 */
-
-/* Burst length the DMA reads row data with. Rows are multiples of 16 bytes. */
-#define DMA_BURST_BYTES 16
-
-/* Rows must start on this boundary (the engine aligns rows to 16 bytes). */
-#define ROW_ADDRESS_ALIGNMENT 4
-
-/* Cache write-back is grouped into at most this many address ranges per frame. */
-#define MAX_WRITE_BACK_RANGES 4
-
 /* Extra time allowed for queued frames to finish, on top of twice their nominal duration. */
 #define SCAN_TIMEOUT_MARGIN_MS 100u
-
-/*
- * Where in a frame the stream decides what the DMA reads after it: at this
- * fraction of the panel rows, through a DMA "EOF" mark on that row's list
- * item. Late, so a frame queued during most of the frame still makes it (with
- * two frame buffers this is the render budget: about 0.9 frame, 10.6 ms at
- * 85 Hz); early enough (the last ~74 lines, ~1.25 ms) that the interrupt
- * normally runs well before the DMA reaches the end of the list. If it does
- * not, on_decision_point sees it from the DMA's position and books the frame
- * that follows as a filler (see DECISION_LATE_MARGIN_ITEMS).
- */
-#define DECISION_POINT_PERCENT_OF_ROWS 90
-
-/*
- * A decision is too late once the DMA has fetched one of a list's last this
- * many items: the last item's link may already have been read. Two items
- * leave a line (or a hold block) of margin between the check and the store.
- */
-#define DECISION_LATE_MARGIN_ITEMS 2
-
-/*
- * Offset of the link to the next item inside one GDMA list item
- * (gdma_link_list_item_t, private to ESP-IDF's gdma_link.c: a control word,
- * the buffer address, then the link). The stream rewrites that link from an
- * interrupt, where gdma_link_concat (in flash) may not be called. Checked
- * against a list mounted by ESP-IDF when the scan is created.
- */
-#define DMA_ITEM_NEXT_LINK_OFFSET 8
-
-/*
- * Offset of the buffer address in the same item. Queueing a frame rewrites
- * only the rows' buffer addresses (lengths and flags never change), straight
- * into the items: no mount table in internal RAM and no per-item checks per
- * frame. Checked at create like the link.
- */
-#define DMA_ITEM_BUFFER_OFFSET 4
-
-/*
- * One frame's DMA list: an item per line (lead-in hold lines, the panel rows,
- * trailing hold lines). Where the DMA goes after the last item is rewritten
- * per frame by the stream (see on_decision_point).
- */
-typedef struct {
-  gdma_link_list_handle_t list;
-  uintptr_t head;                     /* address of the first item */
-  volatile uintptr_t* tail_next_link; /* link field of the last item */
-  uintptr_t decision_item;            /* item carrying the EOF mark: the DMA is at it or
-                                         past it when the decision point runs in time */
-  uintptr_t late_from_item;           /* a decision is too late once the DMA has
-                                         fetched this item or a later one */
-} frame_list_t;
-
-struct squid_scan {
-  squid_scan_config_t config;
-  squid_scan_timing_t timing;
-  size_t row_bytes;
-
-  /* LCD_CAM */
-  lcd_hal_context_t lcd;
-  intr_handle_t lcd_interrupt;
-  bool lcd_bus_clock_acquired;
-  bool lcd_core_clock_source_enabled;
-  bool lcd_clock_source_enabled;
-
-  /* GDMA: on S31, one list per queue slot; on S3 (SQUID_USE_SRAM_BOUNCE),
-   * a 3-slot internal-SRAM bounce ring fed from slot_rows. */
-  gdma_channel_handle_t dma_channel;
-  uint32_t dma_channel_id; /* for reading the DMA's position from the interrupt */
-  frame_list_t slot_lists[SQUID_SCAN_QUEUE_SLOTS];
-  frame_list_t hold_list;
-  uintptr_t dma_item_stride; /* bytes from one list item to the next (same in every list) */
-  int decision_line;         /* list item carrying the EOF mark (DECISION_POINT_PERCENT_OF_ROWS) */
-  int hold_block_rows;       /* zero rows behind hold_row, read by each item of hold_list */
-  int data_line_count;
-  int leading_hold_lines;  /* all-hold lines between SPV and the first row */
-  int trailing_hold_lines; /* all-hold lines after the last row */
-  uint8_t* hold_row;       /* hold_block_rows * row_bytes of zeros: every pixel holds */
-#if defined(SQUID_USE_SRAM_BOUNCE) && SQUID_USE_SRAM_BOUNCE
-  dma_descriptor_t* bounce_descs;
-  uint8_t* bounce_bufs[SQUID_BOUNCE_SLOTS];
-  const uint8_t** slot_rows; /* SQUID_SCAN_QUEUE_SLOTS * panel_rows pointers in internal DRAM */
-  int panel_rows;            /* config.panel->height: the panel description itself is in flash */
-  squid_frame_pass_t pass;   /* what the pass over the playing frame drives */
-  int bounce_lines;
-  squid_bounce_ring_t ring; /* which slots the DMA has finished with */
-  int feed_line;
-  int playing_slot;
-  bool feed_stopped;
-  uint32_t frames_fed;
-  uint32_t stop_after_frame;
-  uint32_t frame_done_calls[4];
-#endif
-
-  /* MCPWM: CKV */
-  mcpwm_timer_handle_t gate_clock_timer;
-  mcpwm_oper_handle_t gate_clock_operator;
-  mcpwm_cmpr_handle_t gate_clock_rise_comparator;
-  mcpwm_cmpr_handle_t gate_clock_fall_comparator;
-  mcpwm_gen_handle_t gate_clock_generator;
-  mcpwm_sync_handle_t line_start_sync; /* XLE rising edge: count to 0 */
-  mcpwm_sync_handle_t parking_sync;    /* software: count to parking_ticks */
-  uint32_t parking_ticks;
-  int gate_clock_gpio;
-  int gate_clock_idle_level;      /* CKV's level between scans (high) */
-  squid_latch_placement_t latch;  /* XLE's place in the line, after SPV's edges */
-  uint32_t gate_clock_fall_ticks; /* timer count (after XLE) at which CKV falls */
-  uint32_t gate_clock_rise_ticks; /* timer count at which CKV rises again */
-  uint32_t gate_clock_signal;     /* GPIO matrix index of the CKV generator output */
-  bool gate_clock_timer_enabled;
-
-  /*
-   * The stream, shared with the interrupt handlers. Calls are numbered in
-   * queue order (the numbers only grow; call n uses slot n % slots).
-   * Written by the task: calls_queued (after the slot is ready), slot_repeats,
-   * end_requested (both with release stores, read with acquire loads).
-   * Written by the interrupts: calls_finished (at frame ends), stream_running
-   * (cleared at the stop), the playing_* fields while the stream runs.
-   */
-  SemaphoreHandle_t progress; /* given whenever calls_finished or stream_running changes */
-  volatile uint32_t calls_queued;
-  volatile uint32_t calls_finished;
-  volatile int slot_repeats[SQUID_SCAN_QUEUE_SLOTS];
-  volatile bool stream_running;
-  volatile bool end_requested;
-  volatile bool stop_at_frame_end;      /* decided: the LCD stops after the frame playing */
-  uint32_t next_call;                   /* the call to play after the one playing */
-  uint32_t calls_finished_at_frame_end; /* chosen at the decision point: calls
-                                           scanned once the frame playing ends */
-  bool playing_hold;                    /* the frame playing is a filler hold frame */
-  int playing_repeats_started;          /* frames of the playing call started so far */
-  int resume_repeats_started;           /* >0: next_call was cut short by a late decision
-                                           after this many of its frames */
-  const frame_list_t* playing_list;     /* list of the frame playing */
-  volatile uint32_t decisions;          /* successors chosen in this stream */
-  volatile uint32_t stream_frames;      /* frames finished in this stream */
-  int64_t first_frame_end_us;
-  int64_t last_frame_end_us;
-  uint32_t shortest_frame_us;
-  uint32_t longest_frame_us;
-  volatile uint32_t underruns; /* since create, as the counters below */
-  uint32_t underruns_at_stream_start;
-  volatile uint32_t late_frames;
-  volatile uint32_t missed_decisions;
-  volatile uint32_t late_decisions;
-  volatile uint32_t repeated_frames;
-  volatile uint32_t late_refills;      /* streams stopped because the DMA read a slot before its refill */
-  volatile uint32_t caught_up_refills; /* interrupts that found two slots to refill */
-  uint32_t longest_refill_gap_us;      /* in this stream, between two looks at the ring */
-  uint32_t damage_reported;            /* stream_damage() the task has returned an error for */
-
-  squid_scan_stats_t stats;
-};
 
 /* ------------------------------------------------------------------------- */
 /* CKV gating                                                                 */
@@ -306,521 +97,197 @@ struct squid_scan {
  * GPIO matrix disconnects it and the pin drives its GPIO level: the idle
  * level, high (set in create_gate_clock).
  * Plain register writes, so the interrupt handler may call them. */
-FORCE_INLINE_ATTR uint32_t gpio_matrix_get_out_signal(int gpio_num) {
-#if CONFIG_IDF_TARGET_ESP32S31
-  return GPIO.func_out_sel_cfg[gpio_num].out_sel;
-#else
-  return GPIO.func_out_sel_cfg[gpio_num].func_sel;
-#endif
-}
-
-FORCE_INLINE_ATTR void gpio_matrix_set_out_signal(int gpio_num, uint32_t signal_idx) {
-#if CONFIG_IDF_TARGET_ESP32S31
-  GPIO.func_out_sel_cfg[gpio_num].out_sel = signal_idx;
-#else
-  GPIO.func_out_sel_cfg[gpio_num].func_sel = signal_idx;
-#endif
-}
-
 FORCE_INLINE_ATTR void connect_gate_clock(squid_scan_t* scan) {
-  gpio_matrix_set_out_signal(scan->gate_clock_gpio, scan->gate_clock_signal);
+    squid_chip_set_output_signal(scan->gate_clock_gpio, scan->gate_clock_signal);
 }
 
 FORCE_INLINE_ATTR void disconnect_gate_clock(squid_scan_t* scan) {
-  gpio_matrix_set_out_signal(scan->gate_clock_gpio, SIG_GPIO_OUT_IDX);
-}
-
-/* Target-specific register and memory helpers (safe from IRAM interrupts). */
-FORCE_INLINE_ATTR uintptr_t dma_get_prefetched_desc_addr(uint32_t channel_id) {
-#if CONFIG_IDF_TARGET_ESP32S31
-  return axi_dma_ll_tx_get_prefetched_desc_addr(&AXI_DMA, channel_id);
-#else
-  return gdma_ll_tx_get_prefetched_desc_addr(&GDMA, channel_id);
-#endif
-}
-
-FORCE_INLINE_ATTR void lcd_trigger_update(lcd_cam_dev_t* lcd_device) {
-#if CONFIG_IDF_TARGET_ESP32S31
-  lcd_device->lcd_user.lcd_update_reg = 1;
-#else
-  lcd_device->lcd_user.lcd_update = 1;
-#endif
-}
-
-#if !(defined(SQUID_USE_SRAM_BOUNCE) && SQUID_USE_SRAM_BOUNCE)
-static bool address_is_cached(const void* address) {
-#if CONFIG_IDF_TARGET_ESP32S31
-  return esp_cache_get_line_size_by_addr(address) > 0;
-#else
-  return esp_ptr_external_ram(address);
-#endif
-}
-#endif
-
-static periph_module_t lcd_periph_module(void) {
-#if CONFIG_IDF_TARGET_ESP32S31
-  return soc_lcd_rgb_signals[LCD_PANEL_ID].module;
-#else
-  return lcd_periph_rgb_signals.panels[LCD_PANEL_ID].module;
-#endif
-}
-
-static int lcd_periph_irq_id(void) {
-#if CONFIG_IDF_TARGET_ESP32S31
-  return soc_lcd_rgb_signals[LCD_PANEL_ID].irq_id;
-#else
-  return lcd_periph_rgb_signals.panels[LCD_PANEL_ID].irq_id;
-#endif
+    squid_chip_set_output_signal(scan->gate_clock_gpio, SIG_GPIO_OUT_IDX);
 }
 
 /* ------------------------------------------------------------------------- */
 /* Interrupt                                                                  */
 /* ------------------------------------------------------------------------- */
 
-#if defined(SQUID_USE_SRAM_BOUNCE) && SQUID_USE_SRAM_BOUNCE
-
-FORCE_INLINE_ATTR void iram_zero_words(uint32_t* dst, size_t word_count) {
-  for (size_t i = 0; i < word_count; ++i) {
-    dst[i] = 0;
-  }
-}
-
-FORCE_INLINE_ATTR void iram_copy_words(uint32_t* dst, const uint32_t* src, size_t word_count) {
-  for (size_t i = 0; i < word_count; ++i) {
-    dst[i] = src[i];
-  }
-}
-
 /*
- * Whether flash and PSRAM can be read until the caller returns, from a task or
- * an interrupt. ESP-IDF suspends the scheduler on both cores before it turns
- * the cache off for a flash operation (cache_utils.c,
- * spi_flash_disable_interrupts_caches_and_other_cpu). So a suspended scheduler
- * means the cache may be off or about to go off; and while it is not suspended
- * on this core, an operation started on the other core waits for a task here,
- * which cannot run before an interrupt returns. Asking whether the cache is on
- * would miss that case: it could go off in the middle of the copy.
+ * What follows the frame playing:
+ *   - the same frame again, while its call has repeats left;
+ *   - else the next queued call;
+ *   - else, if the stream is ending, nowhere that matters: auto-next-frame is
+ *     cleared so the LCD stops after this frame;
+ *   - else a hold frame: the next frame was not queued in time. A frame at 0 V
+ *     keeps the frame period exact (no pixel keeps its drive longer than one
+ *     frame) at the cost of a later update; counted in late_frames.
+ * It also notes how many calls will have been scanned when the frame playing
+ * ends; the frame-end interrupt publishes that in calls_finished. Reporting
+ * a call done at its own frame end, not at the next choice, gives the task
+ * most of a frame to render the next one when the engine has two frame buffers
+ * (it waits for the buffer of the call before the one playing).
  */
-FORCE_INLINE_ATTR bool external_memory_stays_readable(void) {
-  return xTaskGetSchedulerState() != taskSCHEDULER_SUSPENDED;
-}
-
-/* Runs with the cache off too (see frame_pass.h): reads the rows only when
- * squid_frame_pass_drives() says so, and nothing else outside internal RAM. */
-static void IRAM_ATTR fill_next_bounce_slot(squid_scan_t* scan, int bounce_idx) {
-  uint8_t* dst = scan->bounce_bufs[bounce_idx];
-  const size_t row_bytes = scan->row_bytes;
-  const size_t row_words = row_bytes / sizeof(uint32_t);
-  dma_descriptor_t* desc = &scan->bounce_descs[bounce_idx];
-
-  if (scan->feed_stopped) {
-    const uint32_t zero_bytes = (uint32_t)((size_t)scan->bounce_lines * row_bytes);
-    iram_zero_words((uint32_t*)dst, (size_t)scan->bounce_lines * row_words);
-    desc->dw0.size = zero_bytes;
-    desc->dw0.length = zero_bytes;
-    desc->dw0.suc_eof = 1;
-    desc->dw0.owner = DMA_DESCRIPTOR_BUFFER_OWNER_DMA;
-    return;
-  }
-
-  const int lines_left = scan->data_line_count - scan->feed_line;
-  const int chunk_lines = lines_left < scan->bounce_lines ? lines_left : scan->bounce_lines;
-  const int lead = scan->leading_hold_lines;
-  const int active_end = lead + scan->panel_rows;
-  const bool has_rows = !scan->playing_hold && scan->feed_line + chunk_lines > lead && scan->feed_line < active_end;
-  const bool drives = has_rows && squid_frame_pass_drives(&scan->pass, scan->feed_line / scan->bounce_lines,
-                                                          external_memory_stays_readable());
-  const uint8_t* const* active_rows =
-      drives ? &scan->slot_rows[(size_t)scan->playing_slot * (size_t)scan->panel_rows] : NULL;
-
-  for (int i = 0; i < chunk_lines; ++i) {
-    const int line = scan->feed_line + i;
-    uint32_t* row_dst = (uint32_t*)(dst + (size_t)i * row_bytes);
-    if (active_rows && line >= lead && line < active_end) {
-      iram_copy_words(row_dst, (const uint32_t*)active_rows[line - lead], row_words);
-    } else {
-      iram_zero_words(row_dst, row_words);
+squid_scan_next_t IRAM_ATTR squid_scan_choose_next_frame(squid_scan_t* scan) {
+    /* end_requested first: the task stores it after its last calls_queued, so
+     * seeing it set means seeing every call queued before it. */
+    bool end_requested = __atomic_load_n(&scan->end_requested, __ATOMIC_ACQUIRE);
+    uint32_t calls_queued = __atomic_load_n(&scan->calls_queued, __ATOMIC_ACQUIRE);
+    if (squid_scan_repeats_left(scan)) {
+        scan->playing_repeats_started++;
+        scan->calls_finished_at_frame_end = scan->next_call - 1;
+        return SQUID_SCAN_NEXT_REPEAT;
     }
-  }
-
-  const uint32_t chunk_bytes = (uint32_t)((size_t)chunk_lines * row_bytes);
-  desc->dw0.size = chunk_bytes;
-  desc->dw0.length = chunk_bytes;
-  desc->dw0.suc_eof = 1;
-  desc->dw0.owner = DMA_DESCRIPTOR_BUFFER_OWNER_DMA;
-
-  scan->feed_line += chunk_lines;
-  if (scan->feed_line >= scan->data_line_count) {
-    scan->feed_line = 0;
-    const bool same_frame_again = squid_frame_pass_again(&scan->pass);
-    const bool repeats_left =
-        !scan->playing_hold && (scan->playing_repeats_started < scan->slot_repeats[scan->playing_slot]);
-    const uint32_t finished_at_vsync = same_frame_again || repeats_left ? (scan->next_call - 1) : scan->next_call;
-    const uint32_t frame_num = scan->frames_fed;
-    scan->frame_done_calls[frame_num & 3u] = finished_at_vsync;
-    scan->frames_fed = frame_num + 1;
-    scan->decisions++;
-    if (same_frame_again) {
-      scan->repeated_frames++;
-      return;
-    }
-    squid_frame_pass_begin(&scan->pass);
-
-    const bool end_requested = __atomic_load_n(&scan->end_requested, __ATOMIC_ACQUIRE);
-    const uint32_t calls_queued = __atomic_load_n(&scan->calls_queued, __ATOMIC_ACQUIRE);
-    if (repeats_left) {
-      scan->playing_repeats_started++;
-    } else if (scan->next_call != calls_queued) {
-      scan->playing_slot = (int)(scan->next_call % SQUID_SCAN_QUEUE_SLOTS);
-      scan->next_call++;
-      scan->playing_hold = false;
-      scan->playing_repeats_started = 1;
-    } else if (end_requested) {
-      lcd_ll_enable_auto_next_frame(scan->lcd.dev, false);
-      lcd_trigger_update(scan->lcd.dev);
-      scan->stop_at_frame_end = true;
-      scan->stop_after_frame = scan->frames_fed;
-      scan->feed_stopped = true;
-    } else {
-      scan->playing_hold = true;
-      scan->late_frames++;
-    }
-  }
-}
-
-/* The slot the DMA finished last. Read from the register, not from the event:
- * more slots may have ended since the interrupt was raised. */
-FORCE_INLINE_ATTR int last_ended_bounce_slot(const squid_scan_t* scan) {
-  const uintptr_t descriptor = GDMA.channel[scan->dma_channel_id].out.eof_des_addr;
-  return (int)((descriptor - (uintptr_t)scan->bounce_descs) / sizeof(*scan->bounce_descs));
-}
-
-/*
- * The DMA read a slot before it was refilled: the panel got rows of another
- * part of the frame, and the feed no longer knows where in the frame the DMA
- * is. Nothing driven may follow. All slots hold from here on, and the LCD stops
- * at the end of the frame it is in; the task finds late_refills counted.
- */
-static void IRAM_ATTR stop_after_late_refill(squid_scan_t* scan) {
-  scan->late_refills++;
-  scan->feed_stopped = true;
-  for (int slot = 0; slot < SQUID_BOUNCE_SLOTS; ++slot) fill_next_bounce_slot(scan, slot);
-  lcd_ll_enable_auto_next_frame(scan->lcd.dev, false);
-  lcd_trigger_update(scan->lcd.dev);
-  scan->stop_after_frame = scan->stream_frames + 1;
-  scan->stop_at_frame_end = true;
-}
-
-static bool IRAM_ATTR on_bounce_eof(gdma_channel_handle_t channel, gdma_event_data_t* event, void* argument) {
-  (void)channel;
-  (void)event;
-  squid_scan_t* scan = argument;
-  if (!scan->stream_running) return false;
-  const uint32_t now_us = (uint32_t)esp_timer_get_time();
-  const int ended = squid_bounce_ring_ended(&scan->ring, last_ended_bounce_slot(scan), now_us);
-  if (ended == 0) return false;
-  /* After the last frame every slot holds: late or not makes no difference. */
-  if (!scan->feed_stopped) {
-    const uint32_t gap_us = now_us - scan->ring.last_us;
-    if (gap_us > scan->longest_refill_gap_us) scan->longest_refill_gap_us = gap_us;
-    if (ended > 1) scan->caught_up_refills++;
-    if (squid_bounce_ring_overtaken(&scan->ring, 0, ended)) {
-      stop_after_late_refill(scan);
-      return false;
-    }
-  }
-  for (int i = 0; i < ended && i < SQUID_BOUNCE_SLOTS; ++i) {
-    const bool holding = scan->feed_stopped;
-    fill_next_bounce_slot(scan, (scan->ring.next_slot + i) % SQUID_BOUNCE_SLOTS);
-    if (holding) continue;
-    const int ended_now =
-        squid_bounce_ring_ended(&scan->ring, last_ended_bounce_slot(scan), (uint32_t)esp_timer_get_time());
-    if (squid_bounce_ring_overtaken(&scan->ring, i, ended_now)) {
-      stop_after_late_refill(scan);
-      return false;
-    }
-  }
-  squid_bounce_ring_advance(&scan->ring, ended, now_us);
-  return false;
-}
-
-#else /* !SQUID_USE_SRAM_BOUNCE */
-
-static bool IRAM_ATTR on_decision_point(gdma_channel_handle_t channel, gdma_event_data_t* event, void* argument) {
-  (void)channel;
-  (void)event;
-  squid_scan_t* scan = argument;
-  if (!scan->stream_running || scan->stop_at_frame_end) return false;
-
-  int playing_slot = (int)((scan->next_call - 1) % SQUID_SCAN_QUEUE_SLOTS);
-  bool repeats_left = !scan->playing_hold && scan->playing_repeats_started < scan->slot_repeats[playing_slot];
-
-  /*
-   * Too late? Once the DMA has fetched one of the last items, it may have
-   * read the last link already: the one the frame-end interrupt set to the
-   * all-hold list. So a filler frame follows whatever is chosen now; book
-   * it so. A call cut short by it resumes after the filler with the frames
-   * it has left (the filler is a 0 V frame, as between runs).
-   *
-   * An item before the decision item means the same: the DMA went past the
-   * end and is in the next frame. The address alone would not show that
-   * when the all-hold list follows itself, as it does while fillers play.
-   */
-  uintptr_t fetched_item = dma_get_prefetched_desc_addr(scan->dma_channel_id);
-  if (fetched_item < scan->playing_list->decision_item || fetched_item >= scan->playing_list->late_from_item) {
-    scan->late_decisions++;
-    scan->late_frames++;
-    if (repeats_left) {
-      scan->resume_repeats_started = scan->playing_repeats_started;
-      scan->next_call--;
-    }
-    scan->playing_hold = true;
-    scan->playing_list = &scan->hold_list;
+    /* The call playing is done when this frame ends (a filler hold frame plays
+     * no call: every call before next_call is done). */
     scan->calls_finished_at_frame_end = scan->next_call;
-    scan->decisions++;
-    return false;
-  }
-
-  const frame_list_t* successor = &scan->hold_list;
-  /* end_requested first: the task stores it after its last calls_queued, so
-   * seeing it set means seeing every call queued before it. */
-  bool end_requested = __atomic_load_n(&scan->end_requested, __ATOMIC_ACQUIRE);
-  uint32_t calls_queued = __atomic_load_n(&scan->calls_queued, __ATOMIC_ACQUIRE);
-  /* Unless the call playing repeats, it is done when this frame ends (a
-   * filler hold frame plays no call: every call before next_call is done). */
-  uint32_t finished_at_frame_end = scan->next_call;
-  if (repeats_left) {
-    successor = scan->playing_list;
-    scan->playing_repeats_started++;
-    finished_at_frame_end = scan->next_call - 1;
-  } else if (scan->next_call != calls_queued) {
-    successor = &scan->slot_lists[scan->next_call % SQUID_SCAN_QUEUE_SLOTS];
-    scan->next_call++;
-    scan->playing_hold = false;
-    scan->playing_repeats_started = scan->resume_repeats_started + 1;
-    scan->resume_repeats_started = 0;
-  } else if (end_requested) {
-    /* Settings only take effect through the update bit. */
-    lcd_ll_enable_auto_next_frame(scan->lcd.dev, false);
-    lcd_trigger_update(scan->lcd.dev);
-    scan->stop_at_frame_end = true;
-  } else {
-    scan->playing_hold = true;
-    scan->late_frames++;
-  }
-  *scan->playing_list->tail_next_link = successor->head;
-  scan->playing_list = successor;
-  scan->calls_finished_at_frame_end = finished_at_frame_end;
-  scan->decisions++;
-  return false;
+    if (scan->next_call != calls_queued) {
+        scan->next_call++;
+        scan->playing_hold = false;
+        scan->playing_repeats_started = scan->resume_repeats_started + 1;
+        scan->resume_repeats_started = 0;
+        return SQUID_SCAN_NEXT_CALL;
+    }
+    if (end_requested) {
+        squid_chip_set_auto_next_frame(scan->lcd.dev, false);
+        squid_chip_apply_lcd_settings(scan->lcd.dev);
+        scan->stop_at_frame_end = true;
+    } else {
+        scan->playing_hold = true;
+        scan->late_frames++;
+    }
+    return SQUID_SCAN_NEXT_HOLD;
 }
-
-#endif /* SQUID_USE_SRAM_BOUNCE */
 
 /*
  * End of every frame: frame statistics, progress, and the stop. Frames follow
- * each other in hardware (auto-next-frame) until the decision point clears it.
- *
- * The frame now starting has not had its decision point yet. Its list's last
- * link is set to the all-hold list here, so that if that decision is missed
- * (the interrupt held off past the end of the list) the DMA plays a 0 V frame,
- * never a repeat of a drive frame or a stale slot. Slot lists are queued with
- * that link already; this covers a repeating list and the hold list itself.
+ * each other in hardware (auto-next-frame) until squid_scan_choose_next_frame()
+ * clears it.
  */
 static void IRAM_ATTR lcd_interrupt_handler(void* argument) {
-  squid_scan_t* scan = argument;
-  lcd_cam_dev_t* lcd_device = scan->lcd.dev;
-  uint32_t status = lcd_ll_get_interrupt_status(lcd_device);
-  lcd_ll_clear_interrupt_status(lcd_device, status);
+    squid_scan_t* scan = argument;
+    lcd_cam_dev_t* lcd_device = scan->lcd.dev;
+    uint32_t status = lcd_ll_get_interrupt_status(lcd_device);
+    lcd_ll_clear_interrupt_status(lcd_device, status);
 
-#ifdef LCD_LL_EVENT_UNDERRUN
-  if (status & LCD_LL_EVENT_UNDERRUN) scan->underruns++;
-#endif
-  if (!(status & LCD_LL_EVENT_VSYNC_END) || !scan->stream_running) return;
+    if (status & SQUID_CHIP_LCD_UNDERRUN_EVENT) scan->underruns++;
+    if (!(status & LCD_LL_EVENT_VSYNC_END) || !scan->stream_running) return;
 
-  /* The frame ending had its successor chosen at its decision point. */
-  uint32_t frame_index = scan->stream_frames;
-  if (scan->decisions < frame_index + 1) scan->missed_decisions++;
-  scan->stream_frames = frame_index + 1;
-  int64_t now_us = esp_timer_get_time();
-  if (frame_index == 0) scan->first_frame_end_us = now_us;
-  if (frame_index > 0) {
-    uint32_t frame_us = (uint32_t)(now_us - scan->last_frame_end_us);
-    if (frame_us < scan->shortest_frame_us) scan->shortest_frame_us = frame_us;
-    if (frame_us > scan->longest_frame_us) scan->longest_frame_us = frame_us;
-  }
-  scan->last_frame_end_us = now_us;
+    /* The frame ending had its successor chosen while it played. */
+    uint32_t frame_index = scan->stream_frames;
+    if (scan->decisions < frame_index + 1) scan->missed_decisions++;
+    scan->stream_frames = frame_index + 1;
+    int64_t now_us = esp_timer_get_time();
+    if (frame_index == 0) scan->first_frame_end_us = now_us;
+    if (frame_index > 0) {
+        uint32_t frame_us = (uint32_t)(now_us - scan->last_frame_end_us);
+        if (frame_us < scan->shortest_frame_us) scan->shortest_frame_us = frame_us;
+        if (frame_us > scan->longest_frame_us) scan->longest_frame_us = frame_us;
+    }
+    scan->last_frame_end_us = now_us;
 
-  BaseType_t higher_priority_task_woken = pdFALSE;
-#if defined(SQUID_USE_SRAM_BOUNCE) && SQUID_USE_SRAM_BOUNCE
-  if (scan->stop_at_frame_end && (frame_index + 1 >= scan->stop_after_frame)) {
-    disconnect_gate_clock(scan);
-    scan->calls_finished = scan->calls_queued;
-    scan->stream_running = false;
-    xSemaphoreGiveFromISR(scan->progress, &higher_priority_task_woken);
-  } else if (frame_index < scan->frames_fed) {
-    const uint32_t done = scan->frame_done_calls[frame_index & 3u];
-    if (done != scan->calls_finished) {
-      scan->calls_finished = done;
-      xSemaphoreGiveFromISR(scan->progress, &higher_priority_task_woken);
+    BaseType_t higher_priority_task_woken = pdFALSE;
+    if (scan->stop_at_frame_end) {
+        /* At once, before the free-running timer could start a pulse. */
+        disconnect_gate_clock(scan);
+        scan->calls_finished = scan->calls_queued;
+        scan->stream_running = false;
+        xSemaphoreGiveFromISR(scan->progress, &higher_priority_task_woken);
+    } else {
+        squid_scan_feed_on_frame_end(scan, frame_index + 1);
+        if (scan->calls_finished_at_frame_end != scan->calls_finished) {
+            scan->calls_finished = scan->calls_finished_at_frame_end;
+            xSemaphoreGiveFromISR(scan->progress, &higher_priority_task_woken);
+        }
     }
-  }
-#else
-  if (scan->stop_at_frame_end) {
-    /* At once, before the free-running timer could start a pulse. */
-    disconnect_gate_clock(scan);
-    scan->calls_finished = scan->calls_queued;
-    scan->stream_running = false;
-    xSemaphoreGiveFromISR(scan->progress, &higher_priority_task_woken);
-  } else {
-    /* When the decision was missed, the all-hold list is playing, and its
-     * link is still the one chosen when it last played. */
-    bool decision_missed = scan->decisions < frame_index + 1;
-    const frame_list_t* starting_list = decision_missed ? &scan->hold_list : scan->playing_list;
-    if (scan->decisions <= frame_index + 1) {
-      *starting_list->tail_next_link = scan->hold_list.head;
-    }
-    if (scan->calls_finished_at_frame_end != scan->calls_finished) {
-      scan->calls_finished = scan->calls_finished_at_frame_end;
-      xSemaphoreGiveFromISR(scan->progress, &higher_priority_task_woken);
-    }
-  }
-#endif
-  if (higher_priority_task_woken) portYIELD_FROM_ISR();
+    if (higher_priority_task_woken) portYIELD_FROM_ISR();
 }
 
 /* ------------------------------------------------------------------------- */
 /* Setup helpers                                                              */
 /* ------------------------------------------------------------------------- */
 
-/* The SQUID error for an ESP-IDF error code. */
-static squid_err_t from_esp_error(esp_err_t error) {
-  switch (error) {
-    case ESP_OK:
-      return SQUID_OK;
-    case ESP_ERR_NO_MEM:
-      return SQUID_ERR_NO_MEM;
-    case ESP_ERR_NOT_FOUND:
-      return SQUID_ERR_NOT_FOUND;
-    case ESP_ERR_INVALID_ARG:
-      return SQUID_ERR_ARG;
-    default:
-      return SQUID_ERR_IO;
-  }
-}
-
-/* Logs a failed ESP-IDF call and returns from the calling function. */
-#define RETURN_ON_ESP_ERROR(call, what)                                      \
-  do {                                                                       \
-    esp_err_t esp_error_code = (call);                                       \
-    if (esp_error_code != ESP_OK) {                                          \
-      ESP_LOGE(TAG, "%s failed: %s", what, esp_err_to_name(esp_error_code)); \
-      return from_esp_error(esp_error_code);                                 \
-    }                                                                        \
-  } while (0)
-
 /* Rounds nanoseconds to timer ticks at `resolution_hz`. */
 static uint32_t nanoseconds_to_ticks(uint32_t nanoseconds, uint32_t resolution_hz) {
-  return (uint32_t)(((uint64_t)nanoseconds * resolution_hz + 500000000u) / 1000000000u);
+    return (uint32_t)(((uint64_t)nanoseconds * resolution_hz + 500000000u) / 1000000000u);
 }
 
 /* CKV timer ticks (12.5 ns each) in whole nanoseconds. */
 static uint32_t gate_clock_ticks_to_ns(uint32_t ticks) {
-  return (uint32_t)((uint64_t)ticks * 1000000000u / GATE_CLOCK_TIMER_RESOLUTION_HZ);
+    return (uint32_t)((uint64_t)ticks * 1000000000u / GATE_CLOCK_TIMER_RESOLUTION_HZ);
 }
 
 /* Routes a peripheral output signal to a pin through the GPIO matrix, and keeps
  * the pin's input enabled so the signal can be read back (CKV sync, self-tests). */
 static void route_output_signal(int gpio_number, int signal_index) {
-  gpio_func_sel((gpio_num_t)gpio_number, PIN_FUNC_GPIO);
-  gpio_set_direction((gpio_num_t)gpio_number, GPIO_MODE_INPUT_OUTPUT);
-  esp_rom_gpio_connect_out_signal((uint32_t)gpio_number, (uint32_t)signal_index, false, false);
+    gpio_func_sel((gpio_num_t)gpio_number, PIN_FUNC_GPIO);
+    gpio_set_direction((gpio_num_t)gpio_number, GPIO_MODE_INPUT_OUTPUT);
+    esp_rom_gpio_connect_out_signal((uint32_t)gpio_number, (uint32_t)signal_index, false, false);
 }
 
 /*
- * Clocks for LCD_CAM, in the order esp_lcd's RGB driver uses, then the S31's
- * in-block clock gate (see the file comment). Fills scan->timing from the
+ * Clocks for LCD_CAM, in the order esp_lcd's RGB driver uses, then the block's
+ * own clock gate (scan_chip.h). Fills scan->timing from the
  * pixel clock actually achieved.
  */
 static squid_err_t start_lcd_clocks(squid_scan_t* scan) {
-  bool already_in_use = false;
-  PERIPH_RCC_ACQUIRE_ATOMIC(lcd_periph_module(), reference_count) {
-    already_in_use = reference_count != 0;
-    if (!already_in_use) {
-      lcd_ll_enable_bus_clock(LCD_PANEL_ID, true);
-      lcd_ll_reset_register(LCD_PANEL_ID);
-#if CONFIG_IDF_TARGET_ESP32S31
-      lcd_ll_select_core_clk_src(LCD_PANEL_ID, LCD_CORE_CLK_SRC_DEFAULT);
-      lcd_ll_set_core_clock_divider(LCD_PANEL_ID, 2, 0, 0);
-#endif
+    bool already_in_use = false;
+    PERIPH_RCC_ACQUIRE_ATOMIC(soc_lcd_rgb_signals[LCD_PANEL_ID].module, reference_count) {
+        already_in_use = reference_count != 0;
+        if (!already_in_use) {
+            lcd_ll_enable_bus_clock(LCD_PANEL_ID, true);
+            lcd_ll_reset_register(LCD_PANEL_ID);
+            SQUID_CHIP_SELECT_LCD_CORE_CLOCK(LCD_PANEL_ID);
+        }
     }
-  }
-  scan->lcd_bus_clock_acquired = true;
-  if (already_in_use) {
-    /* Before touching a register: they belong to the other user. */
-    ESP_LOGE(TAG, "LCD_CAM is already in use (another scan, esp_lcd or a camera driver)");
-    return SQUID_ERR_STATE;
-  }
-  lcd_hal_init(&scan->lcd, LCD_PANEL_ID);
+    scan->lcd_bus_clock_acquired = true;
+    if (already_in_use) {
+        /* Before touching a register: they belong to the other user. */
+        ESP_LOGE(TAG, "LCD_CAM is already in use (another scan, esp_lcd or a camera driver)");
+        return SQUID_ERR_STATE;
+    }
+    lcd_hal_init(&scan->lcd, LCD_PANEL_ID);
 
-#if CONFIG_IDF_TARGET_ESP32S31
-  RETURN_ON_ESP_ERROR(esp_clk_tree_enable_src((soc_module_clk_t)LCD_CORE_CLK_SRC_DEFAULT, true),
-                      "enable LCD core clock source");
-  scan->lcd_core_clock_source_enabled = true;
-  PERIPH_RCC_ATOMIC() { lcd_ll_enable_clock(scan->lcd.dev, true); }
+    RETURN_ON_ESP_ERROR(squid_chip_enable_lcd_core_clock_source(true), "enable LCD core clock source");
+    scan->lcd_core_clock_source_enabled = true;
+    PERIPH_RCC_ATOMIC() { lcd_ll_enable_clock(scan->lcd.dev, true); }
 
-  lcd_ll_mem_set_low_power_mode(scan->lcd.dev, LCD_LL_MEM_LP_MODE_SHUT_DOWN);
-  lcd_ll_mem_power_by_pmu(scan->lcd.dev);
-  lcd_ll_enable_trans_buffer(scan->lcd.dev, true);
-#else
-  lcd_ll_enable_clock(scan->lcd.dev, true);
-#endif
+    lcd_ll_mem_set_low_power_mode(scan->lcd.dev, LCD_LL_MEM_LP_MODE_SHUT_DOWN);
+    lcd_ll_mem_power_by_pmu(scan->lcd.dev);
+    lcd_ll_enable_trans_buffer(scan->lcd.dev, true);
 
-  RETURN_ON_ESP_ERROR(esp_clk_tree_enable_src((soc_module_clk_t)LCD_CLK_SRC_DEFAULT, true), "enable LCD clock source");
-  scan->lcd_clock_source_enabled = true;
-  uint32_t source_clock_hz = 0;
-  RETURN_ON_ESP_ERROR(esp_clk_tree_src_get_freq_hz((soc_module_clk_t)LCD_CLK_SRC_DEFAULT,
-                                                   ESP_CLK_TREE_SRC_FREQ_PRECISION_CACHED, &source_clock_hz),
-                      "read LCD clock source frequency");
-#if CONFIG_IDF_TARGET_ESP32S31
-  PERIPH_RCC_ATOMIC() { lcd_ll_select_clk_src(LCD_PANEL_ID, LCD_CLK_SRC_DEFAULT); }
-#else
-  lcd_ll_select_clk_src(scan->lcd.dev, LCD_CLK_SRC_DEFAULT);
-#endif
+    RETURN_ON_ESP_ERROR(esp_clk_tree_enable_src((soc_module_clk_t)LCD_CLK_SRC_DEFAULT, true),
+                        "enable LCD clock source");
+    scan->lcd_clock_source_enabled = true;
+    uint32_t source_clock_hz = 0;
+    RETURN_ON_ESP_ERROR(esp_clk_tree_src_get_freq_hz((soc_module_clk_t)LCD_CLK_SRC_DEFAULT,
+                                                     ESP_CLK_TREE_SRC_FREQ_PRECISION_CACHED,
+                                                     &source_clock_hz),
+                        "read LCD clock source frequency");
+    PERIPH_RCC_ATOMIC() { lcd_ll_select_clk_src(LCD_PANEL_ID, LCD_CLK_SRC_DEFAULT); }
 
-  hal_utils_clk_div_t divider = {0};
-  uint32_t pixel_clock_hz =
-      lcd_hal_cal_pclk_freq(&scan->lcd, source_clock_hz, scan->config.panel->pixel_clock_hz, &divider);
-  if (pixel_clock_hz == 0) {
-    ESP_LOGE(TAG, "no clock divider gives %u Hz", (unsigned)scan->config.panel->pixel_clock_hz);
-    return SQUID_ERR_TIMING;
-  }
-#if CONFIG_IDF_TARGET_ESP32S31
-  PERIPH_RCC_ATOMIC() {
-    lcd_ll_set_group_clock_coeff(LCD_PANEL_ID, (int)divider.integer, (int)divider.denominator, (int)divider.numerator);
-  }
+    hal_utils_clk_div_t divider = {0};
+    uint32_t pixel_clock_hz = lcd_hal_cal_pclk_freq(&scan->lcd, source_clock_hz,
+                                                    scan->config.panel->pixel_clock_hz, &divider);
+    if (pixel_clock_hz == 0) {
+        ESP_LOGE(TAG, "no clock divider gives %u Hz", (unsigned)scan->config.panel->pixel_clock_hz);
+        return SQUID_ERR_TIMING;
+    }
+    PERIPH_RCC_ATOMIC() {
+        lcd_ll_set_group_clock_coeff(LCD_PANEL_ID, (int)divider.integer, (int)divider.denominator,
+                                     (int)divider.numerator);
+    }
 
-  /* The in-block gate: on, the 160 MHz input, no further division. */
-  scan->lcd.dev->lcd_clock.clk_en = 1;
-  scan->lcd.dev->lcd_clock.lcd_clk_sel = 2;
-  scan->lcd.dev->lcd_clock.lcd_clkm_div_num = 1;
-  scan->lcd.dev->lcd_clock.lcd_clkm_div_a = 0;
-  scan->lcd.dev->lcd_clock.lcd_clkm_div_b = 0;
-#else
-  lcd_ll_set_group_clock_coeff(scan->lcd.dev, (int)divider.integer, (int)divider.denominator, (int)divider.numerator);
-#endif
+    squid_chip_open_lcd_clock_gate(scan->lcd.dev);
 
-  lcd_ll_reset(scan->lcd.dev);
-  lcd_ll_fifo_reset(scan->lcd.dev);
+    lcd_ll_reset(scan->lcd.dev);
+    lcd_ll_fifo_reset(scan->lcd.dev);
 
-  /* The achieved clock goes in as the peripheral clock, so the model's own
-   * integer divider is 1 and the timing describes exactly what is sent. */
-  squid_timing_report_t report;
-  squid_err_t timing_result = squid_timing_derive(scan->config.panel, pixel_clock_hz, &scan->timing, &report);
-  for (int issue = 0; issue < report.issue_count; issue++) {
-    ESP_LOGE(TAG, "timing: %s", report.issues[issue]);
-  }
-  return timing_result;
+    /* The achieved clock goes in as the peripheral clock, so the model's own
+     * integer divider is 1 and the timing describes exactly what is sent. */
+    squid_timing_report_t report;
+    squid_err_t timing_result =
+        squid_timing_derive(scan->config.panel, pixel_clock_hz, &scan->timing, &report);
+    for (int issue = 0; issue < report.issue_count; issue++) {
+        ESP_LOGE(TAG, "timing: %s", report.issues[issue]);
+    }
+    return timing_result;
 }
 
 /*
@@ -828,327 +295,88 @@ static squid_err_t start_lcd_clocks(squid_scan_t* scan) {
  * checks the result against the panel's limits.
  */
 static squid_err_t place_latch_in_line(squid_scan_t* scan) {
-  const squid_scan_timing_t* timing = &scan->timing;
-  /* CKV falls as soon as it can (a gate line is on while CKV is high, and
-   * XLE switches the sources): one tick after the timer's restart. */
-  uint32_t fall_ticks = 1u;
-  uint32_t low_ticks = nanoseconds_to_ticks(timing->gate_clock_low_ns, GATE_CLOCK_TIMER_RESOLUTION_HZ);
-  scan->gate_clock_fall_ticks = fall_ticks;
-  scan->gate_clock_rise_ticks = fall_ticks + low_ticks;
+    const squid_scan_timing_t* timing = &scan->timing;
+    /* CKV falls as soon as it can (a gate line is on while CKV is high, and
+     * XLE switches the sources): one tick after the timer's restart. */
+    uint32_t fall_ticks = 1u;
+    uint32_t low_ticks = nanoseconds_to_ticks(timing->gate_clock_low_ns, GATE_CLOCK_TIMER_RESOLUTION_HZ);
+    scan->gate_clock_fall_ticks = fall_ticks;
+    scan->gate_clock_rise_ticks = fall_ticks + low_ticks;
 
-  squid_timing_report_t report;
-  squid_err_t result = squid_timing_place_latch(
-      scan->config.panel, timing, gate_clock_ticks_to_ns(fall_ticks + GATE_CLOCK_SYNC_LATENCY_TICKS),
-      gate_clock_ticks_to_ns(fall_ticks + low_ticks + GATE_CLOCK_SYNC_LATENCY_TICKS), scan->config.latch_offset_clocks,
-      &scan->latch, &report);
-  for (int issue = 0; issue < report.issue_count; issue++) {
-    ESP_LOGE(TAG, "latch placement: %s", report.issues[issue]);
-  }
-  ESP_LOGI(TAG, "XLE %u clocks into the line: SPV setup %d ns, hold %d ns", (unsigned)scan->latch.latch_offset_clocks,
-           (int)scan->latch.gate_start_setup_ns, (int)scan->latch.gate_start_hold_ns);
-  if (scan->latch.latch_offset_clocks > LATCH_OFFSET_MAX_CLOCKS) {
-    ESP_LOGE(TAG, "latch placement: XLE offset does not fit its register");
-    return SQUID_ERR_TIMING;
-  }
-  return result;
+    squid_timing_report_t report;
+    squid_err_t result = squid_timing_place_latch(
+        scan->config.panel, timing, gate_clock_ticks_to_ns(fall_ticks + GATE_CLOCK_SYNC_LATENCY_TICKS),
+        gate_clock_ticks_to_ns(fall_ticks + low_ticks + GATE_CLOCK_SYNC_LATENCY_TICKS),
+        scan->config.latch_offset_clocks, &scan->latch, &report);
+    for (int issue = 0; issue < report.issue_count; issue++) {
+        ESP_LOGE(TAG, "latch placement: %s", report.issues[issue]);
+    }
+    ESP_LOGI(TAG, "XLE %u clocks into the line: SPV setup %d ns, hold %d ns",
+             (unsigned)scan->latch.latch_offset_clocks, (int)scan->latch.gate_start_setup_ns,
+             (int)scan->latch.gate_start_hold_ns);
+    if (scan->latch.latch_offset_clocks > LATCH_OFFSET_MAX_CLOCKS) {
+        ESP_LOGE(TAG, "latch placement: XLE offset does not fit its register");
+        return SQUID_ERR_TIMING;
+    }
+    return result;
 }
 
 /* LCD_CAM in RGB mode: line and frame shape from scan->timing. */
 static void configure_lcd_timing(squid_scan_t* scan) {
-  lcd_cam_dev_t* lcd_device = scan->lcd.dev;
-  const squid_panel_timing_t* panel = scan->config.panel;
-  const squid_scan_timing_t* timing = &scan->timing;
+    lcd_cam_dev_t* lcd_device = scan->lcd.dev;
+    const squid_panel_timing_t* panel = scan->config.panel;
+    const squid_scan_timing_t* timing = &scan->timing;
 
-  lcd_ll_set_clock_idle_level(lcd_device, false);
-  lcd_ll_set_pixel_clock_edge(lcd_device, false);
-  lcd_ll_enable_rgb_mode(lcd_device, true);
-  lcd_ll_set_dma_read_stride(lcd_device, panel->bus_width_bits);
-  lcd_ll_set_data_wire_width(lcd_device, panel->bus_width_bits);
-#if CONFIG_IDF_TARGET_ESP32S31
-  lcd_ll_enable_color_convert(lcd_device, false);
-#else
-  lcd_ll_enable_rgb_yuv_convert(lcd_device, false);
-#endif
-  lcd_ll_reverse_wire_bit_order(lcd_device, false);
-  lcd_ll_set_phase_cycles(lcd_device, 0, 0, 1); /* data phase only */
-  lcd_ll_enable_output_always_on(lcd_device, true);
+    lcd_ll_set_clock_idle_level(lcd_device, false);
+    lcd_ll_set_pixel_clock_edge(lcd_device, false);
+    lcd_ll_enable_rgb_mode(lcd_device, true);
+    lcd_ll_set_dma_read_stride(lcd_device, panel->bus_width_bits);
+    lcd_ll_set_data_wire_width(lcd_device, panel->bus_width_bits);
+    lcd_ll_enable_color_convert(lcd_device, false);
+    lcd_ll_reverse_wire_bit_order(lcd_device, false);
+    lcd_ll_set_phase_cycles(lcd_device, 0, 0, 1); /* data phase only */
+    lcd_ll_enable_output_always_on(lcd_device, true);
 
-  /* Idle levels; each signal pulses to the opposite level.
-   * XLE (HSYNC) idles low, SPV (VSYNC) idles high, XSTL (DE) idles high. */
-  lcd_ll_set_idle_level(lcd_device, false, true, true);
-  lcd_ll_set_blank_cycles(lcd_device, 1, 1);
+    /* Idle levels; each signal pulses to the opposite level.
+     * XLE (HSYNC) idles low, SPV (VSYNC) idles high, XSTL (DE) idles high. */
+    lcd_ll_set_idle_level(lcd_device, false, true, true);
+    lcd_ll_set_blank_cycles(lcd_device, 1, 1);
 
-  /* XLE moved latch_offset clocks into the line (see the notes at the top);
-   * the data window follows it, out of the front porch. */
-  uint32_t data_delay_clocks = scan->latch.data_delay_clocks;
-  lcd_ll_set_horizontal_timing(lcd_device, timing->latch_enable_clocks, timing->back_porch_clocks + data_delay_clocks,
-                               timing->data_clocks, timing->front_porch_clocks - data_delay_clocks);
-  /* One SPV line, no back porch (lead-in lines carry all-hold data instead),
-   * the data lines, and one final line without data. */
-  lcd_ll_set_vertical_timing(lcd_device, 1, 0, (uint32_t)scan->data_line_count, 1);
+    /* XLE moved latch_offset clocks into the line (see the notes at the top);
+     * the data window follows it, out of the front porch. */
+    uint32_t data_delay_clocks = scan->latch.data_delay_clocks;
+    lcd_ll_set_horizontal_timing(lcd_device, timing->latch_enable_clocks,
+                                 timing->back_porch_clocks + data_delay_clocks, timing->data_clocks,
+                                 timing->front_porch_clocks - data_delay_clocks);
+    /* One SPV line, no back porch (lead-in lines carry all-hold data instead),
+     * the data lines, and one final line without data. */
+    lcd_ll_set_vertical_timing(lcd_device, 1, 0, (uint32_t)scan->data_line_count, 1);
 
-  /* XLE in every line, including the SPV line and the final one: CKV is
-   * restarted from it, and the final XLE latches the last data line. */
-  lcd_ll_enable_output_hsync_in_porch_region(lcd_device, true);
-  lcd_ll_set_hsync_position(lcd_device, scan->latch.latch_offset_clocks);
-  lcd_ll_enable_auto_next_frame(lcd_device, false);
+    /* XLE in every line, including the SPV line and the final one: CKV is
+     * restarted from it, and the final XLE latches the last data line. */
+    lcd_ll_enable_output_hsync_in_porch_region(lcd_device, true);
+    lcd_ll_set_hsync_position(lcd_device, scan->latch.latch_offset_clocks);
+    lcd_ll_enable_auto_next_frame(lcd_device, false);
 
-  /* Load the settings now. Otherwise the first scan's first frame starts on
-   * the reset values. */
-  lcd_trigger_update(lcd_device);
+    /* Load the settings now. Otherwise the first scan's first frame starts on
+     * the reset values. */
+    squid_chip_apply_lcd_settings(lcd_device);
 }
 
-/* Installs the LCD_CAM interrupt (frame end, and FIFO underrun where supported), in IRAM. */
+/* Installs the LCD_CAM interrupt (frame end and FIFO underrun), in IRAM. */
 static squid_err_t install_lcd_interrupt(squid_scan_t* scan) {
-  int flags = ESP_INTR_FLAG_IRAM | ESP_INTR_FLAG_INTRDISABLED | ESP_INTR_FLAG_SHARED | ESP_INTR_FLAG_LOWMED;
-#ifdef LCD_LL_EVENT_UNDERRUN
-  uint32_t events = LCD_LL_EVENT_VSYNC_END | LCD_LL_EVENT_UNDERRUN;
-#else
-  uint32_t events = LCD_LL_EVENT_VSYNC_END;
-#endif
-  RETURN_ON_ESP_ERROR(
-      esp_intr_alloc_intrstatus(lcd_periph_irq_id(), flags, (uint32_t)lcd_ll_get_interrupt_status_reg(scan->lcd.dev),
-                                events, lcd_interrupt_handler, scan, &scan->lcd_interrupt),
-      "allocate LCD interrupt");
-  PERIPH_RCC_ATOMIC() { lcd_ll_enable_interrupt(scan->lcd.dev, events, true); }
-  lcd_ll_clear_interrupt_status(scan->lcd.dev, UINT32_MAX);
-  esp_intr_enable(scan->lcd_interrupt);
-  return SQUID_OK;
-}
-
-/*
- * Creates one DMA list with an item per mount and checks that ESP-IDF laid it
- * out as the stream expects: it writes links (and, in slot lists, row
- * addresses) straight into the items, so the tail must loop to the head, each
- * item must hold the buffer it was mounted with (one item per mount), and the
- * items must not sit behind a cache.
- */
-#if !(defined(SQUID_USE_SRAM_BOUNCE) && SQUID_USE_SRAM_BOUNCE)
-static uintptr_t dma_list_get_item_addr(gdma_link_list_handle_t list, int item_count, int index) {
-#if CONFIG_IDF_TARGET_ESP32S31
-  (void)item_count;
-  return gdma_link_get_item_addr(list, index);
-#else
-  uintptr_t addr = gdma_link_get_head_addr(list);
-  if (!addr || item_count <= 0) return 0;
-  int target = index < 0 ? (item_count + index) : index;
-  if (target < 0 || target >= item_count) return 0;
-  for (int i = 0; i < target; ++i) {
-    addr = *(const volatile uintptr_t*)(addr + DMA_ITEM_NEXT_LINK_OFFSET);
-    if (!addr) return 0;
-  }
-  return addr;
-#endif
-}
-
-static squid_err_t create_frame_list(gdma_buffer_mount_config_t* mounts, int mount_count, int decision_index,
-                                     frame_list_t* frame_list_out) {
-  mounts[decision_index].flags.mark_eof = true;
-  gdma_link_list_config_t list_config = {
-      .item_alignment = DMA_LIST_ITEM_ALIGNMENT,
-      .num_items = (size_t)mount_count,
-      .flags.check_owner = false,
-  };
-  esp_err_t esp_result = gdma_new_link_list(&list_config, &frame_list_out->list);
-  if (esp_result == ESP_OK) {
-    esp_result = gdma_link_mount_buffers(frame_list_out->list, 0, mounts, (size_t)mount_count, NULL);
-  }
-  if (esp_result != ESP_OK) {
-    ESP_LOGE(TAG, "create and mount a DMA list: %s", esp_err_to_name(esp_result));
-    return SQUID_ERR_STATE;
-  }
-  frame_list_out->head = gdma_link_get_head_addr(frame_list_out->list);
-  uintptr_t tail_item = dma_list_get_item_addr(frame_list_out->list, mount_count, -1);
-  int late_from_index = mount_count - DECISION_LATE_MARGIN_ITEMS;
-  if (late_from_index < 1) late_from_index = 1;
-  frame_list_out->decision_item = dma_list_get_item_addr(frame_list_out->list, mount_count, decision_index);
-  frame_list_out->late_from_item = dma_list_get_item_addr(frame_list_out->list, mount_count, late_from_index);
-  frame_list_out->tail_next_link = (volatile uintptr_t*)(tail_item + DMA_ITEM_NEXT_LINK_OFFSET);
-  bool laid_out_as_expected =
-      *frame_list_out->tail_next_link == frame_list_out->head && !address_is_cached((const void*)tail_item);
-  /* The late-decision check compares addresses: items must ascend. */
-  uintptr_t previous_item = 0;
-  for (int item = 0; item < mount_count && laid_out_as_expected; item++) {
-    uintptr_t item_address = dma_list_get_item_addr(frame_list_out->list, mount_count, item);
-    uintptr_t buffer_field = item_address + DMA_ITEM_BUFFER_OFFSET;
-    laid_out_as_expected =
-        *(volatile uintptr_t*)buffer_field == (uintptr_t)mounts[item].buffer && item_address > previous_item;
-    previous_item = item_address;
-  }
-  if (!laid_out_as_expected) {
-    ESP_LOGE(TAG, "DMA list items are not laid out as this backend expects");
-    return SQUID_ERR_STATE;
-  }
-  return SQUID_OK;
-}
-#endif
-
-/* Allocates the GDMA channel (AXI on S31, AHB on S3) and connects it to LCD_CAM. */
-static squid_err_t create_dma(squid_scan_t* scan) {
-#if CONFIG_IDF_TARGET_ESP32S31
-  gdma_channel_alloc_config_t channel_config = {.flags.isr_cache_safe = true};
-  RETURN_ON_ESP_ERROR(gdma_new_axi_channel(&channel_config, &scan->dma_channel, NULL), "allocate DMA channel");
-#else
-  gdma_channel_alloc_config_t channel_config = {
-      .direction = GDMA_CHANNEL_DIRECTION_TX,
-      .flags.isr_cache_safe = true,
-  };
-  RETURN_ON_ESP_ERROR(gdma_new_ahb_channel(&channel_config, &scan->dma_channel), "allocate DMA channel");
-#endif
-  RETURN_ON_ESP_ERROR(gdma_connect(scan->dma_channel, GDMA_MAKE_TRIGGER(GDMA_TRIG_PERIPH_LCD, 0)),
-                      "connect DMA to LCD");
-#if !CONFIG_IDF_TARGET_ESP32S31
-  RETURN_ON_ESP_ERROR(gdma_set_priority(scan->dma_channel, GDMA_LL_CHANNEL_MAX_PRIORITY), "set DMA priority");
-#endif
-  /* The decision point reads the channel's fetched-item register directly. */
-  int dma_group_id = -1;
-  int dma_channel_id = -1;
-  RETURN_ON_ESP_ERROR(gdma_get_group_channel_id(scan->dma_channel, &dma_group_id, &dma_channel_id),
-                      "read DMA channel id");
-#if CONFIG_IDF_TARGET_ESP32S31
-  if (AXI_DMA_LL_GET_HW(dma_group_id - GDMA_LL_AXI_GROUP_START_ID) != &AXI_DMA || dma_channel_id < 0) {
-    ESP_LOGE(TAG, "unexpected AXI DMA group %d channel %d", dma_group_id, dma_channel_id);
-    return SQUID_ERR_STATE;
-  }
-#else
-  if (GDMA_LL_GET_HW(dma_group_id - GDMA_LL_AHB_GROUP_START_ID) != &GDMA || dma_channel_id < 0) {
-    ESP_LOGE(TAG, "unexpected AHB DMA group %d channel %d", dma_group_id, dma_channel_id);
-    return SQUID_ERR_STATE;
-  }
-#endif
-  scan->dma_channel_id = (uint32_t)dma_channel_id;
-
-  /* The list is reused for every repeat: the hardware must neither check nor
-   * clear the items' owner bits. */
-  gdma_strategy_config_t strategy = {
-      .owner_check = false,
-      .auto_update_desc = false,
-      .eof_till_data_popped = false,
-  };
-  RETURN_ON_ESP_ERROR(gdma_apply_strategy(scan->dma_channel, &strategy), "set DMA strategy");
-
-#if defined(SQUID_USE_SRAM_BOUNCE) && SQUID_USE_SRAM_BOUNCE
-  gdma_transfer_config_t transfer = {
-      .max_data_burst_size = 32,
-      .access_ext_mem = false,
-  };
-  RETURN_ON_ESP_ERROR(gdma_config_transfer(scan->dma_channel, &transfer), "configure DMA");
-
-  scan->bounce_lines = (int)(DMA_ITEM_MAX_BYTES / scan->row_bytes);
-  if (scan->bounce_lines > SQUID_BOUNCE_MAX_LINES) scan->bounce_lines = SQUID_BOUNCE_MAX_LINES;
-  if (scan->bounce_lines < 1) return SQUID_ERR_ARG;
-  if (scan->data_line_count > SQUID_FRAME_PASS_MAX_PARTS * scan->bounce_lines) return SQUID_ERR_ARG;
-  scan->panel_rows = scan->config.panel->height;
-  scan->ring.slot_count = SQUID_BOUNCE_SLOTS;
-  scan->ring.slot_us = (uint32_t)scan->bounce_lines * scan->timing.line_ns / 1000u;
-
-  const size_t bounce_bytes = (size_t)scan->bounce_lines * scan->row_bytes;
-  scan->bounce_descs = heap_caps_aligned_calloc(4, SQUID_BOUNCE_SLOTS, sizeof(*scan->bounce_descs),
-                                                MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
-  scan->slot_rows = heap_caps_calloc((size_t)SQUID_SCAN_QUEUE_SLOTS * (size_t)scan->panel_rows,
-                                     sizeof(*scan->slot_rows), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  if (!scan->bounce_descs || !scan->slot_rows) return SQUID_ERR_NO_MEM;
-
-  for (int i = 0; i < SQUID_BOUNCE_SLOTS; ++i) {
-    scan->bounce_bufs[i] = heap_caps_aligned_calloc(16, 1, bounce_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
-    if (!scan->bounce_bufs[i]) return SQUID_ERR_NO_MEM;
-    scan->bounce_descs[i].buffer = scan->bounce_bufs[i];
-    scan->bounce_descs[i].next = &scan->bounce_descs[(i + 1) % SQUID_BOUNCE_SLOTS];
-    scan->bounce_descs[i].dw0.suc_eof = 1;
-    scan->bounce_descs[i].dw0.owner = DMA_DESCRIPTOR_BUFFER_OWNER_DMA;
-  }
-
-  gdma_tx_event_callbacks_t callbacks = {.on_trans_eof = on_bounce_eof};
-  RETURN_ON_ESP_ERROR(gdma_register_tx_event_callbacks(scan->dma_channel, &callbacks, scan),
-                      "register DMA bounce callback");
-  return SQUID_OK;
-#else
-  gdma_transfer_config_t transfer = {
-      .max_data_burst_size = DMA_BURST_BYTES,
-      .access_ext_mem = scan->config.rows_may_be_in_external_memory,
-  };
-  RETURN_ON_ESP_ERROR(gdma_config_transfer(scan->dma_channel, &transfer), "configure DMA");
-
-  /* The shared block of zero rows: the slot lists' hold lines read its
-   * first row, the all-hold list reads it whole. */
-  scan->hold_block_rows = (int)(DMA_ITEM_MAX_BYTES / scan->row_bytes);
-  if (scan->hold_block_rows > HOLD_BLOCK_MAX_ROWS) scan->hold_block_rows = HOLD_BLOCK_MAX_ROWS;
-  if (scan->hold_block_rows < 1) return SQUID_ERR_ARG; /* a row longer than one DMA item */
-  size_t hold_block_bytes = (size_t)scan->hold_block_rows * scan->row_bytes;
-  scan->hold_row = heap_caps_aligned_calloc(16, 1, hold_block_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
-  /* Only needed to build the lists: CPU-only, so PSRAM when there is some. */
-  gdma_buffer_mount_config_t* line_mounts =
-      heap_caps_calloc((size_t)scan->data_line_count, sizeof(*line_mounts), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if (!line_mounts) {
-    line_mounts =
-        heap_caps_calloc((size_t)scan->data_line_count, sizeof(*line_mounts), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  }
-  if (!line_mounts || !scan->hold_row) {
-    heap_caps_free(line_mounts);
-    return SQUID_ERR_NO_MEM;
-  }
-  if (address_is_cached(scan->hold_row)) {
-    esp_cache_msync(scan->hold_row, hold_block_bytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
-  }
-
-  /* Slot lists: an item per line, every one on the first zero row until a
-   * frame points its rows elsewhere. */
-  scan->decision_line = scan->leading_hold_lines + scan->config.panel->height * DECISION_POINT_PERCENT_OF_ROWS / 100;
-  for (int line = 0; line < scan->data_line_count; line++) {
-    line_mounts[line].buffer = scan->hold_row;
-    line_mounts[line].buffer_alignment = ROW_ADDRESS_ALIGNMENT;
-    line_mounts[line].length = scan->row_bytes;
-  }
-  /* Mounted looping to its own head; the stream rewrites that link. */
-  line_mounts[scan->data_line_count - 1].flags.mark_final = GDMA_FINAL_LINK_TO_HEAD;
-  squid_err_t result = SQUID_OK;
-  for (int slot = 0; slot < SQUID_SCAN_QUEUE_SLOTS && result == SQUID_OK; slot++) {
-    result = create_frame_list(line_mounts, scan->data_line_count, scan->decision_line, &scan->slot_lists[slot]);
-  }
-  /* The stream writes each frame's row addresses into the slot lists'
-   * items, so it relies on one item per line, evenly spaced, alike in every
-   * slot list. */
-  if (result == SQUID_OK) {
-    scan->dma_item_stride =
-        dma_list_get_item_addr(scan->slot_lists[0].list, scan->data_line_count, 1) - scan->slot_lists[0].head;
-  }
-  for (int slot = 0; slot < SQUID_SCAN_QUEUE_SLOTS && result == SQUID_OK; slot++) {
-    const frame_list_t* slot_list = &scan->slot_lists[slot];
-    uintptr_t stride = dma_list_get_item_addr(slot_list->list, scan->data_line_count, 1) - slot_list->head;
-    uintptr_t tail_item = dma_list_get_item_addr(slot_list->list, scan->data_line_count, -1);
-    if (stride != scan->dma_item_stride ||
-        tail_item != slot_list->head + stride * (uintptr_t)(scan->data_line_count - 1)) {
-      ESP_LOGE(TAG, "DMA list items are not evenly spaced");
-      result = SQUID_ERR_STATE;
-    }
-  }
-
-  /* The all-hold list: the same lines, in blocks. Its EOF mark ends the last
-   * block that ends at or before the slot lists' decision line, so the
-   * decision never comes later in a hold frame than in a real one. */
-  if (result == SQUID_OK) {
-    int block_count = (scan->data_line_count + scan->hold_block_rows - 1) / scan->hold_block_rows;
-    int decision_block = (scan->decision_line + 1) / scan->hold_block_rows - 1;
-    if (decision_block < 0) decision_block = 0;
-    memset(line_mounts, 0, sizeof(*line_mounts) * (size_t)block_count);
-    for (int block = 0; block < block_count; block++) {
-      int rows_left = scan->data_line_count - block * scan->hold_block_rows;
-      int rows = rows_left < scan->hold_block_rows ? rows_left : scan->hold_block_rows;
-      line_mounts[block].buffer = scan->hold_row;
-      line_mounts[block].buffer_alignment = ROW_ADDRESS_ALIGNMENT;
-      line_mounts[block].length = (size_t)rows * scan->row_bytes;
-    }
-    line_mounts[block_count - 1].flags.mark_final = GDMA_FINAL_LINK_TO_HEAD;
-    result = create_frame_list(line_mounts, block_count, decision_block, &scan->hold_list);
-  }
-  heap_caps_free(line_mounts);
-  if (result != SQUID_OK) return result;
-
-  gdma_tx_event_callbacks_t callbacks = {.on_trans_eof = on_decision_point};
-  RETURN_ON_ESP_ERROR(gdma_register_tx_event_callbacks(scan->dma_channel, &callbacks, scan),
-                      "register DMA decision-point callback");
-  return SQUID_OK;
-#endif
+    int flags = ESP_INTR_FLAG_IRAM | ESP_INTR_FLAG_INTRDISABLED | ESP_INTR_FLAG_SHARED |
+                ESP_INTR_FLAG_LOWMED;
+    uint32_t events = LCD_LL_EVENT_VSYNC_END | SQUID_CHIP_LCD_UNDERRUN_EVENT;
+    RETURN_ON_ESP_ERROR(
+        esp_intr_alloc_intrstatus(soc_lcd_rgb_signals[LCD_PANEL_ID].irq_id, flags,
+                                  (uint32_t)lcd_ll_get_interrupt_status_reg(scan->lcd.dev), events,
+                                  lcd_interrupt_handler, scan, &scan->lcd_interrupt),
+        "allocate LCD interrupt");
+    PERIPH_RCC_ATOMIC() { lcd_ll_enable_interrupt(scan->lcd.dev, events, true); }
+    lcd_ll_clear_interrupt_status(scan->lcd.dev, UINT32_MAX);
+    esp_intr_enable(scan->lcd_interrupt);
+    return SQUID_OK;
 }
 
 /*
@@ -1158,190 +386,134 @@ static squid_err_t create_dma(squid_scan_t* scan) {
  * the timer and held at its idle level, high (see connect_gate_clock).
  */
 static squid_err_t create_gate_clock(squid_scan_t* scan) {
-  const squid_scan_timing_t* timing = &scan->timing;
-  uint32_t line_ticks = nanoseconds_to_ticks(timing->line_ns, GATE_CLOCK_TIMER_RESOLUTION_HZ);
-  if (line_ticks + GATE_CLOCK_PARKING_AFTER_RISE_TICKS + 1000u > GATE_CLOCK_TIMER_PERIOD_TICKS) {
-    ESP_LOGE(TAG, "line too long for the CKV timer");
-    return SQUID_ERR_TIMING;
-  }
-  uint32_t fall_ticks = scan->gate_clock_fall_ticks;
-  uint32_t rise_ticks = scan->gate_clock_rise_ticks;
+    const squid_scan_timing_t* timing = &scan->timing;
+    uint32_t line_ticks = nanoseconds_to_ticks(timing->line_ns, GATE_CLOCK_TIMER_RESOLUTION_HZ);
+    if (line_ticks + GATE_CLOCK_PARKING_AFTER_RISE_TICKS + 1000u > GATE_CLOCK_TIMER_PERIOD_TICKS) {
+        ESP_LOGE(TAG, "line too long for the CKV timer");
+        return SQUID_ERR_TIMING;
+    }
+    uint32_t fall_ticks = scan->gate_clock_fall_ticks;
+    uint32_t rise_ticks = scan->gate_clock_rise_ticks;
 
-  mcpwm_timer_config_t timer_config = {
-      .group_id = 0,
-      .clk_src = MCPWM_TIMER_CLK_SRC_DEFAULT,
-      .resolution_hz = GATE_CLOCK_TIMER_RESOLUTION_HZ,
-      .count_mode = MCPWM_TIMER_COUNT_MODE_UP,
-      .period_ticks = GATE_CLOCK_TIMER_PERIOD_TICKS,
-  };
-  RETURN_ON_ESP_ERROR(mcpwm_new_timer(&timer_config, &scan->gate_clock_timer), "create CKV timer");
+    mcpwm_timer_config_t timer_config = {
+        .group_id = 0,
+        .clk_src = MCPWM_TIMER_CLK_SRC_DEFAULT,
+        .resolution_hz = GATE_CLOCK_TIMER_RESOLUTION_HZ,
+        .count_mode = MCPWM_TIMER_COUNT_MODE_UP,
+        .period_ticks = GATE_CLOCK_TIMER_PERIOD_TICKS,
+    };
+    RETURN_ON_ESP_ERROR(mcpwm_new_timer(&timer_config, &scan->gate_clock_timer), "create CKV timer");
 
-  mcpwm_operator_config_t operator_config = {.group_id = 0};
-  RETURN_ON_ESP_ERROR(mcpwm_new_operator(&operator_config, &scan->gate_clock_operator), "create CKV operator");
-  RETURN_ON_ESP_ERROR(mcpwm_operator_connect_timer(scan->gate_clock_operator, scan->gate_clock_timer),
-                      "connect CKV operator");
+    mcpwm_operator_config_t operator_config = {.group_id = 0};
+    RETURN_ON_ESP_ERROR(mcpwm_new_operator(&operator_config, &scan->gate_clock_operator),
+                        "create CKV operator");
+    RETURN_ON_ESP_ERROR(mcpwm_operator_connect_timer(scan->gate_clock_operator, scan->gate_clock_timer),
+                        "connect CKV operator");
 
-  mcpwm_comparator_config_t comparator_config = {.flags.update_cmp_on_tez = true};
-  RETURN_ON_ESP_ERROR(
-      mcpwm_new_comparator(scan->gate_clock_operator, &comparator_config, &scan->gate_clock_rise_comparator),
-      "create CKV rise comparator");
-  RETURN_ON_ESP_ERROR(
-      mcpwm_new_comparator(scan->gate_clock_operator, &comparator_config, &scan->gate_clock_fall_comparator),
-      "create CKV fall comparator");
-  RETURN_ON_ESP_ERROR(mcpwm_comparator_set_compare_value(scan->gate_clock_rise_comparator, rise_ticks), "set CKV rise");
-  RETURN_ON_ESP_ERROR(mcpwm_comparator_set_compare_value(scan->gate_clock_fall_comparator, fall_ticks), "set CKV fall");
+    mcpwm_comparator_config_t comparator_config = {.flags.update_cmp_on_tez = true};
+    RETURN_ON_ESP_ERROR(mcpwm_new_comparator(scan->gate_clock_operator, &comparator_config,
+                                             &scan->gate_clock_rise_comparator),
+                        "create CKV rise comparator");
+    RETURN_ON_ESP_ERROR(mcpwm_new_comparator(scan->gate_clock_operator, &comparator_config,
+                                             &scan->gate_clock_fall_comparator),
+                        "create CKV fall comparator");
+    RETURN_ON_ESP_ERROR(mcpwm_comparator_set_compare_value(scan->gate_clock_rise_comparator, rise_ticks),
+                        "set CKV rise");
+    RETURN_ON_ESP_ERROR(mcpwm_comparator_set_compare_value(scan->gate_clock_fall_comparator, fall_ticks),
+                        "set CKV fall");
 
-  mcpwm_generator_config_t generator_config = {.gen_gpio_num = scan->config.pins.gate_clock_gpio};
-  RETURN_ON_ESP_ERROR(mcpwm_new_generator(scan->gate_clock_operator, &generator_config, &scan->gate_clock_generator),
-                      "create CKV generator");
-  /* Remember the generator's matrix signal, then park the pin at its idle level. */
-  scan->gate_clock_gpio = scan->config.pins.gate_clock_gpio;
-  scan->gate_clock_signal = gpio_matrix_get_out_signal(scan->gate_clock_gpio);
-  scan->gate_clock_idle_level = 1; /* high: see the placement notes at the top */
-  gpio_set_level((gpio_num_t)scan->gate_clock_gpio, scan->gate_clock_idle_level);
-  disconnect_gate_clock(scan);
-  RETURN_ON_ESP_ERROR(mcpwm_generator_set_action_on_compare_event(
-                          scan->gate_clock_generator,
-                          MCPWM_GEN_COMPARE_EVENT_ACTION(MCPWM_TIMER_DIRECTION_UP, scan->gate_clock_rise_comparator,
-                                                         MCPWM_GEN_ACTION_HIGH)),
-                      "CKV rise action");
-  RETURN_ON_ESP_ERROR(mcpwm_generator_set_action_on_compare_event(
-                          scan->gate_clock_generator,
-                          MCPWM_GEN_COMPARE_EVENT_ACTION(MCPWM_TIMER_DIRECTION_UP, scan->gate_clock_fall_comparator,
-                                                         MCPWM_GEN_ACTION_LOW)),
-                      "CKV fall action");
-  /* If XLE stops, return to the idle level at the timer's own period end. */
-  RETURN_ON_ESP_ERROR(
-      mcpwm_generator_set_action_on_timer_event(
-          scan->gate_clock_generator,
-          MCPWM_GEN_TIMER_EVENT_ACTION(MCPWM_TIMER_DIRECTION_UP, MCPWM_TIMER_EVENT_FULL, MCPWM_GEN_ACTION_HIGH)),
-      "CKV period-end action");
+    mcpwm_generator_config_t generator_config = {.gen_gpio_num = scan->config.pins.gate_clock_gpio};
+    RETURN_ON_ESP_ERROR(mcpwm_new_generator(scan->gate_clock_operator, &generator_config,
+                                            &scan->gate_clock_generator),
+                        "create CKV generator");
+    /* Remember the generator's matrix signal, then park the pin at its idle level. */
+    scan->gate_clock_gpio = scan->config.pins.gate_clock_gpio;
+    scan->gate_clock_signal = squid_chip_get_output_signal(scan->gate_clock_gpio);
+    scan->gate_clock_idle_level = 1; /* high: see the placement notes at the top */
+    gpio_set_level((gpio_num_t)scan->gate_clock_gpio, scan->gate_clock_idle_level);
+    disconnect_gate_clock(scan);
+    RETURN_ON_ESP_ERROR(
+        mcpwm_generator_set_action_on_compare_event(
+            scan->gate_clock_generator,
+            MCPWM_GEN_COMPARE_EVENT_ACTION(MCPWM_TIMER_DIRECTION_UP, scan->gate_clock_rise_comparator,
+                                           MCPWM_GEN_ACTION_HIGH)),
+        "CKV rise action");
+    RETURN_ON_ESP_ERROR(
+        mcpwm_generator_set_action_on_compare_event(
+            scan->gate_clock_generator,
+            MCPWM_GEN_COMPARE_EVENT_ACTION(MCPWM_TIMER_DIRECTION_UP, scan->gate_clock_fall_comparator,
+                                           MCPWM_GEN_ACTION_LOW)),
+        "CKV fall action");
+    /* If XLE stops, return to the idle level at the timer's own period end. */
+    RETURN_ON_ESP_ERROR(
+        mcpwm_generator_set_action_on_timer_event(
+            scan->gate_clock_generator,
+            MCPWM_GEN_TIMER_EVENT_ACTION(MCPWM_TIMER_DIRECTION_UP, MCPWM_TIMER_EVENT_FULL,
+                                         MCPWM_GEN_ACTION_HIGH)),
+        "CKV period-end action");
 
-  /* XLE is read back from its own pin; the LCD output is routed to it later. */
-  mcpwm_gpio_sync_src_config_t sync_config = {
-      .group_id = 0,
-      .gpio_num = scan->config.pins.latch_enable_gpio,
-      .flags.io_loop_back = 1,
-  };
-  RETURN_ON_ESP_ERROR(mcpwm_new_gpio_sync_src(&sync_config, &scan->line_start_sync), "create XLE sync source");
-  mcpwm_timer_sync_phase_config_t phase_config = {
-      .sync_src = scan->line_start_sync,
-      .count_value = 0,
-      .direction = MCPWM_TIMER_DIRECTION_UP,
-  };
-  RETURN_ON_ESP_ERROR(mcpwm_timer_set_phase_on_sync(scan->gate_clock_timer, &phase_config), "sync CKV timer to XLE");
-  mcpwm_soft_sync_config_t parking_config = {};
-  RETURN_ON_ESP_ERROR(mcpwm_new_soft_sync_src(&parking_config, &scan->parking_sync), "create CKV parking sync");
-  /* Parked past the rise: no edge is due until the next XLE. */
-  scan->parking_ticks = rise_ticks + GATE_CLOCK_PARKING_AFTER_RISE_TICKS;
+    /* XLE is read back from its own pin; the LCD output is routed to it later. */
+    mcpwm_gpio_sync_src_config_t sync_config = {
+        .group_id = 0,
+        .gpio_num = scan->config.pins.latch_enable_gpio,
+    };
+    RETURN_ON_ESP_ERROR(mcpwm_new_gpio_sync_src(&sync_config, &scan->line_start_sync),
+                        "create XLE sync source");
+    mcpwm_timer_sync_phase_config_t phase_config = {
+        .sync_src = scan->line_start_sync,
+        .count_value = 0,
+        .direction = MCPWM_TIMER_DIRECTION_UP,
+    };
+    RETURN_ON_ESP_ERROR(mcpwm_timer_set_phase_on_sync(scan->gate_clock_timer, &phase_config),
+                        "sync CKV timer to XLE");
+    mcpwm_soft_sync_config_t parking_config = {};
+    RETURN_ON_ESP_ERROR(mcpwm_new_soft_sync_src(&parking_config, &scan->parking_sync),
+                        "create CKV parking sync");
+    /* Parked past the rise: no edge is due until the next XLE. */
+    scan->parking_ticks = rise_ticks + GATE_CLOCK_PARKING_AFTER_RISE_TICKS;
 
-  RETURN_ON_ESP_ERROR(mcpwm_timer_enable(scan->gate_clock_timer), "enable CKV timer");
-  scan->gate_clock_timer_enabled = true;
-  RETURN_ON_ESP_ERROR(mcpwm_timer_start_stop(scan->gate_clock_timer, MCPWM_TIMER_START_NO_STOP), "start CKV timer");
-  ESP_LOGI(TAG, "CKV: rise %u, fall %u, period %u ticks at %u Hz", (unsigned)rise_ticks, (unsigned)fall_ticks,
-           (unsigned)timer_config.period_ticks, (unsigned)GATE_CLOCK_TIMER_RESOLUTION_HZ);
-  return SQUID_OK;
+    RETURN_ON_ESP_ERROR(mcpwm_timer_enable(scan->gate_clock_timer), "enable CKV timer");
+    scan->gate_clock_timer_enabled = true;
+    RETURN_ON_ESP_ERROR(mcpwm_timer_start_stop(scan->gate_clock_timer, MCPWM_TIMER_START_NO_STOP),
+                        "start CKV timer");
+    ESP_LOGI(TAG, "CKV: rise %u, fall %u, period %u ticks at %u Hz", (unsigned)rise_ticks,
+             (unsigned)fall_ticks, (unsigned)timer_config.period_ticks,
+             (unsigned)GATE_CLOCK_TIMER_RESOLUTION_HZ);
+    return SQUID_OK;
 }
 
 /* Data pins use the direct IOMUX pads when they match, else the GPIO matrix.
  * Control signals always go through the GPIO matrix. */
 static squid_err_t route_lcd_pins(squid_scan_t* scan) {
-  const squid_scan_pins_t* pins = &scan->config.pins;
-#if CONFIG_IDF_TARGET_ESP32S31
-  const soc_lcd_rgb_signal_desc_t* signals = &soc_lcd_rgb_signals[LCD_PANEL_ID];
-  const soc_lcd_rgb_iomux_desc_t* iomux = &soc_lcd_rgb_iomux_descs[LCD_PANEL_ID];
+    const squid_scan_pins_t* pins = &scan->config.pins;
+    const soc_lcd_rgb_signal_desc_t* signals = &soc_lcd_rgb_signals[LCD_PANEL_ID];
 
-  for (int bit = 0; bit < scan->config.panel->bus_width_bits; bit++) {
-    int gpio_number = pins->data_gpios[bit];
-    if (gpio_number == iomux->data_pins[bit].gpio_num) {
-      RETURN_ON_ESP_ERROR(gpio_iomux_output((gpio_num_t)gpio_number, iomux->data_pins[bit].func),
-                          "route data pin through IOMUX");
-    } else {
-      route_output_signal(gpio_number, signals->data_sigs[bit]);
+    for (int bit = 0; bit < scan->config.panel->bus_width_bits; bit++) {
+        int gpio_number = pins->data_gpios[bit];
+        int direct_function = squid_chip_get_direct_data_function(LCD_PANEL_ID, bit, gpio_number);
+        if (direct_function >= 0) {
+            RETURN_ON_ESP_ERROR(gpio_iomux_output((gpio_num_t)gpio_number, direct_function),
+                                "route data pin through IOMUX");
+        } else {
+            route_output_signal(gpio_number, signals->data_sigs[bit]);
+        }
     }
-  }
-#else
-  const typeof(lcd_periph_rgb_signals.panels[0])* signals = &lcd_periph_rgb_signals.panels[LCD_PANEL_ID];
-  for (int bit = 0; bit < scan->config.panel->bus_width_bits; bit++) {
-    route_output_signal(pins->data_gpios[bit], signals->data_sigs[bit]);
-  }
-#endif
-  route_output_signal(pins->pixel_clock_gpio, signals->pclk_sig);
-  route_output_signal(pins->latch_enable_gpio, signals->hsync_sig);
-  route_output_signal(pins->start_line_gpio, signals->de_sig);
-  route_output_signal(pins->gate_start_gpio, signals->vsync_sig);
-  return SQUID_OK;
+    route_output_signal(pins->pixel_clock_gpio, signals->pclk_sig);
+    route_output_signal(pins->latch_enable_gpio, signals->hsync_sig);
+    route_output_signal(pins->start_line_gpio, signals->de_sig);
+    route_output_signal(pins->gate_start_gpio, signals->vsync_sig);
+    return SQUID_OK;
 }
 
 /* ------------------------------------------------------------------------- */
 /* Per-frame work                                                             */
 /* ------------------------------------------------------------------------- */
 
-#if !(defined(SQUID_USE_SRAM_BOUNCE) && SQUID_USE_SRAM_BOUNCE)
-typedef struct {
-  uintptr_t start;
-  uintptr_t end;
-} address_range_t;
-
-/*
- * Writes the CPU cache back to memory for every row the DMA will read. Rows
- * are grouped into a few address ranges (the frame buffer, the shared hold
- * row) so that the cache is walked once per range instead of once per row.
- */
-static void write_back_rows(const squid_scan_t* scan, const uint8_t* const* rows, int row_count) {
-  address_range_t ranges[MAX_WRITE_BACK_RANGES];
-  int range_count = 0;
-  for (int row = 0; row < row_count; row++) {
-    uintptr_t row_start = (uintptr_t)rows[row];
-    uintptr_t row_end = row_start + scan->row_bytes;
-    int range_index = 0;
-    for (; range_index < range_count; range_index++) {
-      address_range_t* range = &ranges[range_index];
-      bool touches = row_start <= range->end && row_end >= range->start;
-      if (touches) {
-        if (row_start < range->start) range->start = row_start;
-        if (row_end > range->end) range->end = row_end;
-        break;
-      }
-    }
-    if (range_index < range_count) continue;
-    if (range_count < MAX_WRITE_BACK_RANGES) {
-      ranges[range_count++] = (address_range_t){row_start, row_end};
-    } else {
-      /* Out of slots: widen the last range. Rarely used; still correct. */
-      address_range_t* range = &ranges[range_count - 1];
-      if (row_start < range->start) range->start = row_start;
-      if (row_end > range->end) range->end = row_end;
-    }
-  }
-  for (int range_index = 0; range_index < range_count; range_index++) {
-    void* start = (void*)ranges[range_index].start;
-    if (!address_is_cached(start)) continue; /* not cached */
-    esp_cache_msync(start, ranges[range_index].end - ranges[range_index].start,
-                    ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
-  }
-}
-
-/*
- * Points a slot's DMA list at this frame's rows. The hold lines around them
- * keep pointing at the hold row, as mounted at create; only the rows'
- * buffer addresses change (see DMA_ITEM_BUFFER_OFFSET).
- */
-static void mount_rows(squid_scan_t* scan, frame_list_t* frame_list, const uint8_t* const* rows, int row_count) {
-  uintptr_t buffer_field =
-      frame_list->head + scan->dma_item_stride * (uintptr_t)scan->leading_hold_lines + DMA_ITEM_BUFFER_OFFSET;
-  for (int row = 0; row < row_count; row++) {
-    *(volatile uintptr_t*)buffer_field = (uintptr_t)rows[row];
-    buffer_field += scan->dma_item_stride;
-  }
-}
-#endif
-
 /* Stops LCD, DMA and CKV, whatever state they are in. */
 static void stop_scan_hardware(squid_scan_t* scan) {
-  disconnect_gate_clock(scan);
-  lcd_ll_stop(scan->lcd.dev);
-  gdma_stop(scan->dma_channel);
+    disconnect_gate_clock(scan);
+    lcd_ll_stop(scan->lcd.dev);
+    gdma_stop(scan->dma_channel);
 }
 
 /*
@@ -1351,25 +523,27 @@ static void stop_scan_hardware(squid_scan_t* scan) {
  * timer could wrap, so CKV's first pulse is the one in the SPV line.
  */
 static void park_gate_clock(squid_scan_t* scan) {
-  mcpwm_timer_sync_phase_config_t parking = {
-      .sync_src = scan->parking_sync,
-      .count_value = scan->parking_ticks,
-      .direction = MCPWM_TIMER_DIRECTION_UP,
-  };
-  mcpwm_timer_set_phase_on_sync(scan->gate_clock_timer, &parking);
-  mcpwm_soft_sync_activate(scan->parking_sync);
-  /* One-shot to the idle level; the next compare event takes over. */
-  mcpwm_generator_set_force_level(scan->gate_clock_generator, scan->gate_clock_idle_level, false);
-  mcpwm_timer_sync_phase_config_t line_start = {
-      .sync_src = scan->line_start_sync,
-      .count_value = 0,
-      .direction = MCPWM_TIMER_DIRECTION_UP,
-  };
-  mcpwm_timer_set_phase_on_sync(scan->gate_clock_timer, &line_start);
+    mcpwm_timer_sync_phase_config_t parking = {
+        .sync_src = scan->parking_sync,
+        .count_value = scan->parking_ticks,
+        .direction = MCPWM_TIMER_DIRECTION_UP,
+    };
+    mcpwm_timer_set_phase_on_sync(scan->gate_clock_timer, &parking);
+    mcpwm_soft_sync_activate(scan->parking_sync);
+    /* One-shot to the idle level; the next compare event takes over. */
+    mcpwm_generator_set_force_level(scan->gate_clock_generator, scan->gate_clock_idle_level, false);
+    mcpwm_timer_sync_phase_config_t line_start = {
+        .sync_src = scan->line_start_sync,
+        .count_value = 0,
+        .direction = MCPWM_TIMER_DIRECTION_UP,
+    };
+    mcpwm_timer_set_phase_on_sync(scan->gate_clock_timer, &line_start);
 }
 
 /* Calls queued and not yet scanned. */
-static uint32_t pending_calls(const squid_scan_t* scan) { return scan->calls_queued - scan->calls_finished; }
+static uint32_t pending_calls(const squid_scan_t* scan) {
+    return scan->calls_queued - scan->calls_finished;
+}
 
 /*
  * True when the LCD FIFO ran empty during this stream: the DMA did not get
@@ -1377,84 +551,69 @@ static uint32_t pending_calls(const squid_scan_t* scan) { return scan->calls_que
  * the panel received wrong data, so the image on the glass is not the one
  * asked for.
  */
-static bool stream_has_underrun(const squid_scan_t* scan) { return scan->underruns != scan->underruns_at_stream_start; }
-
-/* Everything since create that put wrong data on the panel. */
-static uint32_t stream_damage(const squid_scan_t* scan) { return scan->underruns + scan->late_refills; }
-
-/* True when there is damage the caller has not been told of. A late refill
- * stops the stream by itself, so this must not depend on a running one. */
-static bool take_unreported_damage(squid_scan_t* scan) {
-  const uint32_t damage = stream_damage(scan);
-  const bool unreported = damage != scan->damage_reported;
-  scan->damage_reported = damage;
-  return unreported;
+static bool stream_has_underrun(const squid_scan_t* scan) {
+    return scan->underruns != scan->underruns_at_stream_start;
 }
 
 /* Adds the stream that just stopped to the statistics. */
 static void record_stream_stats(squid_scan_t* scan) {
-  squid_scan_stats_t* stats = &scan->stats;
-  stats->frames_scanned += scan->stream_frames;
-  stats->underruns = scan->underruns;
-  stats->late_frames = scan->late_frames;
-  stats->missed_decisions = scan->missed_decisions;
-  stats->late_decisions = scan->late_decisions;
-  stats->repeated_frames = scan->repeated_frames;
-  stats->late_refills = scan->late_refills;
-  stats->caught_up_refills = scan->caught_up_refills;
-  stats->last_stream_longest_refill_gap_us = scan->longest_refill_gap_us;
-  stats->last_stream_frames = scan->stream_frames;
-  stats->last_stream_shortest_frame_us = scan->stream_frames > 1 ? scan->shortest_frame_us : 0;
-  stats->last_stream_longest_frame_us = scan->longest_frame_us;
-  stats->last_stream_average_frame_us =
-      scan->stream_frames > 1
-          ? (uint32_t)((scan->last_frame_end_us - scan->first_frame_end_us) / (scan->stream_frames - 1))
-          : 0;
+    squid_scan_stats_t* stats = &scan->stats;
+    stats->frames_scanned += scan->stream_frames;
+    stats->underruns = scan->underruns;
+    stats->late_frames = scan->late_frames;
+    stats->missed_decisions = scan->missed_decisions;
+    stats->late_decisions = scan->late_decisions;
+    stats->repeated_frames = scan->repeated_frames;
+    stats->last_stream_longest_refill_gap_us = scan->longest_refill_gap_us;
+    stats->last_stream_frames = scan->stream_frames;
+    stats->last_stream_shortest_frame_us = scan->stream_frames > 1 ? scan->shortest_frame_us : 0;
+    stats->last_stream_longest_frame_us = scan->longest_frame_us;
+    stats->last_stream_average_frame_us =
+        scan->stream_frames > 1
+            ? (uint32_t)((scan->last_frame_end_us - scan->first_frame_end_us) / (scan->stream_frames - 1))
+            : 0;
 }
 
 /* Stops everything after a timeout; every queued call counts as finished. */
 static void abort_stream(squid_scan_t* scan) {
-  stop_scan_hardware(scan);
-  scan->stream_running = false;
-  scan->calls_finished = scan->calls_queued;
-  scan->stats.timeouts++;
-  record_stream_stats(scan);
+    stop_scan_hardware(scan);
+    scan->stream_running = false;
+    scan->calls_finished = scan->calls_queued;
+    scan->stats.timeouts++;
+    record_stream_stats(scan);
 }
 
 /*
  * The stream starts when the queue is full, when someone waits for queued
- * frames (wait_until_pending, finish), or when the engine says that it can
- * keep ahead with what is queued (scan_sink_start).
+ * frames (wait_until_pending, finish), or earlier when the engine can keep
+ * ahead with what is queued (scan_sink_start).
  */
 static void start_stream(squid_scan_t* scan);
 
-/* Starts the stream when it is stopped and frames are queued. */
-static void start_stream_if_stopped(squid_scan_t* scan) {
-  if (!scan->stream_running && pending_calls(scan) > 0) start_stream(scan);
+/* Starts the stream when it is stopped and frames are queued; true when it did. */
+static bool start_stream_if_stopped(squid_scan_t* scan) {
+    if (scan->stream_running || pending_calls(scan) == 0) return false;
+    start_stream(scan);
+    return true;
 }
 
 /*
  * Waits for the interrupts to report progress, for at most twice the time
  * the frames still queued take (plus a margin). On a timeout the stream is
- * stopped, unless frames were scanned again meanwhile: flash writes hold the
- * scan up for as long as they last, and it goes on by itself.
+ * stopped.
  */
 static squid_err_t wait_for_progress(squid_scan_t* scan) {
-  uint32_t frames_left = 1; /* the frame playing, or a filler */
-  for (uint32_t call = scan->calls_finished; call != scan->calls_queued; call++) {
-    frames_left += (uint32_t)scan->slot_repeats[call % SQUID_SCAN_QUEUE_SLOTS];
-  }
-  uint32_t nominal_ms = (uint32_t)(((uint64_t)scan->timing.frame_us * frames_left) / 1000u);
-  TickType_t timeout = pdMS_TO_TICKS(2u * nominal_ms + SCAN_TIMEOUT_MARGIN_MS);
-  uint32_t repeated_frames;
-  do {
-    repeated_frames = scan->repeated_frames;
+    uint32_t frames_left = 1; /* the frame playing, or a filler */
+    for (uint32_t call = scan->calls_finished; call != scan->calls_queued; call++) {
+        frames_left += (uint32_t)scan->slot_repeats[call % SQUID_SCAN_QUEUE_SLOTS];
+    }
+    uint32_t nominal_ms = (uint32_t)(((uint64_t)scan->timing.frame_us * frames_left) / 1000u);
+    TickType_t timeout = pdMS_TO_TICKS(2u * nominal_ms + SCAN_TIMEOUT_MARGIN_MS);
     if (xSemaphoreTake(scan->progress, timeout) == pdTRUE) return SQUID_OK;
-  } while (scan->repeated_frames != repeated_frames);
-  ESP_LOGE(TAG, "scan stalled: %u calls pending, %u frames into the stream", (unsigned)pending_calls(scan),
-           (unsigned)scan->stream_frames);
-  abort_stream(scan);
-  return SQUID_ERR_TIMING;
+    ESP_LOGE(TAG, "scan stalled: %u calls pending, %u frames into the stream",
+             (unsigned)pending_calls(scan), (unsigned)scan->stream_frames);
+    abort_stream(scan);
+    return SQUID_ERR_TIMING;
 }
 
 /*
@@ -1462,162 +621,140 @@ static squid_err_t wait_for_progress(squid_scan_t* scan) {
  * stream is stopped, every call before it has been scanned).
  */
 static void start_stream(squid_scan_t* scan) {
-  uint32_t call = scan->calls_finished;
-  lcd_cam_dev_t* lcd_device = scan->lcd.dev;
-  lcd_ll_stop(lcd_device);
-  gdma_reset(scan->dma_channel);
-  lcd_ll_reset(lcd_device);
-  lcd_ll_fifo_reset(lcd_device);
-  lcd_ll_clear_interrupt_status(lcd_device, UINT32_MAX);
-  xSemaphoreTake(scan->progress, 0); /* drop a stale signal, if any */
+    uint32_t call = scan->calls_finished;
+    lcd_cam_dev_t* lcd_device = scan->lcd.dev;
+    lcd_ll_stop(lcd_device);
+    gdma_reset(scan->dma_channel);
+    lcd_ll_fifo_reset(lcd_device);
+    lcd_ll_clear_interrupt_status(lcd_device, UINT32_MAX);
+    xSemaphoreTake(scan->progress, 0); /* drop a stale signal, if any */
 
-  scan->next_call = call + 1;
-  scan->calls_finished_at_frame_end = call;
-  scan->playing_hold = false;
-  scan->playing_repeats_started = 1;
-  scan->resume_repeats_started = 0;
-  scan->end_requested = false;
-  scan->stop_at_frame_end = false;
-  scan->decisions = 0;
-  scan->stream_frames = 0;
-  scan->shortest_frame_us = UINT32_MAX;
-  scan->longest_frame_us = 0;
-  scan->underruns_at_stream_start = scan->underruns;
-  lcd_ll_enable_auto_next_frame(lcd_device, true);
+    scan->next_call = call + 1;
+    scan->calls_finished_at_frame_end = call;
+    scan->playing_hold = false;
+    scan->playing_repeats_started = 1;
+    scan->resume_repeats_started = 0;
+    scan->end_requested = false;
+    scan->stop_at_frame_end = false;
+    scan->decisions = 0;
+    scan->stream_frames = 0;
+    scan->shortest_frame_us = UINT32_MAX;
+    scan->longest_frame_us = 0;
+    scan->underruns_at_stream_start = scan->underruns;
+    scan->longest_refill_gap_us = 0;
+    uintptr_t first_dma_item = squid_scan_feed_prepare(scan, (int)(call % SQUID_SCAN_QUEUE_SLOTS));
+    scan->stream_running = true;
+    lcd_ll_enable_auto_next_frame(lcd_device, true);
 
-#if defined(SQUID_USE_SRAM_BOUNCE) && SQUID_USE_SRAM_BOUNCE
-  scan->playing_slot = (int)(call % SQUID_SCAN_QUEUE_SLOTS);
-  scan->feed_line = 0;
-  scan->feed_stopped = false;
-  scan->longest_refill_gap_us = 0;
-  scan->frames_fed = 0;
-  scan->stop_after_frame = UINT32_MAX;
-  squid_frame_pass_begin(&scan->pass);
-  for (int i = 0; i < SQUID_BOUNCE_SLOTS; ++i) {
-    scan->bounce_descs[i].next = &scan->bounce_descs[(i + 1) % SQUID_BOUNCE_SLOTS];
-    fill_next_bounce_slot(scan, i);
-  }
-  scan->stream_running = true;
-  gdma_start(scan->dma_channel, (uintptr_t)&scan->bounce_descs[0]);
-#else
-  const frame_list_t* first_list = &scan->slot_lists[call % SQUID_SCAN_QUEUE_SLOTS];
-  scan->playing_list = first_list;
-  scan->stream_running = true;
-  gdma_start(scan->dma_channel, first_list->head);
-#endif
-  esp_rom_delay_us(1); /* let the DMA reach the LCD FIFO, as esp_lcd does */
-  park_gate_clock(scan);
-  connect_gate_clock(scan);
-#if defined(SQUID_USE_SRAM_BOUNCE) && SQUID_USE_SRAM_BOUNCE
-  squid_bounce_ring_start(&scan->ring, (uint32_t)esp_timer_get_time());
-#endif
-  lcd_ll_start(lcd_device); /* also loads the settings (update bit) */
-  scan->stats.last_stream_start_us = esp_timer_get_time();
+    gdma_start(scan->dma_channel, first_dma_item);
+    esp_rom_delay_us(1); /* let the DMA reach the LCD FIFO, as esp_lcd does */
+    park_gate_clock(scan);
+    connect_gate_clock(scan);
+    squid_scan_feed_start_lcd(scan); /* also loads the settings (update bit) */
+    scan->stats.last_stream_start_us = esp_timer_get_time();
 }
 
-squid_err_t squid_scan_queue_frame(squid_scan_t* scan, const uint8_t* const* rows, int row_count, int repeat_count) {
-  if (!scan || !rows || repeat_count < 1) return SQUID_ERR_ARG;
-  if (row_count != scan->config.panel->height) return SQUID_ERR_ARG;
-  for (int row = 0; row < row_count; row++) {
-    if (!rows[row] || ((uintptr_t)rows[row] & (ROW_ADDRESS_ALIGNMENT - 1))) return SQUID_ERR_ARG;
-  }
-  int64_t queue_start_us = esp_timer_get_time();
-  while (pending_calls(scan) >= SQUID_SCAN_QUEUE_SLOTS) {
-    start_stream_if_stopped(scan);
-    squid_err_t wait_result = wait_for_progress(scan);
-    if (wait_result != SQUID_OK) return wait_result;
-  }
-  int64_t prepare_start_us = esp_timer_get_time();
+squid_err_t squid_scan_queue_frame(squid_scan_t* scan, const uint8_t* const* rows, int row_count,
+                               int repeat_count) {
+    if (!scan || !rows || repeat_count < 1) return SQUID_ERR_ARG;
+    if (row_count != scan->config.panel->height) return SQUID_ERR_ARG;
+    for (int row = 0; row < row_count; row++) {
+        if (!rows[row] || ((uintptr_t)rows[row] & (ROW_ADDRESS_ALIGNMENT - 1))) return SQUID_ERR_ARG;
+    }
+    int64_t queue_start_us = esp_timer_get_time();
+    while (pending_calls(scan) >= SQUID_SCAN_QUEUE_SLOTS) {
+        start_stream_if_stopped(scan);
+        squid_err_t wait_result = wait_for_progress(scan);
+        if (wait_result != SQUID_OK) return wait_result;
+    }
+    int64_t prepare_start_us = esp_timer_get_time();
 
-  /* The slot is free: its last call was scanned, and the stream never
-   * links to a slot before the call in it is queued. */
-  uint32_t call = scan->calls_queued;
-#if defined(SQUID_USE_SRAM_BOUNCE) && SQUID_USE_SRAM_BOUNCE
-  const uint8_t** dst_rows = &scan->slot_rows[(size_t)(call % SQUID_SCAN_QUEUE_SLOTS) * (size_t)row_count];
-  memcpy(dst_rows, rows, (size_t)row_count * sizeof(*dst_rows));
-#else
-  frame_list_t* frame_list = &scan->slot_lists[call % SQUID_SCAN_QUEUE_SLOTS];
-  write_back_rows(scan, rows, row_count);
-  mount_rows(scan, frame_list, rows, row_count);
-  *frame_list->tail_next_link = scan->hold_list.head; /* until the stream chooses */
-#endif
-  scan->slot_repeats[call % SQUID_SCAN_QUEUE_SLOTS] = repeat_count;
+    /* The slot is free: its last call was scanned, and the stream never
+     * links to a slot before the call in it is queued. */
+    uint32_t call = scan->calls_queued;
+    squid_scan_feed_set_rows(scan, (int)(call % SQUID_SCAN_QUEUE_SLOTS), rows, row_count);
+    scan->slot_repeats[call % SQUID_SCAN_QUEUE_SLOTS] = repeat_count;
 
-  __atomic_store_n(&scan->calls_queued, call + 1, __ATOMIC_RELEASE);
-  if (pending_calls(scan) >= SQUID_SCAN_QUEUE_SLOTS) start_stream_if_stopped(scan);
-  int64_t queue_end_us = esp_timer_get_time();
-  scan->stats.scans++;
-  scan->stats.last_prepare_us = (uint32_t)(queue_end_us - prepare_start_us);
-  scan->stats.last_scan_us = (uint32_t)(queue_end_us - queue_start_us);
-  return SQUID_OK;
+    __atomic_store_n(&scan->calls_queued, call + 1, __ATOMIC_RELEASE);
+    if (pending_calls(scan) >= SQUID_SCAN_QUEUE_SLOTS) start_stream_if_stopped(scan);
+    int64_t queue_end_us = esp_timer_get_time();
+    scan->stats.scans++;
+    scan->stats.last_prepare_us = (uint32_t)(queue_end_us - prepare_start_us);
+    scan->stats.last_scan_us = (uint32_t)(queue_end_us - queue_start_us);
+    return SQUID_OK;
 }
 
 squid_err_t squid_scan_wait_until_pending(squid_scan_t* scan, int pending_calls_allowed) {
-  if (!scan || pending_calls_allowed < 0) return SQUID_ERR_ARG;
-  while (pending_calls(scan) > (uint32_t)pending_calls_allowed) {
-    start_stream_if_stopped(scan);
-    squid_err_t wait_result = wait_for_progress(scan);
-    if (wait_result != SQUID_OK) return wait_result;
-  }
-  /* Report it now, not only at the end: the caller can stop drawing. */
-  const bool unreported = take_unreported_damage(scan);
-  return unreported || (scan->stream_running && stream_has_underrun(scan)) ? SQUID_ERR_TIMING : SQUID_OK;
+    if (!scan || pending_calls_allowed < 0) return SQUID_ERR_ARG;
+    while (pending_calls(scan) > (uint32_t)pending_calls_allowed) {
+        start_stream_if_stopped(scan);
+        squid_err_t wait_result = wait_for_progress(scan);
+        if (wait_result != SQUID_OK) return wait_result;
+    }
+    /* Report it now, not only at the end: the caller can stop drawing. */
+    return scan->stream_running && stream_has_underrun(scan) ? SQUID_ERR_TIMING : SQUID_OK;
 }
 
 squid_err_t squid_scan_finish(squid_scan_t* scan) {
-  if (!scan) return SQUID_ERR_ARG;
-  start_stream_if_stopped(scan);
-  if (!scan->stream_running && stream_damage(scan) == scan->damage_reported) return SQUID_OK;
-  __atomic_store_n(&scan->end_requested, true, __ATOMIC_RELEASE);
-  while (scan->stream_running) {
-    squid_err_t wait_result = wait_for_progress(scan);
-    if (wait_result != SQUID_OK) return wait_result;
-  }
-  stop_scan_hardware(scan);
-  scan->stats.streams++;
-  record_stream_stats(scan);
-  if (stream_has_underrun(scan)) {
-    ESP_LOGE(TAG, "%u FIFO underruns in %u frames: row data came too slowly, the panel got wrong data",
-             (unsigned)(scan->underruns - scan->underruns_at_stream_start), (unsigned)scan->stream_frames);
-    scan->damage_reported = stream_damage(scan);
-    return SQUID_ERR_TIMING;
-  }
-  if (take_unreported_damage(scan)) {
-    ESP_LOGE(TAG, "a bounce slot was refilled too late (%u us between interrupts): the panel got wrong rows",
-             (unsigned)scan->longest_refill_gap_us);
-    return SQUID_ERR_TIMING;
-  }
-  return SQUID_OK;
+    if (!scan) return SQUID_ERR_ARG;
+    start_stream_if_stopped(scan);
+    if (!scan->stream_running) return SQUID_OK;
+    __atomic_store_n(&scan->end_requested, true, __ATOMIC_RELEASE);
+    while (scan->stream_running) {
+        squid_err_t wait_result = wait_for_progress(scan);
+        if (wait_result != SQUID_OK) return wait_result;
+    }
+    stop_scan_hardware(scan);
+    scan->stats.streams++;
+    record_stream_stats(scan);
+    if (stream_has_underrun(scan)) {
+        ESP_LOGE(TAG, "%u underruns in %u frames: row data came too slowly, the panel got wrong data",
+                 (unsigned)(scan->underruns - scan->underruns_at_stream_start), (unsigned)scan->stream_frames);
+        return SQUID_ERR_TIMING;
+    }
+    return SQUID_OK;
 }
 
-squid_err_t squid_scan_frame(squid_scan_t* scan, const uint8_t* const* rows, int row_count, int repeat_count) {
-  squid_err_t result = squid_scan_queue_frame(scan, rows, row_count, repeat_count);
-  return result == SQUID_OK ? squid_scan_finish(scan) : result;
+squid_err_t squid_scan_frame(squid_scan_t* scan, const uint8_t* const* rows, int row_count,
+                         int repeat_count) {
+    squid_err_t result = squid_scan_queue_frame(scan, rows, row_count, repeat_count);
+    return result == SQUID_OK ? squid_scan_finish(scan) : result;
 }
 
 /* squid_frame_sink_t adapters for squid_scan_sink(). */
-static squid_err_t scan_sink_queue(void* context, const uint8_t* const* drive_rows, int row_count, int repeat_count) {
-  return squid_scan_queue_frame(context, drive_rows, row_count, repeat_count);
+static squid_err_t scan_sink_queue(void* context, const uint8_t* const* drive_rows, int row_count,
+                                 int repeat_count) {
+    return squid_scan_queue_frame(context, drive_rows, row_count, repeat_count);
 }
 
 static squid_err_t scan_sink_wait(void* context, int pending_calls_allowed) {
-  return squid_scan_wait_until_pending(context, pending_calls_allowed);
+    return squid_scan_wait_until_pending(context, pending_calls_allowed);
 }
 
-static squid_err_t scan_sink_finish(void* context) { return squid_scan_finish(context); }
+static squid_err_t scan_sink_finish(void* context) {
+    return squid_scan_finish(context);
+}
 
-static void scan_sink_start(void* context) { start_stream_if_stopped(context); }
+static bool scan_sink_start(void* context) {
+    return start_stream_if_stopped(context);
+}
+
+/* The DMA reads ahead of the panel, and the interrupt that chooses the next
+ * frame takes a moment. Lines to allow for both, an estimate on the safe side. */
+#define QUEUE_LEAD_EXTRA_LINES 16
 
 squid_frame_sink_t squid_scan_sink(squid_scan_t* scan) {
-  squid_frame_sink_t sink = {
-      .context = scan,
-      .scan_frame = scan_sink_queue,
-      .wait_until_pending = scan_sink_wait,
-      .finish = scan_sink_finish,
-      .start = scan_sink_start,
-      .frame_us = scan->timing.frame_us,
-  };
-  return sink;
+    uint32_t lead_lines = (uint32_t)scan->choice_lead_lines + QUEUE_LEAD_EXTRA_LINES;
+    squid_frame_sink_t sink = {
+        .context = scan,
+        .scan_frame = scan_sink_queue,
+        .wait_until_pending = scan_sink_wait,
+        .finish = scan_sink_finish,
+        .start = scan_sink_start,
+        .frame_us = scan->timing.frame_us,
+        .queue_lead_us = lead_lines * scan->timing.line_ns / 1000,
+    };
+    return sink;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1626,179 +763,172 @@ squid_frame_sink_t squid_scan_sink(squid_scan_t* scan) {
 
 /* Checks what this backend supports: an 8-bit bus, row and pin limits. */
 static bool config_is_valid(const squid_scan_config_t* config) {
-  const squid_panel_timing_t* panel = config->panel;
-  if (!panel || panel->bus_width_bits != 8) return false; /* 16-bit not wired up yet */
-  if (panel->lead_in_lines < 1 || panel->trailing_lines < 1) return false;
-  if (panel->width % 16 != 0) return false; /* rows a multiple of 4 bytes */
-  const squid_scan_pins_t* pins = &config->pins;
-  int control_pins[] = {pins->pixel_clock_gpio, pins->latch_enable_gpio, pins->start_line_gpio, pins->gate_start_gpio,
-                        pins->gate_clock_gpio};
-  for (size_t index = 0; index < sizeof(control_pins) / sizeof(control_pins[0]); index++) {
-    if (!GPIO_IS_VALID_OUTPUT_GPIO(control_pins[index])) return false;
-  }
-  for (int bit = 0; bit < panel->bus_width_bits; bit++) {
-    if (!GPIO_IS_VALID_OUTPUT_GPIO(pins->data_gpios[bit])) return false;
-  }
-  return true;
+    const squid_panel_timing_t* panel = config->panel;
+    if (!panel || panel->bus_width_bits != 8) return false; /* 16-bit not wired up yet */
+    if (panel->lead_in_lines < 1 || panel->trailing_lines < 1) return false;
+    if (panel->width % 16 != 0) return false; /* rows a multiple of 4 bytes */
+    const squid_scan_pins_t* pins = &config->pins;
+    int control_pins[] = {pins->pixel_clock_gpio, pins->latch_enable_gpio, pins->start_line_gpio,
+                          pins->gate_start_gpio, pins->gate_clock_gpio};
+    for (size_t index = 0; index < sizeof(control_pins) / sizeof(control_pins[0]); index++) {
+        if (!GPIO_IS_VALID_OUTPUT_GPIO(control_pins[index])) return false;
+    }
+    for (int bit = 0; bit < panel->bus_width_bits; bit++) {
+        if (!GPIO_IS_VALID_OUTPUT_GPIO(pins->data_gpios[bit])) return false;
+    }
+    return true;
 }
 
 squid_err_t squid_scan_create(const squid_scan_config_t* config, squid_scan_t** scan_out) {
-  if (!config || !scan_out || !config_is_valid(config)) return SQUID_ERR_ARG;
-  *scan_out = NULL;
-  squid_scan_t* scan = heap_caps_calloc(1, sizeof(*scan), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  if (!scan) return SQUID_ERR_NO_MEM;
-  scan->config = *config;
-  const squid_panel_timing_t* panel = config->panel;
-  scan->row_bytes = (size_t)panel->width / 4u; /* 2 bits per pixel */
-  scan->leading_hold_lines = panel->lead_in_lines - 1;
-  scan->trailing_hold_lines = panel->trailing_lines - 1;
-  scan->data_line_count = scan->leading_hold_lines + panel->height + scan->trailing_hold_lines;
+    if (!config || !scan_out || !config_is_valid(config)) return SQUID_ERR_ARG;
+    *scan_out = NULL;
+    squid_scan_t* scan = heap_caps_calloc(1, sizeof(*scan), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!scan) return SQUID_ERR_NO_MEM;
+    scan->config = *config;
+    const squid_panel_timing_t* panel = config->panel;
+    scan->row_bytes = (size_t)panel->width / 4u; /* 2 bits per pixel */
+    scan->leading_hold_lines = panel->lead_in_lines - 1;
+    scan->trailing_hold_lines = panel->trailing_lines - 1;
+    scan->data_line_count = scan->leading_hold_lines + panel->height + scan->trailing_hold_lines;
 
-  squid_err_t result = SQUID_ERR_NO_MEM;
-  scan->progress = xSemaphoreCreateBinary();
-  if (!scan->progress) goto failed;
-  if ((result = start_lcd_clocks(scan)) != SQUID_OK) goto failed;
-  if ((result = place_latch_in_line(scan)) != SQUID_OK) goto failed;
-  configure_lcd_timing(scan);
-  if ((result = create_dma(scan)) != SQUID_OK) goto failed;
-  if ((result = create_gate_clock(scan)) != SQUID_OK) goto failed;
-  if ((result = route_lcd_pins(scan)) != SQUID_OK) goto failed;
-  if ((result = install_lcd_interrupt(scan)) != SQUID_OK) goto failed;
+    squid_err_t result = SQUID_ERR_NO_MEM;
+    scan->progress = xSemaphoreCreateBinary();
+    if (!scan->progress) goto failed;
+    if ((result = start_lcd_clocks(scan)) != SQUID_OK) goto failed;
+    if ((result = place_latch_in_line(scan)) != SQUID_OK) goto failed;
+    configure_lcd_timing(scan);
+    if ((result = squid_scan_feed_create(scan)) != SQUID_OK) goto failed;
+    if ((result = create_gate_clock(scan)) != SQUID_OK) goto failed;
+    if ((result = route_lcd_pins(scan)) != SQUID_OK) goto failed;
+    if ((result = install_lcd_interrupt(scan)) != SQUID_OK) goto failed;
 
-  ESP_LOGI(TAG, "scan ready: %u Hz pixel clock, %u clocks/line (%u ns), %u lines, %u us/frame",
-           (unsigned)scan->timing.pixel_clock_hz, (unsigned)scan->timing.line_clocks, (unsigned)scan->timing.line_ns,
-           (unsigned)scan->timing.frame_lines, (unsigned)scan->timing.frame_us);
-  *scan_out = scan;
-  return SQUID_OK;
+    ESP_LOGI(TAG, "scan ready: %u Hz pixel clock, %u clocks/line (%u ns), %u lines, %u us/frame",
+             (unsigned)scan->timing.pixel_clock_hz, (unsigned)scan->timing.line_clocks,
+             (unsigned)scan->timing.line_ns, (unsigned)scan->timing.frame_lines,
+             (unsigned)scan->timing.frame_us);
+    *scan_out = scan;
+    return SQUID_OK;
 
 failed:
-  squid_scan_destroy(scan);
-  return result;
+    squid_scan_destroy(scan);
+    return result;
 }
 
 void squid_scan_destroy(squid_scan_t* scan) {
-  if (!scan) return;
-  if (scan->stream_running) squid_scan_finish(scan);
-  if (scan->lcd_interrupt) {
-    esp_intr_disable(scan->lcd_interrupt);
-    esp_intr_free(scan->lcd_interrupt);
-  }
-  if (scan->lcd.dev) {
-    lcd_ll_stop(scan->lcd.dev);
-#if CONFIG_IDF_TARGET_ESP32S31
-    lcd_ll_enable_trans_buffer(scan->lcd.dev, false);
-#endif
-  }
-  if (scan->dma_channel) {
-    gdma_stop(scan->dma_channel);
-    gdma_disconnect(scan->dma_channel);
-    gdma_del_channel(scan->dma_channel);
-  }
-  for (int slot = 0; slot < SQUID_SCAN_QUEUE_SLOTS; slot++) {
-    if (scan->slot_lists[slot].list) gdma_del_link_list(scan->slot_lists[slot].list);
-  }
-  if (scan->hold_list.list) gdma_del_link_list(scan->hold_list.list);
-  if (scan->gate_clock_signal) disconnect_gate_clock(scan);
-  if (scan->gate_clock_timer_enabled) {
-    mcpwm_timer_start_stop(scan->gate_clock_timer, MCPWM_TIMER_STOP_EMPTY);
-    mcpwm_timer_disable(scan->gate_clock_timer);
-  }
-  if (scan->gate_clock_timer) {
-    mcpwm_timer_set_phase_on_sync(scan->gate_clock_timer, &(mcpwm_timer_sync_phase_config_t){.sync_src = NULL});
-  }
-  if (scan->line_start_sync) mcpwm_del_sync_src(scan->line_start_sync);
-  if (scan->parking_sync) mcpwm_del_sync_src(scan->parking_sync);
-  if (scan->gate_clock_generator) mcpwm_del_generator(scan->gate_clock_generator);
-  if (scan->gate_clock_rise_comparator) mcpwm_del_comparator(scan->gate_clock_rise_comparator);
-  if (scan->gate_clock_fall_comparator) mcpwm_del_comparator(scan->gate_clock_fall_comparator);
-  if (scan->gate_clock_operator) mcpwm_del_operator(scan->gate_clock_operator);
-  if (scan->gate_clock_timer) mcpwm_del_timer(scan->gate_clock_timer);
-  if (scan->lcd_clock_source_enabled) esp_clk_tree_enable_src((soc_module_clk_t)LCD_CLK_SRC_DEFAULT, false);
-  if (scan->lcd.dev) {
-    PERIPH_RCC_ATOMIC() { lcd_ll_enable_clock(scan->lcd.dev, false); }
-  }
-#if CONFIG_IDF_TARGET_ESP32S31
-  if (scan->lcd_core_clock_source_enabled) {
-    esp_clk_tree_enable_src((soc_module_clk_t)LCD_CORE_CLK_SRC_DEFAULT, false);
-  }
-#endif
-  if (scan->lcd_bus_clock_acquired) {
-    PERIPH_RCC_RELEASE_ATOMIC(lcd_periph_module(), reference_count) {
-      if (reference_count == 0) lcd_ll_enable_bus_clock(LCD_PANEL_ID, false);
+    if (!scan) return;
+    if (scan->stream_running) squid_scan_finish(scan);
+    if (scan->lcd_interrupt) {
+        esp_intr_disable(scan->lcd_interrupt);
+        esp_intr_free(scan->lcd_interrupt);
     }
-  }
-  if (scan->progress) vSemaphoreDelete(scan->progress);
-#if defined(SQUID_USE_SRAM_BOUNCE) && SQUID_USE_SRAM_BOUNCE
-  for (int i = 0; i < SQUID_BOUNCE_SLOTS; ++i) {
-    heap_caps_free(scan->bounce_bufs[i]);
-  }
-  heap_caps_free(scan->bounce_descs);
-  heap_caps_free(scan->slot_rows);
-#endif
-  heap_caps_free(scan->hold_row);
-  heap_caps_free(scan);
+    if (scan->lcd.dev) {
+        lcd_ll_stop(scan->lcd.dev);
+        lcd_ll_enable_trans_buffer(scan->lcd.dev, false);
+    }
+    if (scan->dma_channel) {
+        gdma_stop(scan->dma_channel);
+        gdma_disconnect(scan->dma_channel);
+        gdma_del_channel(scan->dma_channel);
+    }
+    squid_scan_feed_destroy(scan);
+    if (scan->gate_clock_signal) disconnect_gate_clock(scan);
+    if (scan->gate_clock_timer_enabled) {
+        mcpwm_timer_start_stop(scan->gate_clock_timer, MCPWM_TIMER_STOP_EMPTY);
+        mcpwm_timer_disable(scan->gate_clock_timer);
+    }
+    if (scan->gate_clock_timer) {
+        mcpwm_timer_set_phase_on_sync(scan->gate_clock_timer,
+                                      &(mcpwm_timer_sync_phase_config_t){.sync_src = NULL});
+    }
+    if (scan->line_start_sync) mcpwm_del_sync_src(scan->line_start_sync);
+    if (scan->parking_sync) mcpwm_del_sync_src(scan->parking_sync);
+    if (scan->gate_clock_generator) mcpwm_del_generator(scan->gate_clock_generator);
+    if (scan->gate_clock_rise_comparator) mcpwm_del_comparator(scan->gate_clock_rise_comparator);
+    if (scan->gate_clock_fall_comparator) mcpwm_del_comparator(scan->gate_clock_fall_comparator);
+    if (scan->gate_clock_operator) mcpwm_del_operator(scan->gate_clock_operator);
+    if (scan->gate_clock_timer) mcpwm_del_timer(scan->gate_clock_timer);
+    if (scan->lcd_clock_source_enabled) esp_clk_tree_enable_src((soc_module_clk_t)LCD_CLK_SRC_DEFAULT, false);
+    if (scan->lcd.dev) {
+        PERIPH_RCC_ATOMIC() { lcd_ll_enable_clock(scan->lcd.dev, false); }
+    }
+    if (scan->lcd_core_clock_source_enabled) {
+        squid_chip_enable_lcd_core_clock_source(false);
+    }
+    if (scan->lcd_bus_clock_acquired) {
+        PERIPH_RCC_RELEASE_ATOMIC(soc_lcd_rgb_signals[LCD_PANEL_ID].module, reference_count) {
+            if (reference_count == 0) {
+                lcd_ll_enable_bus_clock(LCD_PANEL_ID, false); /* two statements in ESP-IDF 5.5 */
+            }
+        }
+    }
+    if (scan->progress) vSemaphoreDelete(scan->progress);
+    heap_caps_free(scan);
 }
 
-const squid_scan_timing_t* squid_scan_get_timing(const squid_scan_t* scan) { return scan ? &scan->timing : NULL; }
+const squid_scan_timing_t* squid_scan_get_timing(const squid_scan_t* scan) {
+    return scan ? &scan->timing : NULL;
+}
 
 void squid_scan_get_stats(const squid_scan_t* scan, squid_scan_stats_t* stats_out) {
-  if (scan && stats_out) *stats_out = scan->stats;
+    if (scan && stats_out) *stats_out = scan->stats;
 }
 
-#else /* not ESP32-S31 */
+#else /* neither ESP32-S31 nor ESP32-S3 */
 
 /* Stubs: the scan backend is not implemented for this target yet. */
 
 squid_err_t squid_scan_create(const squid_scan_config_t* config, squid_scan_t** scan_out) {
-  (void)config;
-  if (scan_out) *scan_out = NULL;
-  return SQUID_ERR_UNSUPPORTED;
+    (void)config;
+    if (scan_out) *scan_out = NULL;
+    return SQUID_ERR_UNSUPPORTED;
 }
 
 void squid_scan_destroy(squid_scan_t* scan) { (void)scan; }
 
 const squid_scan_timing_t* squid_scan_get_timing(const squid_scan_t* scan) {
-  (void)scan;
-  return NULL;
+    (void)scan;
+    return NULL;
 }
 
-squid_err_t squid_scan_frame(squid_scan_t* scan, const uint8_t* const* rows, int row_count, int repeat_count) {
-  (void)scan;
-  (void)rows;
-  (void)row_count;
-  (void)repeat_count;
-  return SQUID_ERR_UNSUPPORTED;
+squid_err_t squid_scan_frame(squid_scan_t* scan, const uint8_t* const* rows, int row_count,
+                         int repeat_count) {
+    (void)scan;
+    (void)rows;
+    (void)row_count;
+    (void)repeat_count;
+    return SQUID_ERR_UNSUPPORTED;
 }
 
-squid_err_t squid_scan_queue_frame(squid_scan_t* scan, const uint8_t* const* rows, int row_count, int repeat_count) {
-  return squid_scan_frame(scan, rows, row_count, repeat_count);
+squid_err_t squid_scan_queue_frame(squid_scan_t* scan, const uint8_t* const* rows, int row_count,
+                               int repeat_count) {
+    return squid_scan_frame(scan, rows, row_count, repeat_count);
 }
 
 squid_err_t squid_scan_wait_until_pending(squid_scan_t* scan, int pending_calls_allowed) {
-  (void)scan;
-  (void)pending_calls_allowed;
-  return SQUID_ERR_UNSUPPORTED;
+    (void)scan;
+    (void)pending_calls_allowed;
+    return SQUID_ERR_UNSUPPORTED;
 }
 
 squid_err_t squid_scan_finish(squid_scan_t* scan) {
-  (void)scan;
-  return SQUID_ERR_UNSUPPORTED;
+    (void)scan;
+    return SQUID_ERR_UNSUPPORTED;
 }
 
 /* Sink for targets without this backend; squid_scan_frame reports the error. */
-static squid_err_t unsupported_scan_sink(void* context, const uint8_t* const* drive_rows, int row_count,
-                                         int repeat_count) {
-  return squid_scan_frame(context, drive_rows, row_count, repeat_count);
+static squid_err_t unsupported_scan_sink(void* context, const uint8_t* const* drive_rows,
+                                       int row_count, int repeat_count) {
+    return squid_scan_frame(context, drive_rows, row_count, repeat_count);
 }
 
 squid_frame_sink_t squid_scan_sink(squid_scan_t* scan) {
-  squid_frame_sink_t sink = {.context = scan, .scan_frame = unsupported_scan_sink};
-  return sink;
+    squid_frame_sink_t sink = {.context = scan, .scan_frame = unsupported_scan_sink};
+    return sink;
 }
 
 void squid_scan_get_stats(const squid_scan_t* scan, squid_scan_stats_t* stats_out) {
-  (void)scan;
-  if (stats_out) memset(stats_out, 0, sizeof(*stats_out));
+    (void)scan;
+    if (stats_out) memset(stats_out, 0, sizeof(*stats_out));
 }
 
 #endif

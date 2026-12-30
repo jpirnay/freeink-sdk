@@ -6,9 +6,8 @@
  * stray phase_times pointer on range 2_11, whose 57 phases are already a
  * 1-frame-per-phase 85 Hz impulse table. DU and GC16 only: the file's GL16
  * (19.7 KB) leaves the white background alone, and with it what is left there
- * of erased text; SQUID_REFRESH_CLEAN takes GC16 in its place. One transition of
- * one table is used 4 frames later than the file has it: see
- * delay_black_to_gray5().
+ * of erased text. One transition of one table is used 4 frames later than the
+ * file has it: see delay_black_to_gray5().
  *
  * This file is SQUID's own code (MIT); the tables it includes are not: epdiy's
  * epdiy_ED047TC2.h, as modified by Metalio, is LGPL-3.0, see LICENSE.epdiy and

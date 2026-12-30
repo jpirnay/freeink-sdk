@@ -1,48 +1,65 @@
 #!/usr/bin/env python3
-"""Runs the scan's frame bookkeeping (src/esp32/frame_pass.h) against flash writes of every pattern, its bounce buffer
-refills (src/esp32/bounce_ring.h) against late interrupts, the pixel pair rendering against the reference kernels, the
-changed spans and the darkened edges of erased text against the rule worked out pixel by pixel, how early the scan
-starts against late frames (src/core/scan_start.h), the ED047TC2 tables against epdiy's, and the display object with a
-simulated panel."""
+"""Runs squid's own host tests under ASan and UBSan, and its assembly kernels in the interpreter. Ours, not squid's: its
+CMake build does the same without the sanitizers. Left out: the test that needs squid's example board."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import os
 import subprocess
+import sys
 import tempfile
 
 # Unset: ASan and UBSan. Empty where they do not link (MinGW): SANITIZERS= python <this script>
 SANITIZERS = os.environ.get("SANITIZERS", "-fsanitize=address,undefined").split()
 
-here = Path(__file__).resolve().parent
-squid = here.parents[1]
-core = [f"src/core/{name}.c" for name in ("engine", "render_fast", "pixels", "simd", "plan", "waveform")]
+tests = Path(__file__).resolve().parents[1]
+squid = tests.parent
+CORE = [f"src/core/{path.name}" for path in sorted((squid / "src/core").glob("*.c"))]
+SIM = [f"src/sim/{path.name}" for path in sorted((squid / "src/sim").glob("*.c"))]
+METALIO = ["src/waveforms/metalio_tables.c", *(f"third_party/metalio_waveforms/src/{name}.c" for name in
+                                                ("my_waveform", "my_waveform_trim"))]
+ALL_TABLES = [*METALIO, "src/waveforms/epdiy_tables.c"]
+ED047TC2 = ["src/waveforms/ed047tc2_tables.c"]
+SYNTHETIC = ["test/synthetic_waveforms.c"]
+WITH_SIMD = ["-DSQUID_USE_SIMD=1"]
 TESTS = {
-    "frame_pass_test": [],
-    "bounce_ring_test": [],
-    "pixel_pair_test": [*core, "src/waveforms/ed047tc2_tables.c"],
-    "changes_only_test": [*core, "src/waveforms/ed047tc2_tables.c"],
-    "erased_edges_test": [*core, "src/waveforms/ed047tc2_tables.c"],
-    "scan_start_test": [*core, "src/waveforms/ed047tc2_tables.c"],
-    "ed047tc2_tables_test": [*core],  # includes src/waveforms/ed047tc2_tables.c
-    "display_test": [*core, "src/display.c", "src/esp32/timer_task.c", "src/sim/panel_sim.c", "src/sim/png.c",
-                     "test/host/synthetic_waveforms.c"],
+    "test_waveform": [*CORE, *SIM, *ALL_TABLES, *SYNTHETIC],
+    "test_pixels": [*CORE, *SIM, *ALL_TABLES, *SYNTHETIC],
+    "test_plan": [*CORE, *SIM, *ALL_TABLES, *SYNTHETIC],
+    "test_scan_start": [*CORE, *ALL_TABLES, *SYNTHETIC],
+    "test_engine": [*CORE, *SIM, *ALL_TABLES, *SYNTHETIC],
+    "test_timing": CORE,
+    "test_scan_feed": [],
+    "test_pixel_pairs": [*CORE, *ALL_TABLES, *SYNTHETIC],
+    "test_changes_only": [*CORE, *ED047TC2],
+    "test_erased_edges": [*CORE, *ED047TC2],
+    "test_ed047tc2_tables": CORE,  # includes src/waveforms/ed047tc2_tables.c
+    "test_display": [*CORE, *SIM, *SYNTHETIC, "src/display.c", "src/esp32/timer_task.c"],
 }
+# The same tests with the vector path on, plain C in place of the assembly.
+SIMD_TESTS = ["test_pixels", "test_engine", "test_pixel_pairs", "test_changes_only", "test_erased_edges"]
 
 
-def run(name, temporary):
-    exe = Path(temporary) / name
-    subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", *SANITIZERS,
-                    "-I", str(squid / "src"), "-I", str(squid / "include"), "-I", str(squid),
-                    "-I", str(here), "-I", str(here / "esp_stubs"),
-                    "-I", str(squid / "third_party/epdiy_types/include"), str(here / f"{name}.c"),
-                    *(str(squid / source) for source in TESTS[name]), "-o", str(exe), "-lm"], check=True)
-    result = subprocess.run([str(exe)], stdout=subprocess.PIPE, text=True)
+def run(job, temporary):
+    name, simd = job
+    exe = Path(temporary) / (name + ("_simd" if simd else ""))
+    sources = [*TESTS[name], *(["test/simd_stand_in.c"] if simd else [])]
+    includes = ["include", "src", "src/core", "test", "third_party/epdiy_types/include",
+                "test/esp_stubs" if name == "test_display" else "src/waveforms/host_stubs"]
+    subprocess.run([os.environ.get("CC", "cc"), "-std=gnu11", "-O1", "-w", *SANITIZERS, *(WITH_SIMD if simd else []),
+                    f'-DTEST_OUTPUT_DIR="{temporary}"', *(f"-I{squid / path}" for path in includes),
+                    str(tests / f"{name}.c"), *(str(squid / source) for source in sources), "-o", str(exe), "-lm"],
+                   check=True)
+    result = subprocess.run([str(exe)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if result.returncode:
-        raise SystemExit(f"{result.stdout}{name} FAILED ({result.returncode})")
-    return result.stdout
+        raise SystemExit(f"{result.stdout}{exe.name} FAILED ({result.returncode})")
 
 
+def run_kernels(_, __):
+    subprocess.run([sys.executable, str(tests / "run_simd_kernels.py")], check=True, stdout=subprocess.DEVNULL)
+
+
+jobs = [(run, (name, False)) for name in TESTS] + [(run, (name, True)) for name in SIMD_TESTS] + [(run_kernels, None)]
 with tempfile.TemporaryDirectory(prefix="squid-host-") as directory, ThreadPoolExecutor() as pool:
-    for output in pool.map(lambda name: run(name, directory), TESTS):
-        print(output, end="")
-print(f"squid host tests PASS ({len(TESTS)})")
+    for _ in pool.map(lambda job: job[0](job[1], directory), jobs):
+        pass
+print(f"squid host tests PASS ({len(jobs)})")
