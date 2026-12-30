@@ -39,6 +39,12 @@ static const char* TAG = "squid_display";
 #define PLAUSIBLE_MIN_CELSIUS (-20)
 #define PLAUSIBLE_MAX_CELSIUS 70
 
+/* The rest after darkened edges: 500 ms at 85 Hz, in pieces of this many frames. */
+#define REST_FRAMES 43
+#define REST_STEP_FRAMES 4
+/* So many updates in a row may darken edges without one. Not a measured limit. */
+#define UPDATES_WITHOUT_REST_MAX 10
+
 #define BUFFER_ALIGNMENT 16
 /* The longest data cache line of the supported chips. */
 #define CACHE_LINE_BYTES_MAX 64
@@ -63,6 +69,7 @@ struct squid_display {
     uint8_t* transition_buffer;
     uint8_t* clear_row;         /* target of a clearing pass, 4 bits per pixel */
     bool black_background;      /* squid_display_set_background() */
+    int updates_without_rest;   /* updates that darkened edges since the last whole rest */
 
     bool needs_full;  /* the next update drives every pixel */
     bool needs_clear; /* the panel shows an unknown image: the next update is a CLEAR, through white */
@@ -194,16 +201,15 @@ static squid_err_t run_refresh(squid_display_t* display, const uint8_t* image, s
                                squid_update_stats_t* stats) {
     const squid_display_waveforms_t* waveforms = &display->waveforms;
     const unsigned erased_edges = SQUID_UPDATE_START_ALL_TRANSITIONS_AT_ONCE | SQUID_UPDATE_DARKEN_ERASED_EDGES;
+    const bool darken_edges = display->black_background && display->updates_without_rest < UPDATES_WITHOUT_REST_MAX;
     switch (refresh) {
         case SQUID_REFRESH_FAST:
-            return run_pass(display, image, waveforms->fast, SQUID_MODE_DU, display->black_background ? erased_edges : 0,
-                            stats);
+            return run_pass(display, image, waveforms->fast, SQUID_MODE_DU, darken_edges ? erased_edges : 0, stats);
         case SQUID_REFRESH_PARTIAL:
             /* Unchanged pixels are left alone, so delayed starts have nothing to
              * line up with: all transitions start at once. */
             return run_pass(display, image, waveforms->partial, SQUID_MODE_GC16,
-                            display->black_background ? erased_edges : SQUID_UPDATE_START_ALL_TRANSITIONS_AT_ONCE,
-                            stats);
+                            darken_edges ? erased_edges : SQUID_UPDATE_START_ALL_TRANSITIONS_AT_ONCE, stats);
         case SQUID_REFRESH_FULL:
             return run_pass(display, image, waveforms->full, SQUID_MODE_GC16, SQUID_UPDATE_DRIVE_ALL_PIXELS,
                             stats);
@@ -255,6 +261,7 @@ squid_err_t squid_display_update(squid_display_t* display, const uint8_t* image,
         display->needs_full = true;
     } else {
         result = run_refresh(display, image, refresh, &stats.update);
+        if (stats.update.erased_edges_driven) display->updates_without_rest++;
         /* The engine refused the refresh: nothing was driven. */
         bool refused = (result == SQUID_ERR_NOT_FOUND || result == SQUID_ERR_ARG) && !stats.update.frames_scanned;
         if (result == SQUID_OK && display->power.check_power) {
@@ -293,6 +300,27 @@ squid_err_t squid_display_update(squid_display_t* display, const uint8_t* image,
 
 void squid_display_set_background(squid_display_t* display, bool black) {
     if (display) display->black_background = black;
+}
+
+bool squid_display_rest(squid_display_t* display, squid_keep_going_t keep_going, void* context) {
+    if (!display) return true;
+    xSemaphoreTake(display->power_lock, portMAX_DELAY);
+    if (display->updates_without_rest && display->powered && power_on_locked(display) == SQUID_OK) {
+        const squid_frame_sink_t sink = squid_scan_sink(display->scan);
+        squid_err_t result = SQUID_OK;
+        int frames_left = REST_FRAMES;
+        while (result == SQUID_OK && frames_left > 0 && (!keep_going || keep_going(context))) {
+            int frames = frames_left < REST_STEP_FRAMES ? frames_left : REST_STEP_FRAMES;
+            result = squid_engine_hold(display->engine, &sink, frames);
+            frames_left -= frames;
+        }
+        /* A failed one drove nothing: the image is as good as before. */
+        if (result == SQUID_OK && frames_left <= 0) display->updates_without_rest = 0;
+        hold_or_power_off_locked(display, true);
+    }
+    bool done = display->updates_without_rest == 0;
+    xSemaphoreGive(display->power_lock);
+    return done;
 }
 
 squid_err_t squid_display_set_glass(squid_display_t* display, const uint8_t* image) {

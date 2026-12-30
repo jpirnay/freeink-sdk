@@ -165,6 +165,9 @@ const char* refreshName(squid_refresh_t r) {
   return "?";
 }
 
+// Whether the worker has nothing else to do: a new job ends the panel's rest.
+bool noJobWaiting(void* /*context*/) { return uxSemaphoreGetCount(g_jobReadySem) == 0; }
+
 void squidWorkerTask(void* /*arg*/) {
   for (;;) {
     if (xSemaphoreTake(g_jobReadySem, portMAX_DELAY) != pdTRUE) continue;
@@ -194,7 +197,9 @@ void squidWorkerTask(void* /*arg*/) {
       err = squid_display_update(g_display, g_front, req, &stats);
     }
     g_lastFrameShown.store(err == SQUID_OK, std::memory_order_release);
-    if (g_jobTurnOff) {
+    // After darkened edges in Dark Mode the panel rests for half a second. The page is there, so nobody waits for that.
+    const bool turnOffLater = g_jobTurnOff && stats.update.erased_edges_driven;
+    if (g_jobTurnOff && !turnOffLater) {
       squid_display_power_off(g_display);
     }
     g_workerBusy.store(false, std::memory_order_release);
@@ -229,6 +234,14 @@ void squidWorkerTask(void* /*arg*/) {
           stats.update.rows_rendered, stats.update.rows_skipped_idle_in_phase, stats.update.waveform_phases,
           stats.update.rescheduled_phases, static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
     }
+
+    [[maybe_unused]] const uint32_t restStartMs = millis();
+    if (!squid_display_rest(g_display, noJobWaiting, nullptr)) {
+      SQUID_LOG("rest cut short after %lums", static_cast<unsigned long>(millis() - restStartMs));
+    } else if (stats.update.erased_edges_driven) {
+      SQUID_LOG("rested for %lums", static_cast<unsigned long>(millis() - restStartMs));
+    }
+    if (turnOffLater && noJobWaiting(nullptr)) squid_display_power_off(g_display);
   }
 }
 
@@ -442,6 +455,7 @@ void SquidDriver::deepSleep(EpdBus& bus) {
 #if FREEINK_DRIVER_SQUID
   awaitWorker();
   if (g_display) {
+    squid_display_rest(g_display, nullptr, nullptr);  // nothing can do it later
     squid_display_power_off(g_display);
   }
   if (_cfg.forcePowerOff) {
