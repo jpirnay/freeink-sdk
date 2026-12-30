@@ -62,8 +62,10 @@ field testing than the upstream.
 > License note: this repository is distributed under the **MIT License** (see
 > `LICENSE`) — the same permissive, open-source terms as the upstream. Portions
 > are derived from MIT-licensed upstream code; that attribution is preserved in
-> `NOTICE`. The one exception is the `libs/display/epdiy` submodule (the EPDiy core
-> used only by the Metalio E-Ink4-Plus), which is **LGPL-3.0**; see its `FREEINK.md`.
+> `NOTICE`. Two parts are **LGPL-3.0**: the `libs/display/epdiy` submodule (the EPDiy core
+> used only by the Metalio E-Ink4-Plus; see its `FREEINK.md`), and epdiy's waveform tables in
+> `libs/display/squid/third_party`, which a LilyGo T5S3 firmware built with SQUID contains;
+> see `NOTICE` and the `PROVENANCE.md` beside them.
 
 ## Architecture
 

@@ -72,6 +72,9 @@
 #if FREEINK_DRIVER_EPDIY
 #include "driver/EpdiyDriver.h"
 #endif
+#if FREEINK_DRIVER_SQUID
+#include "driver/SquidDriver.h"
+#endif
 #if FREEINK_DRIVER_PAPER_MONO
 #include "driver/PaperMonoDriver.h"
 #endif
@@ -256,6 +259,8 @@ void FreeInkDisplay::selectDriver() {
       _driver = &uc8253X3Driver();
 #elif FREEINK_DRIVER_LGFX_EPD
       _driver = &lgfxEpdDriver();
+#elif FREEINK_DRIVER_SQUID
+      _driver = &squidDriver();
 #elif FREEINK_DRIVER_IT8951
       _driver = &it8951Driver();
 #elif FREEINK_DRIVER_EPDIY
@@ -1241,6 +1246,8 @@ bool FreeInkDisplay::supportsGrayFrame() const {
 
 bool FreeInkDisplay::invertsGrayFrame() const { return _driver && _driver->invertsGrayFrame(); }
 
+bool FreeInkDisplay::picturesWantFull() const { return _driver && _driver->picturesWantFull(); }
+
 bool FreeInkDisplay::supportsOnePassText() const { return _driver && _driver->supportsOnePassText(); }
 
 void FreeInkDisplay::setOnePassText(const bool on) {
@@ -1511,7 +1518,7 @@ void FreeInkDisplay::copyGrayscaleBuffers(const uint8_t* lsbBuffer, const uint8_
   // on an inverted page (grayscaleWhileInverted()) takes them as well.
   if (!grayAllowed() && !invertsGrayFrame()) return;
   DisplayPmLock pmLock;
-  syncPendingAsync();  // RAM writes must not race a deferred refresh
+  if (!grayscaleCapabilities(_grayscaleMode).stagingWhileBusy) syncPendingAsync();  // RAM writes must not race a deferred refresh
   if (!acceptGrayscaleRows(0, lsbBuffer, 0, getDisplayHeight())) return;
   _oldPlaneCurrent = false;
   _driver->copyGrayscaleLsb(_bus, lsbBuffer);
@@ -1631,7 +1638,7 @@ void FreeInkDisplay::preconditionGrayscale(uint16_t x, uint16_t y, uint16_t w, u
 void FreeInkDisplay::copyGrayscaleLsbBuffers(const uint8_t* lsbBuffer) {
   if (!grayAllowed() && !invertsGrayFrame()) return;  // see copyGrayscaleBuffers()
   DisplayPmLock pmLock;
-  syncPendingAsync();
+  if (!grayscaleCapabilities(_grayscaleMode).stagingWhileBusy) syncPendingAsync();
   if (!acceptGrayscaleRows(0, lsbBuffer, 0, getDisplayHeight())) return;
   _oldPlaneCurrent = false;
   _driver->copyGrayscaleLsb(_bus, lsbBuffer);
@@ -1640,7 +1647,7 @@ void FreeInkDisplay::copyGrayscaleLsbBuffers(const uint8_t* lsbBuffer) {
 void FreeInkDisplay::copyGrayscaleMsbBuffers(const uint8_t* msbBuffer) {
   if (!grayAllowed() && !invertsGrayFrame()) return;  // see copyGrayscaleBuffers()
   DisplayPmLock pmLock;
-  syncPendingAsync();
+  if (!grayscaleCapabilities(_grayscaleMode).stagingWhileBusy) syncPendingAsync();
   if (!acceptGrayscaleRows(1, msbBuffer, 0, getDisplayHeight())) return;
   _oldPlaneCurrent = false;
   _driver->copyGrayscaleMsb(_bus, msbBuffer);

@@ -1,3 +1,7 @@
+#include <BoardConfig.h>
+
+#if !defined(FREEINK_DRIVER_SQUID) || !FREEINK_DRIVER_SQUID
+
 #include <BoardT5S3.h>
 #include <ED047TC2Waveform.h>
 #include <LgfxEpdConfig.h>
@@ -316,3 +320,5 @@ const LgfxEpdConfig& lilygoT5S3LgfxConfig() {
 }
 
 }  // namespace freeink
+
+#endif  // !FREEINK_DRIVER_SQUID

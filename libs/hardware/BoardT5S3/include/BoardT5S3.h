@@ -44,6 +44,10 @@ bool pca9535Present();
 bool readPca9535Pin(uint8_t pin, bool* high);
 bool writePca9535Pin(uint8_t pin, bool high);
 bool setPca9535PinMode(uint8_t pin, uint8_t mode);
+bool writePca9535Port1Bits(uint8_t mask, uint8_t levels);
+bool setPca9535Port1Modes(uint8_t mask, uint8_t mode);
+bool readTps65185Reg(uint8_t reg, uint8_t* value);
+bool writeTps65185Reg(uint8_t reg, uint8_t value);
 bool readButton();
 
 }  // namespace BoardT5S3

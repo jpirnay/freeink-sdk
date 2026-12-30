@@ -413,6 +413,8 @@ class FreeInkDisplay {
   // PanelDriver::invertsGrayFrame(). The plane pair of the two-push flow never
   // does, whatever this says.
   bool invertsGrayFrame() const;
+  // PanelDriver::picturesWantFull(). Inverted output does not change the answer.
+  bool picturesWantFull() const;
   bool supportsOnePassText() const;
   // Pages that follow go through the single push (see PanelDriver::setOnePassText).
   void setOnePassText(bool on);
