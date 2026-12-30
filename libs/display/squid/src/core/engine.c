@@ -1257,6 +1257,14 @@ static squid_err_t queue_frames(squid_engine_t* engine, const squid_waveform_pha
     return SQUID_OK;
 }
 
+/* Queues `frame_count` frames in which no pixel is driven. */
+static squid_err_t queue_hold_frames(squid_engine_t* engine, const squid_frame_sink_t* sink, int frame_count) {
+    for (int row = 0; row < engine->height; row++) {
+        engine->frame_row_table[row] = engine->all_hold_row;
+    }
+    return sink->scan_frame(sink->context, engine->frame_row_table, engine->height, frame_count);
+}
+
 /*
  * End with all-hold frames so every pixel is rewritten to 0 V: a pixel keeps
  * the voltage of the last frame written to it, so without this the last push
@@ -1266,12 +1274,7 @@ static squid_err_t queue_frames(squid_engine_t* engine, const squid_waveform_pha
  */
 static squid_err_t queue_discharge_frames(squid_engine_t* engine, const squid_frame_sink_t* sink,
                                           squid_update_stats_t* stats) {
-    for (int row = 0; row < engine->height; row++) {
-        engine->frame_row_table[row] = engine->all_hold_row;
-    }
-    squid_err_t sink_result = sink->scan_frame(sink->context, engine->frame_row_table,
-                                               engine->height, SQUID_ENGINE_DISCHARGE_FRAMES);
-    if (sink_result != SQUID_OK) return SQUID_ERR_SINK;
+    if (queue_hold_frames(engine, sink, SQUID_ENGINE_DISCHARGE_FRAMES) != SQUID_OK) return SQUID_ERR_SINK;
     stats->frames_scanned += SQUID_ENGINE_DISCHARGE_FRAMES;
     stats->discharge_frames = SQUID_ENGINE_DISCHARGE_FRAMES;
     return SQUID_OK;
@@ -1380,6 +1383,7 @@ squid_err_t squid_engine_update(squid_engine_t* engine, const squid_update_reque
         find_pair_image(engine, request->target_image, drive_all_pixels, &transitions_present);
         stats.planning_us = (int32_t)(engine_now_us(engine) - planning_start_us);
 
+        stats.erased_edges_driven = erased_edges;
         squid_err_t scan_result = render_and_scan(engine, phases, request->target_image,
                                                 drive_all_pixels, sink, &stats);
         if (scan_result != SQUID_OK) {
@@ -1394,4 +1398,14 @@ squid_err_t squid_engine_update(squid_engine_t* engine, const squid_update_reque
     stats.glass_commit_us = (int32_t)(engine_now_us(engine) - commit_start_us);
     if (stats_out) *stats_out = stats;
     return SQUID_OK;
+}
+
+squid_err_t squid_engine_hold(squid_engine_t* engine, const squid_frame_sink_t* sink, int frame_count) {
+    if (!engine || !sink || !sink->scan_frame || frame_count <= 0) return SQUID_ERR_ARG;
+    squid_err_t result = queue_hold_frames(engine, sink, frame_count);
+    if (sink_queues_frames(sink)) {
+        squid_err_t finish_result = sink->finish(sink->context);
+        if (result == SQUID_OK) result = finish_result;
+    }
+    return result == SQUID_OK ? SQUID_OK : SQUID_ERR_SINK;
 }

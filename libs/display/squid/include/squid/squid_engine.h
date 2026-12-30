@@ -196,6 +196,9 @@ enum {
      * text add up from page to page.
      * The push is not balanced by one toward white. Balanced ones (the table's
      * own black -> black, or short ones) only moved the outline outward.
+     * So the panel needs a rest at 0 V after it:
+     * squid_update_stats_t.erased_edges_driven says when, and
+     * squid_engine_hold() gives it. squid_display.h looks after both.
      * Needs SQUID_UPDATE_START_ALL_TRANSITIONS_AT_ONCE and a transition buffer,
      * and is ignored without them or with SQUID_UPDATE_DRIVE_ALL_PIXELS.
      */
@@ -226,6 +229,7 @@ typedef struct {
     int waveform_phases;   /**< phases in the chosen waveform table */
     int skipped_phases;    /**< idle leading phases the planner dropped */
     int discharge_frames;  /**< all-hold frames added at the end (see squid_engine_update) */
+    bool erased_edges_driven; /**< SQUID_UPDATE_DARKEN_ERASED_EDGES found edges and drove them */
     int rescheduled_phases; /**< phases after SQUID_UPDATE_START_ALL_TRANSITIONS_AT_ONCE; 0 if not used */
     /** Only with squid_engine_config_t.clock_us; otherwise 0. */
     int32_t analysis_us;           /**< comparing target and glass state, row by row */
@@ -292,6 +296,12 @@ void squid_engine_fill_glass_state(squid_engine_t* engine, uint8_t level);
  */
 squid_err_t squid_engine_update(squid_engine_t* engine, const squid_update_request_t* request,
                             const squid_frame_sink_t* sink, squid_update_stats_t* stats_out);
+
+/**
+ * Scans `frame_count` frames that hold every pixel at 0 V, and ends the stream:
+ * with VCOM on, a rest for the panel. The image and the glass state stay.
+ */
+squid_err_t squid_engine_hold(squid_engine_t* engine, const squid_frame_sink_t* sink, int frame_count);
 
 #ifdef __cplusplus
 }
