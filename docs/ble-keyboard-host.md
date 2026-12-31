@@ -129,6 +129,16 @@ peripheral requires passkey pairing, the host exposes the six-digit code through
     Keyboard-page array of 8- or 16-bit slots (the Flic Duo's layout), its
     reports of that id and length are read slot by slot from byte 0, with no
     modifier byte.
+  - **Touch-screen remotes** — remotes for video apps can describe themselves as a
+    touch screen (HID Digitizer page): an arrow key sends a finger's swipe, another
+    key a tap at a fixed place, ten frames a press and no byte that names the key.
+    If the Report Map declares such a report (a Tip Switch with absolute X and Y),
+    its frames are read as one gesture (`src/TouchGesture.h`), known at lift-off: a
+    swipe is the arrow key that points where the finger went, and every gesture is
+    one press and one release for `popRawButton()`, with `byteIndex`
+    `kGestureByteIndex`. A tap has no key of its own, only the raw code of the ninth
+    of the surface it was on. Points that never touch are ignored. Codes an app
+    stored for such a remote before this decode no longer come: teach its keys again.
 - **Auto-repeat** — HID sends one report per state change, so `poll()`
   synthesizes repeats for the held key after an initial delay.
 
