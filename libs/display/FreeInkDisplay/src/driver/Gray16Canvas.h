@@ -7,12 +7,12 @@
 //
 // Integer only: the canvas value goes to CIE L* through a table, is stretched onto the L* the panel spans (its
 // black and white level), and a 4x4 Bayer matrix mixes the two levels around it by the share of the way between them. A
-// panel that maps grays onto its span in its own way passes a table of the L* each gray aims at instead.
+// panel whose mixes have been measured passes the place of each gray between the levels instead.
 //
 // Bayer and not error diffusion (Floyd-Steinberg until 2026-12-31): photographed on a 16-level panel (LilyGo T5S3) the
 // two leave the same steps in smooth shading on the same tones, and on measured levels Bayer leaves fewer. A gray also
-// always gets the same pattern, so what a panel makes of the mixes can be measured and put into a target table; and it
-// takes no error rows from the heap.
+// always gets the same pattern, so what a panel makes of the mixes can be measured and corrected (canvasToPlaces()); and
+// it takes no error rows from the heap.
 namespace freeink::gray16 {
 
 // CIE L* of each sRGB gray value, in hundredths (0 .. 10000). test_gray16_canvas recomputes every entry from the
@@ -35,8 +35,8 @@ inline constexpr uint16_t kLightnessCenti[256] = {
 };
 
 // Whether a level table falls strictly from white (level 0) to black (level 15), as canvasToLevels() needs: it divides
-// by the step between two neighbours, and a gray lies between one pair of them only then. Each table it is given asserts
-// this where it is defined.
+// by the step between two neighbours, and a gray lies between one pair of them only then. Each table it is given
+// asserts this where it is defined.
 constexpr bool strictlyFalling(const uint16_t (&levelTenths)[16]) {
   for (int l = 0; l < 15; ++l) {
     if (levelTenths[l] <= levelTenths[l + 1]) return false;
@@ -60,25 +60,14 @@ inline uint8_t levelPosition(const int32_t target, const uint16_t (&levelTenths)
   return static_cast<uint8_t>(level * 16 + ((levelTenths[level] - target) * 16 + step / 2) / step);
 }
 
-// canvasToLevels() below; `targetTenths` (256 entries) or, when null, the even stretch onto black..white.
-inline void ditherOntoLevels(uint8_t* canvas, const uint16_t width, const uint16_t height,
-                             const uint16_t (&levelTenths)[16], const uint16_t* targetTenths) {
-  const int32_t white = levelTenths[0];
-  const int32_t black = levelTenths[15];
-  uint8_t position[256];
-  for (int gray = 0; gray < 256; ++gray) {
-    // The panel's own target, or the gray's L* stretched onto black..white, in tenths: kLightnessCenti / 10000 of the
-    // span, rounded.
-    const int32_t target = targetTenths ? static_cast<int32_t>(targetTenths[gray])
-                                        : black + ((white - black) * kLightnessCenti[gray] + 5000) / 10000;
-    position[gray] = levelPosition(target, levelTenths);
-  }
+// canvasToLevels() below, from each gray's place.
+inline void ditherByPlace(uint8_t* canvas, const uint16_t width, const uint16_t height, const uint8_t (&place)[256]) {
   for (uint32_t y = 0; y < height; ++y) {
     const uint32_t row = y * width;
     const uint8_t* threshold = kBayer4[y & 3];
     for (uint32_t x = 0; x < width; ++x) {
-      // The darker level of the two in as many of the 16 cells as the position has 16ths; at most 240 + 15.
-      const uint8_t level = static_cast<uint8_t>((position[canvas[row + x]] + threshold[x & 3]) >> 4);
+      // The darker level of the two in as many of the 16 cells as the place has 16ths; at most 240 + 15.
+      const uint8_t level = static_cast<uint8_t>((place[canvas[row + x]] + threshold[x & 3]) >> 4);
       // In place: byte (row + x) / 2 lies before every canvas byte still to be read.
       uint8_t& out = canvas[(row + x) / 2];
       out = (x & 1) ? static_cast<uint8_t>((out & 0xF0) | level) : static_cast<uint8_t>(level << 4);
@@ -93,13 +82,28 @@ inline void ditherOntoLevels(uint8_t* canvas, const uint16_t width, const uint16
 // aims at its L* stretched evenly onto the panel's black..white.
 inline void canvasToLevels(uint8_t* canvas, const uint16_t width, const uint16_t height,
                            const uint16_t (&levelTenths)[16]) {
-  detail::ditherOntoLevels(canvas, width, height, levelTenths, nullptr);
+  const int32_t white = levelTenths[0];
+  const int32_t black = levelTenths[15];
+  uint8_t place[256];
+  for (int gray = 0; gray < 256; ++gray) {
+    // The gray's L* stretched onto black..white, in tenths: kLightnessCenti / 10000 of the span, rounded.
+    place[gray] = detail::levelPosition(black + ((white - black) * kLightnessCenti[gray] + 5000) / 10000, levelTenths);
+  }
+  detail::ditherByPlace(canvas, width, height, place);
 }
 
-// As above, each gray aiming at `targetTenths[gray]` (L* x10), the panel's own mapping onto its black..white.
-inline void canvasToLevels(uint8_t* canvas, const uint16_t width, const uint16_t height,
-                           const uint16_t (&levelTenths)[16], const uint16_t (&targetTenths)[256]) {
-  detail::ditherOntoLevels(canvas, width, height, levelTenths, targetTenths);
+// As above, each gray at `place[gray]`: 16 * level + n mixes n of 16 pixels of the next darker level in, 0 (white) ..
+// 240 (black). For a panel whose mixes were measured: a mix is not as bright as its two levels say.
+inline void canvasToPlaces(uint8_t* canvas, const uint16_t width, const uint16_t height, const uint8_t (&place)[256]) {
+  detail::ditherByPlace(canvas, width, height, place);
+}
+
+// Whether a place table runs from black to white without a lighter gray ever drawn darker.
+constexpr bool isPlaceTable(const uint8_t (&place)[256]) {
+  for (int gray = 1; gray < 256; ++gray) {
+    if (place[gray] > place[gray - 1]) return false;
+  }
+  return place[0] == 240 && place[255] == 0;
 }
 
 }  // namespace freeink::gray16
