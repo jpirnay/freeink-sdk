@@ -37,6 +37,7 @@ BleKeyboardHost& BleKeyboardHost::getInstance() {
 
 #include "ConnParamsPolicy.h"
 #include "HidKeymap.h"
+#include "TouchGesture.h"
 
 namespace freeink {
 namespace {
@@ -227,6 +228,7 @@ struct InputReportChar {
 InputReportChar g_inputChars[kMaxInputReportChars];
 uint8_t g_inputCharCount = 0;
 uint8_t g_notifyReportId = 0;  // report id of the characteristic that just notified
+touch::Tracker g_touch;        // the touch-screen report of a remote that has one (TouchGesture.h)
 
 // The part of a report raw edges read: its id and up to 8 payload bytes, with the
 // modifier byte of a keyboard-shaped report cleared (a held Shift is not a button).
@@ -446,6 +448,7 @@ bool setupHid(NimBLEClient* client) {
   g_hasConsumerPage = false;
   g_preferredByteIndex = 0xFF;
   g_bareKeys = {};
+  g_touch.reset({});
   g_lastGenericCode = 0;
   memset(g_lastShapedReport, 0, sizeof(g_lastShapedReport));
   g_shapedReportsType = false;
@@ -454,10 +457,19 @@ bool setupHid(NimBLEClient* client) {
       NimBLEAttValue v = rmap->readValue();
       parseReportMapHints(v.data(), v.size());
       g_bareKeys = bareKeysOf(v.data(), v.size());
+      g_touch.reset(touch::layoutOf(v.data(), v.size()));
 #if FREEINK_BLE_HID_REPORT_DEBUG
       Serial.printf("[BleHid] report map: kbd=%d consumer=%d preferredByte=%d bareKeysLen=%u len=%u\n",
                     g_hasKeyboardPage, g_hasConsumerPage, (int)g_preferredByteIndex, (unsigned)g_bareKeys.len,
                     (unsigned)v.size());
+      for (size_t at = 0; at < v.size(); at += 16) {
+        char line[56];
+        size_t off = 0;
+        for (size_t k = at; k < v.size() && k < at + 16; ++k) {
+          off += snprintf(line + off, sizeof(line) - off, "%02X ", v.data()[k]);
+        }
+        Serial.printf("[BleHid] map %03u: %s\n", (unsigned)at, line);
+      }
 #endif
     }
   }
@@ -1287,9 +1299,16 @@ void BleKeyboardHost::onReportIngest(const uint8_t* data, size_t len) {
     for (size_t i = 0; i < dump && off + 3 < sizeof(buf); ++i) {
       off += snprintf(buf + off, sizeof(buf) - off, "%02X ", data[i]);
     }
-    Serial.printf("[BleHid] report len=%u %s\n", (unsigned)len, buf);
+    Serial.printf("[BleHid] report t=%lu id=%u len=%u %s\n", (unsigned long)now, (unsigned)g_notifyReportId,
+                  (unsigned)len, buf);
   }
 #endif
+
+  if (g_touch.owns(g_notifyReportId, data, len)) {
+    const uint8_t gesture = g_touch.feed(data, len, now, kLostReleaseMs);
+    if (gesture != touch::kNone) ingestGesture(gesture, g_touch.downMs(), now);
+    return;
+  }
 
   // Normalize: strip a leading report id (len 9). Boot/report-protocol keyboard
   // reports are [mod][reserved][k0..k5] (8 bytes) or a compact [mod][k0..k5] (7).
@@ -1450,6 +1469,20 @@ void BleKeyboardHost::onReportIngest(const uint8_t* data, size_t len) {
     memset(g_lastShapedReport + kept, 0, kShapedReportBytes - kept);
   }
   ingestRawEdge(data, len, now, lastMs);
+}
+
+// A whole gesture of a touch-screen remote: one key event, and one press with its release, dated as the finger went
+// down and came up.
+void BleKeyboardHost::ingestGesture(const uint8_t gesture, const uint32_t downMs, const uint32_t upMs) {
+  const uint8_t usage = touch::usageFor(gesture);
+  emitUsage(usage, 0);
+  const uint32_t code = static_cast<uint32_t>(g_notifyReportId) << 16 | uint32_t{kGestureByteIndex} << 8 | gesture;
+  portENTER_CRITICAL(&g_mux);
+  const uint8_t open = rawCode_ != 0 && !rawDropped_ ? 1 : 0;  // a button of another report still held
+  if (pushRawLocked(code, true, downMs, usage, 0, static_cast<uint8_t>(1 + open))) {
+    pushRawLocked(code, false, upMs, 0, 0, open);
+  }
+  portEXIT_CRITICAL(&g_mux);
 }
 
 bool BleKeyboardHost::atRest(const uint8_t* data, const size_t len) const {

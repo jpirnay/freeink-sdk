@@ -83,12 +83,18 @@ struct RawButtonEvent {
   // value | byteIndex << 8 | reportId << 16; never 0 for an edge. A key the decoder
   // read that no byte edge carries (an axis gamepad's zone) comes as one tap with
   // byteIndex 0xFF and reportId 0xFF. A keyboard's key added while another is held is
-  // one tap too, under the code it has when pressed alone.
+  // one tap too, under the code it has when pressed alone. A touch-screen remote's key
+  // is a gesture: byteIndex kGestureByteIndex, value 1-4 for a swipe right, left, up or
+  // down (keycode: that arrow key), 0x10-0x18 for a tap on that ninth of the surface.
+  // Its press and release both come at lift-off, atMs says when each happened.
   uint32_t code() const {
     return static_cast<uint32_t>(value) | static_cast<uint32_t>(byteIndex) << 8 |
            static_cast<uint32_t>(reportId) << 16;
   }
 };
+
+// RawButtonEvent::byteIndex of a touch-screen remote's gesture: never a payload byte.
+inline constexpr uint8_t kGestureByteIndex = 0xFE;
 
 // A BLE device seen during a scan.
 struct DiscoveredDevice {
@@ -245,6 +251,7 @@ class BleKeyboardHost {
   // slots stay free after it: a press keeps one for its own release.
   bool pushRawLocked(uint32_t code, bool pressed, uint32_t atMs, uint8_t keycode, uint8_t mods, uint8_t keep,
                      bool wasRest = false);
+  void ingestGesture(uint8_t gesture, uint32_t downMs, uint32_t upMs);
   void ingestRawEdge(const uint8_t* data, size_t len, uint32_t now, uint32_t lastMs);
   // Whether this is the frame its report rests in, on a remote known to send releases: a byte it keeps set there is no
   // button. False until the link's first short click: after a longer one it can be another button of a remote that only

@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <initializer_list>
@@ -14,6 +15,7 @@
 #include <vector>
 
 #include "BleRemoteProfiles.h"
+#include "TouchGesture.h"
 #include "fake_ble.h"
 
 namespace {
@@ -1555,6 +1557,259 @@ void testNextLinkStartsWithNoButtonHeld() {
   for (const freeink::RawButtonEvent& e : edges) CHECK(e.pressed);
 }
 
+// A video-app remote with four arrow keys, as it describes itself (read on an X3, 2026-12-31): consumer keys on report
+// 1, a touch screen on report 2 (tip, in range, confidence, 5 bits of contact id, X and Y of 12 bits, 0..1000).
+constexpr uint8_t kTouchRemoteMap[] = {
+    0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x01, 0x09, 0x30, 0x09, 0x40, 0x09, 0x82, 0x09, 0xA0,
+    0x09, 0xB5, 0x09, 0xB6, 0x09, 0xE9, 0x09, 0xEA, 0x09, 0xE2, 0x09, 0xCD, 0x0A, 0x83, 0x01, 0x0A,
+    0x96, 0x01, 0x0A, 0x23, 0x02, 0x0A, 0x24, 0x02, 0x0A, 0x2D, 0x02, 0x0A, 0x2E, 0x02, 0x19, 0x00,
+    0x29, 0x01, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x10, 0x81, 0x02, 0xC0, 0x05, 0x0D, 0x09,
+    0x04, 0xA1, 0x01, 0x85, 0x02, 0x05, 0x0D, 0x09, 0x22, 0xA1, 0x02, 0x09, 0x42, 0x15, 0x00, 0x25,
+    0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02, 0x09, 0x32, 0x81, 0x02, 0x09, 0x47, 0x81, 0x02, 0x09,
+    0x51, 0x75, 0x05, 0x95, 0x01, 0x15, 0x00, 0x25, 0x05, 0x81, 0x02, 0x05, 0x01, 0x09, 0x30, 0x75,
+    0x0C, 0x95, 0x01, 0x55, 0x0E, 0x65, 0x33, 0x26, 0xE8, 0x03, 0x81, 0x02, 0x09, 0x31, 0x75, 0x0C,
+    0x95, 0x01, 0x55, 0x0E, 0x65, 0x33, 0x26, 0xE8, 0x03, 0x81, 0x02, 0xC0, 0xC0,
+};
+
+using TouchFrames = std::vector<std::array<uint8_t, 4>>;
+// One press of each of its touch keys, every frame it sent, 30 ms apart.
+const TouchFrames kRight = {
+    {0x00, 0x2C, 0x61, 0x22},
+    {0x02, 0x2C, 0x61, 0x22},
+    {0x07, 0x2C, 0xB1, 0x22},
+    {0x07, 0x54, 0x61, 0x22},
+    {0x07, 0x7C, 0xB1, 0x22},
+    {0x07, 0xA4, 0x61, 0x22},
+    {0x07, 0xBC, 0xB2, 0x22},
+    {0x07, 0xB6, 0xB3, 0x22},
+    {0x02, 0xB6, 0x63, 0x22},
+    {0x00, 0xB6, 0x63, 0x22},
+};
+const TouchFrames kLeft = {
+    {0x00, 0xBC, 0x62, 0x22},
+    {0x02, 0xBC, 0x62, 0x22},
+    {0x07, 0xBC, 0xB2, 0x22},
+    {0x07, 0x94, 0x62, 0x22},
+    {0x07, 0x6C, 0xB2, 0x22},
+    {0x07, 0x44, 0x62, 0x22},
+    {0x07, 0x2C, 0xB1, 0x22},
+    {0x07, 0x32, 0xB0, 0x22},
+    {0x02, 0x32, 0x60, 0x22},
+    {0x00, 0x32, 0x60, 0x22},
+};
+const TouchFrames kUp = {
+    {0x00, 0xF4, 0xA1, 0x28},
+    {0x07, 0xF4, 0xA1, 0x28},
+    {0x07, 0xF4, 0xC1, 0x26},
+    {0x07, 0xF4, 0x01, 0x23},
+    {0x07, 0xF4, 0xA1, 0x1E},
+    {0x07, 0xF4, 0xA1, 0x19},
+    {0x07, 0xF4, 0xC1, 0x12},
+    {0x07, 0xF4, 0x01, 0x00},
+    {0x00, 0xF4, 0x01, 0x00},
+};
+const TouchFrames kDown = {
+    {0x00, 0xF4, 0xE1, 0x15},
+    {0x07, 0xF4, 0xE1, 0x15},
+    {0x07, 0xF4, 0xC1, 0x17},
+    {0x07, 0xF4, 0x81, 0x1B},
+    {0x07, 0xF4, 0xE1, 0x1F},
+    {0x07, 0xF4, 0xE1, 0x24},
+    {0x07, 0xF4, 0xC1, 0x2B},
+    {0x07, 0xF4, 0x01, 0x4B},
+    {0x00, 0xF4, 0x01, 0x4B},
+};
+const TouchFrames kCamera = {
+    {0x07, 0xF4, 0x41, 0x1F},
+    {0x00, 0xF4, 0x41, 0x1F},
+};
+// Four points of which none touches.
+const TouchFrames kRearRight = {
+    {0x00, 0xF4, 0xA1, 0x14},
+    {0x08, 0xF4, 0x81, 0x0C},
+    {0x10, 0xF4, 0xA1, 0x14},
+    {0x18, 0xF4, 0x81, 0x0C},
+};
+
+int connectTouchRemote() {
+  fakeble::resetWorld();
+  const int mapChar = fakeble::addCharacteristic(0x2A4B, true, false, false);
+  fakeble::setValue(mapChar, kTouchRemoteMap, sizeof kTouchRemoteMap);
+  g_inputReport = fakeble::addInputReport(1);
+  const int in = fakeble::addInputReport(2);
+  CHECK(fakeble::beginHost());
+  CHECK(fakeble::connectTo(kRemote));
+  return in;
+}
+
+void play(int in, const TouchFrames& frames, uint32_t apartMs = 30) {
+  for (const auto& f : frames) {
+    fakeble::notify(in, f.data(), f.size());
+    fakeble::advanceMillis(apartMs);
+    host().poll();
+  }
+}
+
+// The one press a gesture must come as, taken from both rings.
+void checkOneGesture(uint8_t value, uint8_t usage, uint32_t heldMs) {
+  const std::vector<freeink::RawButtonEvent> edges = drainRaw();
+  CHECK(edges.size() == 2);
+  if (edges.size() == 2) {
+    CHECK(edges[0].pressed && edges[0].code() == (0x02FE00u | value) && edges[0].keycode == usage);
+    CHECK(!edges[1].pressed && edges[1].code() == edges[0].code() && !edges[1].wasRest);
+    CHECK(edges[1].atMs - edges[0].atMs == heldMs);
+  }
+  uint8_t keycode = 0;
+  CHECK(drainKeys(&keycode) == (usage != 0 ? 1 : 0));
+  CHECK(keycode == usage);
+}
+
+void testTouchRemoteKeyIsOneGesture() {
+  const int in = connectTouchRemote();
+  // Each key several times, quickly and slowly: a swipe was two or three presses of changing codes before.
+  for (const uint32_t pauseMs : {0u, 60u, 800u, 5000u}) {
+    const auto press = [&](const TouchFrames& key, uint8_t value, uint8_t usage, uint32_t heldMs) {
+      play(in, key);
+      checkOneGesture(value, usage, heldMs);
+      fakeble::advanceMillis(pauseMs);
+      host().poll();
+    };
+    press(kRight, 1, 0x4F, 180);  // from its third frame, the first that touches, to its ninth, the first lifted
+    press(kRight, 1, 0x4F, 180);
+    press(kLeft, 2, 0x50, 180);
+    press(kUp, 3, 0x52, 210);
+    press(kDown, 4, 0x51, 210);
+    press(kCamera, 0x14, 0, 30);
+    press(kLeft, 2, 0x50, 180);
+  }
+  CHECK(!host().reportsPressesOnly());
+}
+
+void testTouchFramesInOneBurstAreOneGesture() {
+  // The C3 was busy drawing: ten frames came within a millisecond.
+  const int in = connectTouchRemote();
+  play(in, kLeft, 0);
+  checkOneGesture(2, 0x50, 0);
+}
+
+void testPointsWithoutAContactAreNoKey() {
+  const int in = connectTouchRemote();
+  play(in, kRearRight);
+  CHECK(drainRaw().empty());
+  CHECK(drainKeys() == 0);
+  play(in, kRight);
+  checkOneGesture(1, 0x4F, 180);
+}
+
+void testTouchRemoteKeepsItsConsumerKeys() {
+  const int in = connectTouchRemote();
+  frame(g_inputReport, {0x40, 0x00});
+  play(in, kCamera);  // while the other report still holds a key
+  frame(g_inputReport, {0x00, 0x00});
+  const std::vector<freeink::RawButtonEvent> edges = drainRaw();
+  CHECK(edges.size() == 4);
+  if (edges.size() != 4) return;
+  CHECK(edges[0].pressed && edges[0].code() == 0x010040u);
+  CHECK(edges[1].pressed && edges[1].code() == 0x02FE14u);
+  CHECK(!edges[2].pressed && edges[2].code() == 0x02FE14u);
+  CHECK(!edges[3].pressed && edges[3].code() == 0x010040u);
+}
+
+void testLostLiftOffDoesNotBendTheNextGesture() {
+  const int in = connectTouchRemote();
+  const TouchFrames noLiftOff(kRight.begin(), kRight.end() - 2);
+  play(in, noLiftOff);
+  CHECK(drainRaw().empty());
+  fakeble::advanceMillis(4000);
+  host().poll();
+  // The next key begins with a point that does not touch: that ends the first one, and both count once.
+  play(in, kUp);
+  const std::vector<freeink::RawButtonEvent> edges = drainRaw();
+  CHECK(edges.size() == 4);
+  if (edges.size() == 4) CHECK(edges[0].code() == 0x02FE01u && edges[2].code() == 0x02FE03u);
+  CHECK(drainKeys() == 2);
+
+  // The next key begins with a touch: it is that key, not a swipe from where the lost one began.
+  play(in, noLiftOff);
+  fakeble::advanceMillis(4000);
+  host().poll();
+  play(in, kCamera);
+  checkOneGesture(0x14, 0, 30);
+
+  // A contact the link took with it is gone.
+  play(in, noLiftOff);
+  fakeble::peerDisconnect();
+  CHECK(fakeble::connectTo(kRemote));
+  play(in, TouchFrames(kRight.end() - 2, kRight.end()));
+  CHECK(drainRaw().empty());
+}
+
+void testTouchFramesLeadingWithTheReportId() {
+  const int in = connectTouchRemote();
+  for (const auto& f : kDown) frame(in, {0x02, f[0], f[1], f[2], f[3]});
+  checkOneGesture(4, 0x51, 0);
+}
+
+void testSmallMovesAreTapsNamedByTheirPlace() {
+  const int in = connectTouchRemote();
+  const auto contact = [&](bool tip, uint32_t x, uint32_t y) {
+    frame(in, {static_cast<uint8_t>(tip ? 0x07 : 0x00), static_cast<uint8_t>(x), static_cast<uint8_t>(x >> 8 | y << 4),
+               static_cast<uint8_t>(y >> 4)});
+  };
+  const struct {
+    uint32_t x, y;
+    uint8_t value;
+  } taps[] = {{0, 0, 0x10}, {500, 100, 0x11}, {990, 332, 0x12}, {100, 500, 0x13}, {1000, 1200, 0x18}};
+  for (const auto& tap : taps) {
+    contact(true, tap.x, tap.y);
+    contact(true, tap.x > 40 ? tap.x - 40 : 40, tap.y);
+    contact(false, 0, 0);  // the lift-off without a position
+    checkOneGesture(tap.value, 0, 0);
+  }
+  contact(true, 500, 500);
+  contact(true, 440, 500);
+  contact(false, 0, 0);
+  checkOneGesture(2, 0x50, 0);
+}
+
+void testTouchLayoutIsReadOnlyWhereTheMapIsPlain() {
+  using freeink::touch::layoutOf;
+  const freeink::touch::Layout remote = layoutOf(kTouchRemoteMap, sizeof kTouchRemoteMap);
+  CHECK(remote.reportId == 2 && remote.reportBytes == 4);
+  CHECK(remote.tip.bit == 0 && remote.x.bit == 8 && remote.x.size == 12 && remote.y.bit == 20 && remote.y.size == 12);
+  CHECK(remote.xMax == 1000 && remote.yMax == 1000);
+  CHECK(layoutOf(kKeyboardMap, sizeof kKeyboardMap).reportBytes == 0);
+  CHECK(layoutOf(kKeyboardConsumerMap, sizeof kKeyboardConsumerMap).reportBytes == 0);
+  CHECK(layoutOf(nullptr, 0).reportBytes == 0);
+  for (size_t cut = 0; cut < 135; ++cut) CHECK(layoutOf(kTouchRemoteMap, cut).reportBytes == 0);  // before Y's Input ends
+
+  // A boot mouse: X and Y, no digitizer.
+  constexpr uint8_t mouse[] = {0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x09, 0x01, 0xA1, 0x00, 0x05, 0x09, 0x19,
+                               0x01, 0x29, 0x03, 0x15, 0x00, 0x25, 0x01, 0x95, 0x08, 0x75, 0x01, 0x81, 0x02,
+                               0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95,
+                               0x02, 0x81, 0x06, 0xC0, 0xC0};
+  CHECK(layoutOf(mouse, sizeof mouse).reportBytes == 0);
+
+  // Two fingers of 16-bit coordinates and a contact count: the first finger's fields, the whole report's length.
+  std::vector<uint8_t> two = {0x05, 0x0D, 0x09, 0x04, 0xA1, 0x01, 0x85, 0x07};
+  for (int finger = 0; finger < 2; ++finger) {
+    const uint8_t part[] = {0x05, 0x0D, 0x09, 0x22, 0xA1, 0x02, 0x09, 0x42, 0x15, 0x00, 0x25, 0x01, 0x75,
+                            0x01, 0x95, 0x01, 0x81, 0x02, 0x95, 0x07, 0x81, 0x03, 0x05, 0x01, 0x26, 0xFF,
+                            0x0F, 0x75, 0x10, 0x95, 0x02, 0x09, 0x30, 0x09, 0x31, 0x81, 0x02, 0xC0};
+    two.insert(two.end(), part, part + sizeof part);
+  }
+  const uint8_t count[] = {0x05, 0x0D, 0x09, 0x54, 0x25, 0x02, 0x75, 0x08, 0x95, 0x01, 0x81, 0x02, 0xC0};
+  two.insert(two.end(), count, count + sizeof count);
+  const freeink::touch::Layout fingers = layoutOf(two.data(), two.size());
+  CHECK(fingers.reportId == 7 && fingers.reportBytes == 11);
+  CHECK(fingers.tip.bit == 0 && fingers.x.bit == 8 && fingers.y.bit == 24 && fingers.y.size == 16);
+  CHECK(fingers.xMax == 0x0FFF && fingers.yMax == 0x0FFF);
+
+  std::vector<uint8_t> pushed(kTouchRemoteMap, kTouchRemoteMap + sizeof kTouchRemoteMap);
+  pushed.insert(pushed.begin(), 0xA4);
+  CHECK(layoutOf(pushed.data(), pushed.size()).reportBytes == 0);
+}
+
 }  // namespace
 
 void testRemoteButtonProfiles() {
@@ -1687,6 +1942,14 @@ int main() {
   testFullRingDropsWholePressesNeverAReleaseAlone();
   testAxisGamepadButtonComesAsOneTapNamedByItsZone();
   testNextLinkStartsWithNoButtonHeld();
+  testTouchRemoteKeyIsOneGesture();
+  testTouchFramesInOneBurstAreOneGesture();
+  testPointsWithoutAContactAreNoKey();
+  testTouchRemoteKeepsItsConsumerKeys();
+  testLostLiftOffDoesNotBendTheNextGesture();
+  testTouchFramesLeadingWithTheReportId();
+  testSmallMovesAreTapsNamedByTheirPlace();
+  testTouchLayoutIsReadOnlyWhereTheMapIsPlain();
   fakeble::resetWorld();
 
   std::printf("%d checks, %d failed\n", checksRun, checksFailed);
