@@ -281,6 +281,10 @@ class FreeInkDisplay {
   // not RAM. Where a FAST diffs against the controller's previous-frame plane, that plane no longer counts as the
   // frame on the glass (oldPlaneCurrent()): the SSD1677's power-down undoes a RAM ping-pong swap.
   void powerOffBetweenFrames();
+  // True while halting the chip (light sleep) would harm the panel: a refresh is pending, or the chip scans the panel
+  // itself (SQUID) and is still at it, or holds its rails up with a timer of its own. For the latter call
+  // powerOffBetweenFrames() and ask again: it does not wait for the panel's rest after a refresh.
+  bool panelNeedsChip() const;
   // Starts powering the panel up for a refresh the host is about to draw, without waiting: the controller's power-on
   // runs while the host renders, and the refresh's first write waits out what is left of it. Nothing while a refresh
   // is pending or the rails are up, and nothing on a driver without beginPowerOn().

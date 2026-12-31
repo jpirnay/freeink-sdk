@@ -287,6 +287,10 @@ class InputManager {
   // The board's hook: replaces every hook installed so far (nullptr: none), as
   // the single hook slot this replaced did.
   static void setButtonHook(ButtonHook hook);
+  // The pin that goes LOW when a button behind the board's hook changes (an IO-expander's INT, until the hook reads the
+  // expander), or -1: a host that halts the chip arms it as a level wake. setButtonHook() clears it, so set it after.
+  static void setButtonHookWakePin(int8_t pin) { s_buttonHookWakePin = pin; }
+  static int8_t buttonHookWakePin() { return s_buttonHookWakePin; }
   // One more hook beside the others. True when it is installed (also when it
   // already was); false for nullptr or when all MAX_BUTTON_HOOKS slots are taken.
   static bool addButtonHook(ButtonHook hook);
@@ -368,6 +372,7 @@ class InputManager {
  private:
   static ButtonHook s_buttonHooks[MAX_BUTTON_HOOKS];
   static uint8_t s_buttonHookCount;
+  static int8_t s_buttonHookWakePin;
   // Every installed hook's mask, OR'd.
   static uint8_t readButtonHooks();
 
