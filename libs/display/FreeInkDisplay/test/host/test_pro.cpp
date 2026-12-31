@@ -1681,6 +1681,34 @@ static void testUc8179Gray16Image() {
     const long target = black + ((white - black) * freeink::gray16::kLightnessCenti[gray] + 5000) / 10000;
     assert(std::labs(sum / (64 * 64) - target) <= 5);  // half a unit of L*
   }
+
+  // Every gray: its own 4x4 tile repeated, made of the two levels around its target, never darker than the gray below
+  // it, and with no heap at all (the error rows of the Floyd-Steinberg before it left a picture undithered then).
+  fakeHeapCapsFail = true;
+  long lastSum = -1;
+  for (int gray = 0; gray < 256; ++gray) {
+    std::vector<uint8_t> flat(16 * 16, static_cast<uint8_t>(gray));
+    freeink::gray16::canvasToLevels(flat.data(), 16, 16, g::kLevelTenths);
+    const auto at = [&](int x, int y) { return (flat[(y * 16 + x) / 2] >> ((x & 1) ? 0 : 4)) & 0x0F; };
+    const long white = g::kLevelTenths[0], black = g::kLevelTenths[15];
+    const long target = black + ((white - black) * freeink::gray16::kLightnessCenti[gray] + 5000) / 10000;
+    int lightest = 15, darkest = 0;
+    long sum = 0;
+    for (int y = 0; y < 16; ++y) {
+      for (int x = 0; x < 16; ++x) {
+        assert(at(x, y) == at(x & 3, y & 3));
+        lightest = std::min(lightest, at(x, y));
+        darkest = std::max(darkest, at(x, y));
+        sum += g::kLevelTenths[at(x, y)];
+      }
+    }
+    assert(darkest - lightest <= 1);
+    // The share is rounded to 16ths of a step, so a gray may sit on one level just beside its target.
+    assert(g::kLevelTenths[lightest] >= target - 5 && g::kLevelTenths[darkest] <= target + 5);
+    assert(std::labs(sum - target * 256) <= 5 * 256 && sum >= lastSum);
+    lastSum = sum;
+  }
+  fakeHeapCapsFail = false;
 }
 
 static void testOnePassFrame() {

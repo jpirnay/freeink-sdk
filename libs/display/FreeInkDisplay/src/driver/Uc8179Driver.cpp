@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <BoardConfig.h>
+#include <esp_heap_caps.h>
 #include <string.h>
 
 #include "../lut/Uc8179Gray16Luts.h"
@@ -33,9 +34,6 @@ constexpr uint8_t kRestTextUc8179[210] = {
 };
 }  // namespace
 #endif
-#endif
-#if defined(BOARD_HAS_PSRAM)
-#include <esp_heap_caps.h>
 #endif
 
 namespace freeink {
