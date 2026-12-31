@@ -106,12 +106,13 @@ squid_err_t squid_display_update(squid_display_t* display, const uint8_t* image,
 
 /**
  * What most of the screen shows: white (the default), or black for white text
- * on black. On black, FAST and PARTIAL also darken the black around what they
- * erase (SQUID_UPDATE_DARKEN_ERASED_EDGES). Call it from the task that updates.
+ * on black. FAST and PARTIAL also drive the background around what they erase
+ * (SQUID_UPDATE_LIGHTEN_ERASED_EDGES, on black SQUID_UPDATE_DARKEN_ERASED_EDGES).
+ * Call it from the task that updates.
  *
  * That goes one way only, so the panel needs a rest after it. Call
  * squid_display_rest() after each update, or after a few updates the edges are
- * no longer darkened.
+ * left alone.
  */
 void squid_display_set_background(squid_display_t* display, bool black);
 
@@ -119,8 +120,8 @@ void squid_display_set_background(squid_display_t* display, bool black);
 typedef bool (*squid_keep_going_t)(void* context);
 
 /**
- * Rests the panel after darkened edges: about half a second of frames at 0 V,
- * with VCOM on. The image stays. Does nothing when no edge was darkened since the
+ * Rests the panel after driven edges: about half a second of frames at 0 V,
+ * with VCOM on. The image stays. Does nothing when no edge was driven since the
  * last whole rest, or when the panel is off already: it needs a hold
  * (squid_display_config_t.power_hold_ms) and never powers up.
  *

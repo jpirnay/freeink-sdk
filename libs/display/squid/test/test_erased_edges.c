@@ -1,6 +1,7 @@
 /*
- * SQUID: SQUID_UPDATE_DARKEN_ERASED_EDGES (squid_engine.h), every pixel of every
- * frame against the rule worked out pixel by pixel.
+ * SQUID: SQUID_UPDATE_DARKEN_ERASED_EDGES and SQUID_UPDATE_LIGHTEN_ERASED_EDGES
+ * (squid_engine.h), every pixel of every frame against the rule worked out pixel
+ * by pixel.
  *
  * SPDX-License-Identifier: MIT
  */
@@ -15,7 +16,6 @@
 #define WIDTH 192
 #define HEIGHT 40
 #define MAX_FRAMES 64
-#define FLAGS (SQUID_UPDATE_START_ALL_TRANSITIONS_AT_ONCE | SQUID_UPDATE_DARKEN_ERASED_EDGES)
 
 #define CHECK(condition)                                                     \
     do {                                                                     \
@@ -68,15 +68,31 @@ static int sequence_of(const squid_waveform_phases_t* phases, int from, int to, 
     return length;
 }
 
+static int background; /* SQUID_LEVEL_BLACK or SQUID_LEVEL_WHITE */
+static int celsius;
+
+/* Strokes and boxes, and a patch of dithered gray: every other pixel of every other row.
+ * `levels` are those on black; on white they are turned round. */
 static void random_text(uint8_t* image, const int* levels, int level_count, int strokes) {
-    memset(image, 0, WIDTH / 2 * HEIGHT);
+    memset(image, background * 0x11, WIDTH / 2 * HEIGHT);
     for (int i = 0; i < strokes; i++) {
         int x = rand() % WIDTH, y = rand() % HEIGHT, w = 1 + rand() % 9, h = 1 + rand() % 5;
-        int level = levels[rand() % level_count];
+        int level = levels[rand() % level_count] ^ background;
         for (int dy = 0; dy < h && y + dy < HEIGHT; dy++) {
             for (int dx = 0; dx < w && x + dx < WIDTH; dx++) set_level(image, x + dx, y + dy, level);
         }
     }
+    const int left = rand() % WIDTH, top = rand() % HEIGHT;
+    for (int y = top; y < HEIGHT && y < top + 12; y += 2) {
+        for (int x = left; x < WIDTH && x < left + 40; x += 2) set_level(image, x, y, background ^ 0xF);
+    }
+}
+
+/* A new pixel with background left and right of it. */
+static bool new_single_dot(const uint8_t* glass, const uint8_t* target, int x, int y) {
+    return level_at(glass, x, y) == background && level_at(target, x, y) != background &&
+           (x == 0 || level_at(target, x - 1, y) == background) &&
+           (x == WIDTH - 1 || level_at(target, x + 1, y) == background);
 }
 
 /* One update of `engine`, checked pixel by pixel. Returns how many pixels the edges drove. */
@@ -90,16 +106,24 @@ static int check_update(squid_engine_t* engine, const uint8_t* target, int mode,
     const squid_update_request_t request = {.target_image = target,
                                             .waveform = squid_waveform_ed047tc2(),
                                             .mode = mode,
-                                            .temperature_celsius = 24,
+                                            .temperature_celsius = celsius,
                                             .area = area,
-                                            .flags = FLAGS};
+                                            .flags = SQUID_UPDATE_START_ALL_TRANSITIONS_AT_ONCE |
+                                                     (background ? SQUID_UPDATE_LIGHTEN_ERASED_EDGES
+                                                                 : SQUID_UPDATE_DARKEN_ERASED_EDGES)};
     squid_update_stats_t stats;
     CHECK(squid_engine_update(engine, &request, &sink, &stats) == SQUID_OK);
 
-    const squid_waveform_phases_t* phases = squid_waveform_find_phases(request.waveform, mode, 24);
+    const squid_waveform_phases_t* phases = squid_waveform_find_phases(request.waveform, mode, celsius);
     uint8_t erase[MAX_FRAMES];
-    const int erase_length = sequence_of(phases, SQUID_LEVEL_WHITE, SQUID_LEVEL_BLACK, erase);
-    memset(erase, 0, (size_t)(erase_length - erase_length / (mode == SQUID_MODE_DU ? 7 : 3)));
+    const int erase_length = sequence_of(phases, background ^ 0xF, background, erase);
+    int net_frames = 0; /* toward the background, less those away from it */
+    for (int frame = 0; frame < erase_length; frame++) {
+        net_frames += erase[frame] == (background ? SQUID_DRIVE_TOWARD_WHITE : SQUID_DRIVE_TOWARD_BLACK) ? 1 : -1;
+    }
+    CHECK(net_frames == 21);
+    const int share = background ? (mode == SQUID_MODE_DU ? 8 : 4) : (mode == SQUID_MODE_DU ? 7 : 3);
+    memset(erase, 0, (size_t)(erase_length - net_frames / share));
     int edge_pixels = 0;
     for (int y = 0; y < HEIGHT; y++) {
         for (int x = 0; x < WIDTH; x++) {
@@ -117,10 +141,12 @@ static int check_update(squid_engine_t* engine, const uint8_t* target, int mode,
                                  near_x >= area->left + area->width)) {
                         continue;
                     }
-                    edge |= level_at(glass, near_x, near_y) != 0 && level_at(target, near_x, near_y) == 0;
+                    edge |= level_at(glass, near_x, near_y) != background &&
+                            level_at(target, near_x, near_y) == background;
+                    edge |= new_single_dot(glass, target, near_x, near_y);
                 }
             }
-            edge = edge && inside && from == 0 && to == 0 && !uses_edge_index;
+            edge = edge && inside && from == background && to == background && !uses_edge_index;
             if (edge) memcpy(expected, erase, sizeof(expected));
             edge_pixels += edge;
             for (int frame = 0; frame < got.count; frame++) CHECK(got.codes[frame][y][x] == expected[frame]);
@@ -146,8 +172,8 @@ static int run_case(int mode, const int* levels, int level_count, int strokes, c
         memset(transitions, 0xF0, sizeof(transitions)); /* what is not written must not be driven */
         random_text(target, levels, level_count, strokes);
         if (uses_edge_index) {
-            set_level(squid_engine_glass_state(engine), 50, 20, 14);
-            set_level(target, 50, 20, 1);
+            set_level(squid_engine_glass_state(engine), 50, 20, 14 ^ background);
+            set_level(target, 50, 20, 1 ^ background);
         }
         edge_pixels += check_update(engine, target, mode, area, uses_edge_index);
     }
@@ -159,13 +185,17 @@ int main(void) {
     static const int black_white[] = {0, 15, 15};
     static const int text[] = {0, 5, 12, 15, 15};
     static const squid_rect_t part = {.left = 24, .top = 7, .width = 48, .height = 21};
+    static const squid_rect_t words = {.left = 32, .top = 7, .width = 32, .height = 21}; /* whole 32-bit words */
     int edges = 0;
     srand(3);
-    for (int round = 0; round < 40; round++) {
-        const int strokes = 1 + round * 2;
+    for (int round = 0; round < 80; round++) {
+        background = round % 2 ? SQUID_LEVEL_WHITE : SQUID_LEVEL_BLACK;
+        celsius = round % 4 < 2 ? 24 : 22; /* at 22, black -> white begins toward black */
+        const int strokes = 1 + round / 2 * 2;
         edges += run_case(SQUID_MODE_DU, black_white, 3, strokes, NULL, false);
         edges += run_case(SQUID_MODE_GC16, text, 5, strokes, NULL, false);
         edges += run_case(SQUID_MODE_GC16, text, 5, strokes, &part, false);
+        edges += run_case(SQUID_MODE_GC16, text, 5, strokes, &words, false);
         /* An image that makes the transition the edges borrow goes out right, without them. */
         CHECK(run_case(SQUID_MODE_GC16, text, 5, strokes, NULL, true) == 0);
     }

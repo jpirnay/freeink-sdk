@@ -634,12 +634,14 @@ static void test_invalid_boards(void) {
     squid_display_destroy(NULL);
 }
 
-/* ---- the rest after darkened edges ---- */
+/* ---- the rest after driven edges ---- */
 
-/* White to black takes three pushes, so an edge gets the last of them. */
+/* Black takes three frames and white four, so an edge gets the last of them. */
 static squid_display_t* create_display_on_black(void) {
     reset_fakes();
-    test_waveform_set(&gray_waveform, 0, 2, SQUID_LEVEL_WHITE, SQUID_LEVEL_BLACK, SQUID_DRIVE_TOWARD_BLACK);
+    test_waveform_init(&gray_waveform, SQUID_MODE_GC16, 1, 4);
+    for (int phase = 0; phase < 3; phase++) test_waveform_set_toward_target(&gray_waveform, 0, phase);
+    test_waveform_set(&gray_waveform, 0, 3, SQUID_LEVEL_BLACK, SQUID_LEVEL_WHITE, SQUID_DRIVE_TOWARD_WHITE);
     squid_display_t* display = create_display(&full_board, HOLD_MS);
     squid_display_set_background(display, true);
     return display;
@@ -651,36 +653,42 @@ static bool keep_going_for_a_while(void* context) {
     return questions_before_stop-- > 0;
 }
 
-/* One white pixel on black goes, and comes back undriven. True when its black
- * neighbour was darkened along. */
-static bool erasing_darkens_the_edge(squid_display_t* display, squid_refresh_t refresh) {
+/* One pixel on the background goes, and comes back undriven. True when its
+ * neighbour was driven along. */
+static bool erasing_drives_the_edge_on(squid_display_t* display, squid_refresh_t refresh, bool on_white) {
+    const uint8_t* background = on_white ? white_image : black_image;
     static _Alignas(16) uint8_t dotted_image[IMAGE_BYTES];
-    memset(dotted_image, 0x00, sizeof(dotted_image));
-    dotted_image[WIDTH / 2 + 5] = 0x0F; /* pixel 10 of row 1 */
+    memcpy(dotted_image, background, sizeof(dotted_image));
+    dotted_image[WIDTH / 2 + 5] ^= 0x0F; /* pixel 10 of row 1 */
     squid_display_set_glass(display, dotted_image);
     squid_sim_panel_reset_net_drive(&sim_panel);
-    CHECK_EQUAL_INT(refresh, refresh_done(display, black_image, refresh, SQUID_OK));
+    CHECK_EQUAL_INT(refresh, refresh_done(display, background, refresh, SQUID_OK));
     CHECK(sim_panel.net_drive[WIDTH + 10] != 0);
     CHECK_EQUAL_INT(0, sim_panel.net_drive[WIDTH + 20]);
-    return sim_panel.net_drive[WIDTH + 11] != 0;
+    int edge = sim_panel.net_drive[WIDTH + 11];
+    CHECK(edge == 0 || (edge > 0) == (sim_panel.net_drive[WIDTH + 10] > 0)); /* the same way as the pixel */
+    return edge != 0;
+}
+static bool erasing_drives_the_edge(squid_display_t* display, squid_refresh_t refresh) {
+    return erasing_drives_the_edge_on(display, refresh, false);
 }
 
-static void test_darkened_edges_get_a_rest(void) {
+static void test_driven_edges_get_a_rest(void) {
     squid_display_t* display = create_display_on_black();
     CHECK(squid_display_rest(display, NULL, NULL)); /* nothing due, nothing powered */
     CHECK(calls_were("p"));
 
-    /* Black on white darkens no edges and owes nothing. */
+    /* On white it is the white that is driven, and it owes a rest as well. */
     squid_display_set_background(display, false);
-    CHECK(!erasing_darkens_the_edge(display, SQUID_REFRESH_PARTIAL));
-    memset(calls, 0, sizeof(calls));
+    CHECK(!erasing_drives_the_edge(display, SQUID_REFRESH_PARTIAL)); /* black is not the background */
+    CHECK(erasing_drives_the_edge_on(display, SQUID_REFRESH_PARTIAL, true));
     frames_scanned = 0;
     CHECK(squid_display_rest(display, NULL, NULL));
-    CHECK(calls_were("") && frames_scanned == 0);
+    CHECK_EQUAL_INT(43, frames_scanned);
 
     /* Half a second at 0 V, then the hold goes on. */
     squid_display_set_background(display, true);
-    CHECK(erasing_darkens_the_edge(display, SQUID_REFRESH_PARTIAL));
+    CHECK(erasing_drives_the_edge(display, SQUID_REFRESH_PARTIAL));
     memset(calls, 0, sizeof(calls));
     frames_scanned = 0;
     squid_sim_panel_reset_net_drive(&sim_panel);
@@ -692,7 +700,7 @@ static void test_darkened_edges_get_a_rest(void) {
     CHECK_EQUAL_INT(43, frames_scanned);
 
     /* Cut short it stays due, and starts over. */
-    CHECK(erasing_darkens_the_edge(display, SQUID_REFRESH_PARTIAL));
+    CHECK(erasing_drives_the_edge(display, SQUID_REFRESH_PARTIAL));
     frames_scanned = 0;
     questions_before_stop = 3;
     CHECK(!squid_display_rest(display, keep_going_for_a_while, &questions_before_stop));
@@ -703,7 +711,7 @@ static void test_darkened_edges_get_a_rest(void) {
     CHECK_EQUAL_INT(3 * 4 + 43, frames_scanned);
 
     /* A scan that fails ends it, and it stays due. */
-    CHECK(erasing_darkens_the_edge(display, SQUID_REFRESH_PARTIAL));
+    CHECK(erasing_drives_the_edge(display, SQUID_REFRESH_PARTIAL));
     scan_fails = true;
     CHECK(!squid_display_rest(display, NULL, NULL));
     scan_fails = false;
@@ -720,13 +728,13 @@ static void test_darkened_edges_get_a_rest(void) {
 static void test_updates_without_a_rest_are_limited(void) {
     squid_display_t* display = create_display_on_black();
     CHECK_EQUAL_INT(SQUID_REFRESH_CLEAR, refresh_done(display, black_image, SQUID_REFRESH_PARTIAL, SQUID_OK));
-    for (int update = 0; update < 10; update++) CHECK(erasing_darkens_the_edge(display, SQUID_REFRESH_PARTIAL));
-    CHECK(!erasing_darkens_the_edge(display, SQUID_REFRESH_PARTIAL));
+    for (int update = 0; update < 10; update++) CHECK(erasing_drives_the_edge(display, SQUID_REFRESH_PARTIAL));
+    CHECK(!erasing_drives_the_edge(display, SQUID_REFRESH_PARTIAL));
     questions_before_stop = 10;
     CHECK(!squid_display_rest(display, keep_going_for_a_while, &questions_before_stop));
-    CHECK(!erasing_darkens_the_edge(display, SQUID_REFRESH_PARTIAL));
+    CHECK(!erasing_drives_the_edge(display, SQUID_REFRESH_PARTIAL));
     CHECK(squid_display_rest(display, NULL, NULL));
-    CHECK(erasing_darkens_the_edge(display, SQUID_REFRESH_PARTIAL));
+    CHECK(erasing_drives_the_edge(display, SQUID_REFRESH_PARTIAL));
     squid_display_destroy(display);
 }
 
@@ -744,7 +752,7 @@ int main(void) {
     RUN_TEST(test_outputs_that_do_not_switch);
     RUN_TEST(test_vcom_calibration);
     RUN_TEST(test_invalid_boards);
-    RUN_TEST(test_darkened_edges_get_a_rest);
+    RUN_TEST(test_driven_edges_get_a_rest);
     RUN_TEST(test_updates_without_a_rest_are_limited);
     squid_sim_panel_free(&sim_panel);
     return test_summary();

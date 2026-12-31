@@ -189,20 +189,31 @@ enum {
     SQUID_UPDATE_TARGET_IS_ONE_ROW = 1u << 4,
     /**
      * Differential update on a black background: black pixels that stay black
-     * within 2 pixels of one that turns black are driven with it, for the last
-     * third (in DU the last seventh) of the table's white -> black drive. A push reaches a little past
-     * its pixel, so writing white text also lightens the black around it, and
-     * next to pixels that are never driven this stays: the outlines of old
-     * text add up from page to page.
-     * The push is not balanced by one toward white. Balanced ones (the table's
-     * own black -> black, or short ones) only moved the outline outward.
-     * So the panel needs a rest at 0 V after it:
+     * within 2 pixels of one that turns black are driven with it, by the end of
+     * the table's white -> black drive: a third (in DU a seventh) of that drive's
+     * net frames, those toward black less those toward white. Driving a pixel
+     * also moves the ink a little past it, so writing white text lightens the
+     * black around it too, and next to pixels that are never driven this stays:
+     * the outlines of old text add up from page to page.
+     * The same goes for black next to a new single dot, one with black left and
+     * right of it. A dithered gray is made of those: without it, what was there
+     * before stays visible in the gray.
+     * Pairing it with frames toward white (the table's own black -> black, or
+     * short pairs) only moved the outline outward.
+     * The panel needs a rest at 0 V afterwards:
      * squid_update_stats_t.erased_edges_driven says when, and
      * squid_engine_hold() gives it. squid_display.h looks after both.
      * Needs SQUID_UPDATE_START_ALL_TRANSITIONS_AT_ONCE and a transition buffer,
      * and is ignored without them or with SQUID_UPDATE_DRIVE_ALL_PIXELS.
      */
     SQUID_UPDATE_DARKEN_ERASED_EDGES = 1u << 5,
+    /**
+     * The same on a white background: white pixels that stay white get the end of
+     * the table's black -> white drive, a quarter (in DU an eighth) of its net
+     * frames. It shows most where a dithered gray is erased, which has white next
+     * to every dot. Not both flags at once.
+     */
+    SQUID_UPDATE_LIGHTEN_ERASED_EDGES = 1u << 6,
 };
 
 /** One update: what to show, where, and with which waveform mode. */
@@ -229,7 +240,7 @@ typedef struct {
     int waveform_phases;   /**< phases in the chosen waveform table */
     int skipped_phases;    /**< idle leading phases the planner dropped */
     int discharge_frames;  /**< all-hold frames added at the end (see squid_engine_update) */
-    bool erased_edges_driven; /**< SQUID_UPDATE_DARKEN_ERASED_EDGES found edges and drove them */
+    bool erased_edges_driven; /**< the update found erased edges and drove them (its two flags) */
     int rescheduled_phases; /**< phases after SQUID_UPDATE_START_ALL_TRANSITIONS_AT_ONCE; 0 if not used */
     /** Only with squid_engine_config_t.clock_us; otherwise 0. */
     int32_t analysis_us;           /**< comparing target and glass state, row by row */
