@@ -458,6 +458,14 @@ bool setupHid(NimBLEClient* client) {
       Serial.printf("[BleHid] report map: kbd=%d consumer=%d preferredByte=%d bareKeysLen=%u len=%u\n",
                     g_hasKeyboardPage, g_hasConsumerPage, (int)g_preferredByteIndex, (unsigned)g_bareKeys.len,
                     (unsigned)v.size());
+      for (size_t at = 0; at < v.size(); at += 16) {
+        char line[56];
+        size_t off = 0;
+        for (size_t k = at; k < v.size() && k < at + 16; ++k) {
+          off += snprintf(line + off, sizeof(line) - off, "%02X ", v.data()[k]);
+        }
+        Serial.printf("[BleHid] map %03u: %s\n", (unsigned)at, line);
+      }
 #endif
     }
   }
@@ -1287,7 +1295,8 @@ void BleKeyboardHost::onReportIngest(const uint8_t* data, size_t len) {
     for (size_t i = 0; i < dump && off + 3 < sizeof(buf); ++i) {
       off += snprintf(buf + off, sizeof(buf) - off, "%02X ", data[i]);
     }
-    Serial.printf("[BleHid] report len=%u %s\n", (unsigned)len, buf);
+    Serial.printf("[BleHid] report t=%lu id=%u len=%u %s\n", (unsigned long)now, (unsigned)g_notifyReportId,
+                  (unsigned)len, buf);
   }
 #endif
 
