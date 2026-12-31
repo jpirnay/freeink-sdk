@@ -143,6 +143,14 @@ TaskHandle_t g_workerTask = nullptr;
 SemaphoreHandle_t g_jobReadySem = nullptr;
 SemaphoreHandle_t g_jobDoneSem = nullptr;
 std::atomic<bool> g_workerBusy{false};
+// Jobs given to the worker that it has not left yet: g_workerBusy ends with the refresh, this only after the rest that
+// may follow it. A count, because the next job can be given while the rest is being cut short for it.
+std::atomic<int> g_jobsUnderWay{0};
+// The rails are known to be down: set by a power-off that worked, cleared by what may raise them. The hold's own timer
+// ends without a word, so false means "may still be up".
+std::atomic<bool> g_panelOff{false};
+uint32_t g_powerOffFailedMs = 0;  // powerOffBetweenFrames(), 0: the last one worked
+constexpr uint32_t kPowerOffRetryMs = 10000;
 std::atomic<bool> g_lastFrameShown{true};
 bool g_jobInFlight = false;
 bool g_jobIsPowerOn = false;  // the job in flight only powers the panel up; it leaves g_front alone
@@ -167,15 +175,29 @@ const char* refreshName(squid_refresh_t r) {
   return "?";
 }
 
+void giveJob() {
+  g_jobsUnderWay.fetch_add(1, std::memory_order_acq_rel);
+  xSemaphoreGive(g_jobReadySem);
+}
+
+bool powerOffPanel() {
+  const bool off = squid_display_power_off(g_display) == SQUID_OK;
+  if (off) g_panelOff.store(true, std::memory_order_release);
+  return off;
+}
+
 // Whether the worker has nothing else to do: a new job ends the panel's rest.
 bool noJobWaiting(void* /*context*/) { return uxSemaphoreGetCount(g_jobReadySem) == 0; }
 
 void squidWorkerTask(void* /*arg*/) {
   for (;;) {
     if (xSemaphoreTake(g_jobReadySem, portMAX_DELAY) != pdTRUE) continue;
+    // Here and not in giveJob(): the power-off that ends the job before this one may still be running then.
+    g_panelOff.store(false, std::memory_order_release);
 
     if (g_jobIsPowerOn) {
       squid_display_power_on(g_display);  // a failure is the refresh's to report: it powers up again itself
+      g_jobsUnderWay.fetch_sub(1, std::memory_order_acq_rel);
       xSemaphoreGive(g_jobDoneSem);
       continue;
     }
@@ -202,7 +224,7 @@ void squidWorkerTask(void* /*arg*/) {
     // After driven edges the panel rests for half a second. The page is there, so nobody waits for that.
     const bool turnOffLater = g_jobTurnOff && stats.update.erased_edges_driven;
     if (g_jobTurnOff && !turnOffLater) {
-      squid_display_power_off(g_display);
+      powerOffPanel();
     }
     g_workerBusy.store(false, std::memory_order_release);
     xSemaphoreGive(g_jobDoneSem);
@@ -243,7 +265,8 @@ void squidWorkerTask(void* /*arg*/) {
     } else if (stats.update.erased_edges_driven) {
       SQUID_LOG("rested for %lums", static_cast<unsigned long>(millis() - restStartMs));
     }
-    if (turnOffLater && noJobWaiting(nullptr)) squid_display_power_off(g_display);
+    if (turnOffLater && noJobWaiting(nullptr)) powerOffPanel();
+    g_jobsUnderWay.fetch_sub(1, std::memory_order_acq_rel);
   }
 }
 
@@ -278,7 +301,7 @@ bool launchWorker(squid_refresh_t refresh, bool turnOff, bool allowPartialFallba
   g_jobIsPowerOn = false;
   g_jobInFlight = true;
   g_workerBusy.store(true, std::memory_order_release);
-  xSemaphoreGive(g_jobReadySem);
+  giveJob();
   return true;
 }
 
@@ -336,7 +359,10 @@ bool runAndPersistVcomCalibration() {
   if (!g_display) return false;
   awaitWorker();
   int measuredMv = 0;
+  g_panelOff.store(false, std::memory_order_release);
   const squid_err_t err = squid_display_calibrate_vcom(g_display, &measuredMv);
+  // Again: a late power-off of the worker can have come in between, and the reading leaves the supplies up.
+  g_panelOff.store(false, std::memory_order_release);
   if (err != SQUID_OK || measuredMv < kMinPlausibleVcomMv || measuredMv > kMaxPlausibleVcomMv) {
     SQUID_LOG("VCOM calibration failed (err=%d measured=%dmV); keeping previous VCOM", static_cast<int>(err),
               measuredMv);
@@ -469,7 +495,7 @@ void SquidDriver::deepSleep(EpdBus& bus) {
   awaitWorker();
   if (g_display) {
     squid_display_rest(g_display, nullptr, nullptr);  // nothing can do it later
-    squid_display_power_off(g_display);
+    powerOffPanel();
   }
   if (_cfg.forcePowerOff) {
     _cfg.forcePowerOff();
@@ -480,10 +506,21 @@ void SquidDriver::deepSleep(EpdBus& bus) {
 void SquidDriver::powerOffBetweenFrames(EpdBus& bus) {
   (void)bus;
 #if FREEINK_DRIVER_SQUID
+  if (g_jobsUnderWay.load(std::memory_order_acquire) != 0) return;
   awaitWorker();
-  if (g_display) {
-    squid_display_power_off(g_display);
-  }
+  if (!g_display || g_panelOff.load(std::memory_order_acquire)) return;
+  // A power supply that does not answer takes a second to give up: not on every call of an idle loop.
+  if (g_powerOffFailedMs != 0 && millis() - g_powerOffFailedMs < kPowerOffRetryMs) return;
+  g_powerOffFailedMs = powerOffPanel() ? 0 : (millis() | 1u);
+#endif
+}
+
+bool SquidDriver::panelNeedsChip() const {
+#if FREEINK_DRIVER_SQUID
+  return g_display &&
+         (g_jobsUnderWay.load(std::memory_order_acquire) != 0 || !g_panelOff.load(std::memory_order_acquire));
+#else
+  return false;
 #endif
 }
 
@@ -495,7 +532,7 @@ void SquidDriver::beginPowerOn(EpdBus& bus) {
   if (g_jobInFlight && xSemaphoreTake(g_jobDoneSem, 0) != pdTRUE) return;  // still powering up
   g_jobIsPowerOn = true;
   g_jobInFlight = true;
-  xSemaphoreGive(g_jobReadySem);
+  giveJob();
 #endif
 }
 

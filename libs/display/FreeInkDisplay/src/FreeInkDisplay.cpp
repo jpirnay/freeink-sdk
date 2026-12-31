@@ -930,6 +930,8 @@ void FreeInkDisplay::powerOffBetweenFrames() {
   if (fastDiffsOldPlane(_driver) || _driver->oldPlaneFollowsRefresh()) _oldPlaneCurrent = false;
 }
 
+bool FreeInkDisplay::panelNeedsChip() const { return _refreshPending || (_driver && _driver->panelNeedsChip()); }
+
 void FreeInkDisplay::beginPowerOn() {
   if (!_driver || _refreshPending) return;
   DisplayPmLock pmLock;

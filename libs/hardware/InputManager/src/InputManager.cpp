@@ -297,10 +297,12 @@ uint8_t InputManager::getState() {
 
 InputManager::ButtonHook InputManager::s_buttonHooks[InputManager::MAX_BUTTON_HOOKS] = {};
 uint8_t InputManager::s_buttonHookCount = 0;
+int8_t InputManager::s_buttonHookWakePin = -1;
 
 void InputManager::setButtonHook(const ButtonHook hook) {
   for (ButtonHook& slot : s_buttonHooks) slot = nullptr;
   s_buttonHookCount = 0;
+  s_buttonHookWakePin = -1;
   if (hook) {
     s_buttonHooks[0] = hook;
     s_buttonHookCount = 1;

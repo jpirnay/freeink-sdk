@@ -54,9 +54,15 @@ int main() {
   assert(InputManager::addButtonHook(&heldHook));
   assert((input.getState() & BACK) == BACK);
 
+  // The pin that announces the board hook's buttons belongs to that hook.
+  assert(InputManager::buttonHookWakePin() == -1);
+  InputManager::setButtonHookWakePin(38);
+  assert(InputManager::buttonHookWakePin() == 38);
+
   // setButtonHook replaces every hook, as the single slot did; nullptr leaves none.
   InputManager::setButtonHook(&boardHook);
   assert(InputManager::s_buttonHookCount == 1 && InputManager::readButtonHooks() == DOWN);
+  assert(InputManager::buttonHookWakePin() == -1);
   InputManager::setButtonHook(nullptr);
   assert(!InputManager::hasButtonHook() && InputManager::readButtonHooks() == 0);
 

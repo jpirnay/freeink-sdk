@@ -146,6 +146,7 @@ void begin() {
   disableGpsLora();
   setPca9535PinMode(PCA9535_IO12_BUTTON, INPUT);
   InputManager::setButtonHook(inputButtonHook);
+  InputManager::setButtonHookWakePin(T5S3_PCA9535_INT);
 }
 
 bool pca9535Present() {
