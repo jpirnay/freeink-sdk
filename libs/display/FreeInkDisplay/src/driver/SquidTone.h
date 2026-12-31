@@ -14,9 +14,10 @@ constexpr uint8_t evenPosition(uint8_t v) { return static_cast<uint8_t>(v - (v >
 // The same for an ED047TC2 driven with its tables for 24 to 27 C. The codes do not lie evenly there (0 and 1 are one
 // black, 5 and 6 are far from their neighbours), and a mix of two codes is not as bright as its parts, so an even
 // mapping draws rings into smooth shading. This one was read from four photos of a dithered ramp at 24 C (2026-12-31):
-// each gray gets the mix that lands on a smooth curve through today's tones. On the ramp the rings went from 0.81 and
-// 0.74 to 0.28 and 0.31 L* rms with a first version, which did not hold the text grays yet.
-// The bytes of text and its anti-aliasing (0, 119, 221, 255) must stay on codes 0, 7, 13 and 15, or text gets dots.
+// each gray gets the mix that lands on a smooth curve through the tones of the even mapping. Photographed in one
+// session, two each, the steps on the ramp went from 0.83 and 0.85 to 0.38 and 0.41 L* rms, on three shaded balls from
+// 0.78 and 0.82 to 0.63. The bytes of text and its anti-aliasing (0, 119, 221, 255) must stay on codes 0, 7, 13 and 15,
+// or text gets dots.
 inline constexpr uint8_t kPosition24To27C[256] = {
     0,   2,   3,   15,  15,  16,  16,  16,  17,  17,  17,  18,  18,  18,  19,  19,  19,  20,  20,  20,  21,  21,
     21,  22,  22,  23,  23,  24,  24,  25,  26,  26,  27,  28,  29,  29,  30,  31,  32,  34,  36,  38,  39,  40,
