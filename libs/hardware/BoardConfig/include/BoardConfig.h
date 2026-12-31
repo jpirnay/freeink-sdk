@@ -1136,7 +1136,9 @@ constexpr TouchConfig NO_TOUCH = {TouchController::None,
 // flag (wasHomeGesture()/wasHomeKeyHold()) that discarded every press. On a board
 // with one physical nav key that is a real loss.
 constexpr TouchConfig LILYGO_T5_PRO_GT911 = {
-    TouchController::Gt911, 39,   40,    3,    9, 0x5D, 0, 959, 0, 539, false, 0x14, false, true,
+    // irqActiveLow: INT idles HIGH on its pull-up and is held LOW from a report until it is read, once the driver has
+    // programmed that mode (FREEINK_GT911_INT_WAKE).
+    TouchController::Gt911, 39,   40,    3,    9, 0x5D, 0, 959, 0, 539, false, 0x14, true, true,
     PIN_UNASSIGNED,         true, false, true, true,  // powerEnable, swapXY, flipX, flipY, hasHomeKey
     true,   // powerEnableActiveHigh: unused (no rail), spelled out to reach the field below
     true};  // holdResetInSleep: nothing gates this GT911's power, so deep sleep parks it in

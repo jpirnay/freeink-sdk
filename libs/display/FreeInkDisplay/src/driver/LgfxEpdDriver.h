@@ -47,6 +47,9 @@ class LgfxEpdDriver : public PanelDriver {
   void displayFinish(EpdBus& bus, const uint8_t* fb) override;
   // No BUSY pin: the panel task's own flag, which displayStart() has waited to be raised (ingestDisplay()).
   bool waveformRunning(EpdBus& bus) override;
+  // Always: LovyanGFX's own task scans the panel and drops its rails, and what a halted chip does to it was not looked
+  // at.
+  bool panelNeedsChip() const override { return true; }
 
   // 16-gray path: the facade streams LSB/MSB 1-bpp planes (whole or in strips);
   // displayGray writes the pixels they select over the B/W base in the panel's 4-bpp buffer.

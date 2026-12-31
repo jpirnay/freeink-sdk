@@ -92,6 +92,10 @@ class PanelDriver {
   // Called only after the host's complete frame (including grayscale) finishes.
   // Retain controller RAM and the partial-refresh baseline; never reset/sleep.
   virtual void powerOffBetweenFrames(EpdBus& bus) { (void)bus; }
+  // True while the chip has to keep running for the panel although no refresh is pending: a host that halts it (light
+  // sleep) asks powerOffBetweenFrames() first and waits until this is false. Only a panel that the chip scans itself
+  // has such work; a controller chip goes on alone.
+  virtual bool panelNeedsChip() const { return false; }
   // Rails down: start powering them up for the refresh the host is about to draw, without waiting (EpdBus::cmdNoWait).
   // The refresh that follows must choose its waveform as if the rails were still down. Rails up: nothing.
   virtual void beginPowerOn(EpdBus& bus) { (void)bus; }

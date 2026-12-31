@@ -26,7 +26,11 @@ class SquidDriver : public PanelDriver {
 
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
+  // Does nothing while the worker is still busy with the panel (its rest after driven edges, a power-on ahead of a page
+  // turn): panelNeedsChip() stays true then, and the host asks again later instead of waiting here.
   void powerOffBetweenFrames(EpdBus& bus) override;
+  // The worker drives the panel, or its rails may still be up from the hold, which only a running chip can end.
+  bool panelNeedsChip() const override;
   // Has the worker bring the rails up while the page is drawn. They stay up for the hold if no refresh follows.
   void beginPowerOn(EpdBus& bus) override;
   void refreshVcom(EpdBus& bus) override;
