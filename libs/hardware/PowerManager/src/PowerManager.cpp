@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <BoardConfig.h>
 #include <driver/gpio.h>
+#include <esp_idf_version.h>
 #include <esp_sleep.h>
 #include <esp_system.h>
 #include <soc/soc_caps.h>
@@ -68,7 +69,12 @@ void PowerManager::armWakeOnPins(uint64_t gpioMask, bool wakeLow) {
   }
 #elif SOC_GPIO_SUPPORT_DEEPSLEEP_WAKEUP
   // RISC-V (C3/C6/H2): the deep-sleep "gpio" wakeup source.
-  esp_deep_sleep_enable_gpio_wakeup(gpioMask, wakeLow ? ESP_GPIO_WAKEUP_GPIO_LOW : ESP_GPIO_WAKEUP_GPIO_HIGH);
+  const auto level = wakeLow ? ESP_GPIO_WAKEUP_GPIO_LOW : ESP_GPIO_WAKEUP_GPIO_HIGH;
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+  esp_sleep_enable_gpio_wakeup_on_hp_periph_powerdown(gpioMask, level);
+#else
+  esp_deep_sleep_enable_gpio_wakeup(gpioMask, level);
+#endif
 #else
 #error "FreeInk PowerManager: target has no supported deep-sleep GPIO wakeup source"
 #endif
@@ -177,11 +183,15 @@ void PowerManager::powerDownRailsForSleep() {
   holdRailOff(b.mic.enable, b.mic.enableActiveHigh ? LOW : HIGH);
 }
 
-void PowerManager::deepSleep() {
-  // ESP-IDF 6.1 declares this for the S31 but does not build it.
-#if !CONFIG_IDF_TARGET_ESP32S31
+void PowerManager::isolatePadsForSleep() {
+#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(6, 0, 0) || CONFIG_ESP_SLEEP_GPIO_RESET_WORKAROUND || \
+    CONFIG_PM_SLP_DISABLE_GPIO
   esp_sleep_config_gpio_isolate();
 #endif
+}
+
+void PowerManager::deepSleep() {
+  isolatePadsForSleep();
   // Chips that hold single pads through deep sleep (C61, S31) have no global switch.
 #if !SOC_GPIO_SUPPORT_HOLD_SINGLE_IO_IN_DSLP
   gpio_deep_sleep_hold_en();

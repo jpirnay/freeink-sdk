@@ -6,8 +6,9 @@
 //
 // Owns the one hardware concern the rest of the SDK leaves to the consumer: the
 // per-SoC deep-sleep GPIO-wakeup difference. RISC-V parts (C3/C6/H2) wake from
-// deep sleep via the "gpio" source (esp_deep_sleep_enable_gpio_wakeup); Xtensa
-// parts (S3/S2, classic ESP32) wake via RTC ext1 (esp_sleep_enable_ext1_wakeup).
+// deep sleep via the "gpio" source (esp_deep_sleep_enable_gpio_wakeup, from ESP-IDF 6
+// esp_sleep_enable_gpio_wakeup_on_hp_periph_powerdown); Xtensa parts
+// (S3/S2, classic ESP32) wake via RTC ext1 (esp_sleep_enable_ext1_wakeup).
 // Hardcoding either one blocks a multi-MCU build (see docs/consumer-mcu-portability.md).
 //
 // This picks the right source at compile time from SoC capability macros, and
@@ -61,6 +62,13 @@ class PowerManager {
   // held pad silently swallows writes, so a missing release means dead hardware
   // after the first sleep and only after a sleep.
   static void powerDownRailsForSleep();
+
+  // esp_sleep_config_gpio_isolate() where the core has it. ESP-IDF 6 builds it only
+  // with ESP_SLEEP_GPIO_RESET_WORKAROUND or PM_SLP_DISABLE_GPIO, which Arduino's
+  // S3 core sets neither of. Nothing is lost there: the pad settings it writes
+  // count only on a pad whose IO_MUX SLP_SEL bit is set, and those two options are
+  // what sets it. For consumers that go to sleep without deepSleep().
+  static void isolatePadsForSleep();
 
   // Isolate floating GPIOs to cut sleep current, then enter deep sleep. Does not
   // return — the chip resets on wake.
