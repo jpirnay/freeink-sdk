@@ -62,8 +62,8 @@ class SquidDriver : public PanelDriver {
                         bool factoryMode) override;
   void cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) override;
 
-  // Host-painted 8-bit grayscale canvas (sleep covers / pictures), optically
-  // linearised against the clean bank's impulse response with 4x4 Bayer dithering.
+  // Host-painted 8-bit grayscale canvas (book pictures, sleep covers), dithered with a 4x4 Bayer matrix onto the 16
+  // tone codes: evenly, or by the measured table where there is one (SquidTone.h).
   uint8_t grayLevels() const override;
   uint8_t* borrowGray8Canvas(uint16_t* stride) override;
   bool displayGray8Canvas(EpdBus& bus, RefreshMode mode, bool turnOff) override;
