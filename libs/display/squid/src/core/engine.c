@@ -47,9 +47,9 @@
  * one row. */
 #define EDGE_PIXELS 2
 #define EDGE_ROWS (2 * EDGE_PIXELS + 1)
-/* An edge gets the end of the drive an erased pixel gets: as many frames as 1/n
- * of what that pushes on balance. (Below 24 C, black -> white in GC16 begins
- * with pushes toward black.) Measured on an ED047TC2 at 24 C: on white fewer
+/* An edge gets the end of the drive an erased pixel gets: 1/n of its net frames,
+ * those toward the background less those away from it. (Below 24 C, black ->
+ * white in GC16 begins toward black.) Measured on an ED047TC2 at 24 C: on white fewer
  * frames do as well as on black, and leave less behind in the panel. */
 #define EDGE_SHARE_GC16_ON_BLACK 3
 #define EDGE_SHARE_DU_ON_BLACK 7
@@ -841,8 +841,8 @@ static bool reserve_rescheduled_phases(squid_engine_t* engine, int phase_count) 
  * render_and_scan() appends SQUID_ENGINE_DISCHARGE_FRAMES (0 V) at the end of
  * every update. Transitions not present are all hold.
  * With `edge_share` (0: no erased edges), edge_transition() gets the end of the
- * drive from the other of black and white to the background, 1/edge_share as many
- * frames as that pushes on balance, at the time an erased pixel gets it.
+ * drive from the other of black and white to the background, 1/edge_share of its
+ * net frames, at the time an erased pixel gets them.
  * Returns `source` unchanged when it has per-phase times, nothing in
  * `present` is driven, or the table cannot be allocated.
  */
@@ -864,19 +864,19 @@ static const squid_waveform_phases_t* reschedule_to_start_at_once(squid_engine_t
         uint8_t target_level = edge ? background : squid_transition_target((uint8_t)transition);
         uint8_t current_level = edge ? background ^ 0xFu : squid_transition_current((uint8_t)transition);
         int last_push = -1;
-        int pushes_toward_white = 0;
+        int net_frames_toward_white = 0;
         for (int phase = 0; phase < phase_count; phase++) {
             const uint8_t code = squid_waveform_drive_code(source, phase, current_level, target_level);
             if (code == SQUID_DRIVE_HOLD) continue;
             if (first_push[transition] < 0) first_push[transition] = phase;
             last_push = phase;
-            pushes_toward_white += code == SQUID_DRIVE_TOWARD_WHITE ? 1 : -1;
+            net_frames_toward_white += code == SQUID_DRIVE_TOWARD_WHITE ? 1 : -1;
         }
         if (last_push < 0) continue;
         int sequence_length = last_push - first_push[transition] + 1;
         if (edge) {
             erase_length = sequence_length;
-            edge_length = abs(pushes_toward_white) / edge_share;
+            edge_length = abs(net_frames_toward_white) / edge_share;
         }
         if (sequence_length > sequence_length_max) sequence_length_max = sequence_length;
     }

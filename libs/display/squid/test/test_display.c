@@ -636,7 +636,7 @@ static void test_invalid_boards(void) {
 
 /* ---- the rest after driven edges ---- */
 
-/* Black takes three pushes and white four, so an edge gets the last of them. */
+/* Black takes three frames and white four, so an edge gets the last of them. */
 static squid_display_t* create_display_on_black(void) {
     reset_fakes();
     test_waveform_init(&gray_waveform, SQUID_MODE_GC16, 1, 4);

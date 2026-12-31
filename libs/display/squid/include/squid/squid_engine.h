@@ -190,17 +190,17 @@ enum {
     /**
      * Differential update on a black background: black pixels that stay black
      * within 2 pixels of one that turns black are driven with it, by the end of
-     * the table's white -> black drive: a third (in DU a seventh) as many frames
-     * as that pushes on balance. A push reaches a little past its pixel, so
-     * writing white text also lightens the black around it, and next to pixels
-     * that are never driven this stays: the outlines of old text add up from
-     * page to page.
+     * the table's white -> black drive: a third (in DU a seventh) of that drive's
+     * net frames, those toward black less those toward white. Driving a pixel
+     * also moves the ink a little past it, so writing white text lightens the
+     * black around it too, and next to pixels that are never driven this stays:
+     * the outlines of old text add up from page to page.
      * The same goes for black next to a new single dot, one with black left and
      * right of it. A dithered gray is made of those: without it, what was there
      * before stays visible in the gray.
-     * The push is not balanced by one toward white. Balanced ones (the table's
-     * own black -> black, or short ones) only moved the outline outward.
-     * So the panel needs a rest at 0 V after it:
+     * Pairing it with frames toward white (the table's own black -> black, or
+     * short pairs) only moved the outline outward.
+     * The panel needs a rest at 0 V afterwards:
      * squid_update_stats_t.erased_edges_driven says when, and
      * squid_engine_hold() gives it. squid_display.h looks after both.
      * Needs SQUID_UPDATE_START_ALL_TRANSITIONS_AT_ONCE and a transition buffer,
@@ -209,9 +209,9 @@ enum {
     SQUID_UPDATE_DARKEN_ERASED_EDGES = 1u << 5,
     /**
      * The same on a white background: white pixels that stay white get the end of
-     * the table's black -> white drive, a quarter (in DU an eighth) as many frames
-     * as that pushes on balance. It shows most where a dithered gray is erased,
-     * which has white next to every dot. Not both flags at once.
+     * the table's black -> white drive, a quarter (in DU an eighth) of its net
+     * frames. It shows most where a dithered gray is erased, which has white next
+     * to every dot. Not both flags at once.
      */
     SQUID_UPDATE_LIGHTEN_ERASED_EDGES = 1u << 6,
 };

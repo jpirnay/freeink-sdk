@@ -117,13 +117,13 @@ static int check_update(squid_engine_t* engine, const uint8_t* target, int mode,
     const squid_waveform_phases_t* phases = squid_waveform_find_phases(request.waveform, mode, celsius);
     uint8_t erase[MAX_FRAMES];
     const int erase_length = sequence_of(phases, background ^ 0xF, background, erase);
-    int pushes = 0; /* toward the background, less those away from it */
+    int net_frames = 0; /* toward the background, less those away from it */
     for (int frame = 0; frame < erase_length; frame++) {
-        pushes += erase[frame] == (background ? SQUID_DRIVE_TOWARD_WHITE : SQUID_DRIVE_TOWARD_BLACK) ? 1 : -1;
+        net_frames += erase[frame] == (background ? SQUID_DRIVE_TOWARD_WHITE : SQUID_DRIVE_TOWARD_BLACK) ? 1 : -1;
     }
-    CHECK(pushes == 21);
+    CHECK(net_frames == 21);
     const int share = background ? (mode == SQUID_MODE_DU ? 8 : 4) : (mode == SQUID_MODE_DU ? 7 : 3);
-    memset(erase, 0, (size_t)(erase_length - pushes / share));
+    memset(erase, 0, (size_t)(erase_length - net_frames / share));
     int edge_pixels = 0;
     for (int y = 0; y < HEIGHT; y++) {
         for (int x = 0; x < WIDTH; x++) {
@@ -190,7 +190,7 @@ int main(void) {
     srand(3);
     for (int round = 0; round < 80; round++) {
         background = round % 2 ? SQUID_LEVEL_WHITE : SQUID_LEVEL_BLACK;
-        celsius = round % 4 < 2 ? 24 : 22; /* at 22, black -> white begins with pushes toward black */
+        celsius = round % 4 < 2 ? 24 : 22; /* at 22, black -> white begins toward black */
         const int strokes = 1 + round / 2 * 2;
         edges += run_case(SQUID_MODE_DU, black_white, 3, strokes, NULL, false);
         edges += run_case(SQUID_MODE_GC16, text, 5, strokes, NULL, false);
