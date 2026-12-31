@@ -20,6 +20,8 @@
 
 #include <atomic>
 #include <cstring>
+
+#include "SquidTone.h"
 #endif  // FREEINK_DRIVER_SQUID
 
 namespace freeink {
@@ -360,6 +362,19 @@ bool ensureWorker() {
   return g_workerTask != nullptr;
 }
 
+// The board, with its temperature reading passed through here: the display picks the waveform by it and says which only
+// with the finished refresh, but displayGray8Canvas() needs it before.
+squid_board_t g_board = {};
+squid_err_t (*g_boardReadTemperature)(void* context, int* celsiusOut) = nullptr;
+std::atomic<int> g_panelCelsius{squid_tone::kUnknownCelsius};
+
+squid_err_t readTemperature(void* context, int* celsiusOut) {
+  const squid_err_t err = g_boardReadTemperature(context, celsiusOut);
+  // After a failed reading the display keeps the last good one, and so does this.
+  if (err == SQUID_OK) g_panelCelsius.store(*celsiusOut, std::memory_order_release);
+  return err;
+}
+
 bool ensureDisplay(const SquidPanelConfig& cfg) {
   if (g_display) return ensureWorker();
   if (!g_front) return false;
@@ -376,8 +391,13 @@ bool ensureDisplay(const SquidPanelConfig& cfg) {
     SQUID_LOG("no NVS VCOM entry; starting with default -%d mV", vcomMv);
   }
 
+  if (cfg.board) {
+    g_board = *cfg.board;
+    g_boardReadTemperature = g_board.read_temperature;
+    if (g_boardReadTemperature) g_board.read_temperature = readTemperature;
+  }
   const squid_display_config_t dispCfg = {
-      .board = cfg.board,
+      .board = cfg.board ? &g_board : nullptr,
       .vcom_millivolts = vcomMv,
       .power_hold_ms = cfg.powerHoldMs,
       .frame_buffer_count = 3,
@@ -408,13 +428,6 @@ bool ensureDisplay(const SquidPanelConfig& cfg) {
   }
   return workerReady;
 }
-
-// An 8-bit gray to one of the panel's 16 tone codes, `bayer` (0..15) dithering between neighbours: v = 17 * code
-// gives exactly that code. No tone curve and no code left out. Measured on a T5S3 at 24 C, codes 0..15 land at 0, 0.4,
-// 4, 9, 10, 19, 25, 34, 37, 47, 54, 59, 65, 72, 82 and 100 % between black and white: every step is a gray of its own.
-// The net number of drive frames per code in the waveform table is no measure of that. It balances the charge, and
-// codes that share it end in different grays.
-inline uint8_t toneCode(uint8_t v, uint8_t bayer) { return static_cast<uint8_t>((v - (v >> 4) + bayer) >> 4); }
 
 }  // namespace
 #endif  // FREEINK_DRIVER_SQUID
@@ -698,14 +711,24 @@ bool SquidDriver::displayGray8Canvas(EpdBus& bus, RefreshMode mode, bool turnOff
   awaitRefresh();
   g_baseStaged = false;
 
+  // Powered up first, so that the temperature is the one this refresh is driven for. The refresh would do it anyway,
+  // and the rails stay up meanwhile.
+  beginPowerOn(bus);
+  awaitWorker();
+  const int celsius = g_panelCelsius.load(std::memory_order_acquire);
+  const bool measured = squid_tone::isMeasuredAt(celsius);
+  SQUID_LOG("picture: temp=%dC, %s grays", celsius, measured ? "measured" : "even");
+  uint8_t position[256];
+  for (unsigned v = 0; v < 256; ++v) position[v] = squid_tone::position(static_cast<uint8_t>(v), measured);
+
   static constexpr uint8_t kBayer4x4[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
   for (uint16_t y = 0; y < g_h; ++y) {
     const uint8_t* srcRow = g_gray8Canvas + static_cast<size_t>(y) * g_w;
     uint8_t* dstRow = g_front + static_cast<size_t>(y) * (g_w / 2u);
     const uint8_t* bayerRow = &kBayer4x4[(y & 3u) << 2];
     for (uint16_t x = 0; x < g_w; x += 2) {
-      const uint8_t even = toneCode(srcRow[x], bayerRow[x & 3u]);
-      const uint8_t odd = toneCode(srcRow[x + 1], bayerRow[(x + 1u) & 3u]);
+      const uint8_t even = squid_tone::code(position[srcRow[x]], bayerRow[x & 3u]);
+      const uint8_t odd = squid_tone::code(position[srcRow[x + 1]], bayerRow[(x + 1u) & 3u]);
       dstRow[x >> 1] = static_cast<uint8_t>(even | (odd << 4));
     }
   }

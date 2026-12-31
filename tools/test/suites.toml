@@ -95,6 +95,11 @@ cmd = ["python", "libs/display/FreeInkDisplay/test/host/run_text_aa.py"]
 expect = "Text AA: scalar parity across 400 pages"
 
 [[suite]]
+id = "FreeInkDisplay:squid-tone"
+cmd = ["python", "libs/display/FreeInkDisplay/test/host/run_squid_tone.py"]
+expect = "squid tone passed"
+
+[[suite]]
 id = "FreeInkDisplay:uc8253-murphy"
 cmd = ["python", "libs/display/FreeInkDisplay/test/host/run_uc8253_murphy.py"]
 expect = "PASS: display facade over the UC8253 Murphy driver"
