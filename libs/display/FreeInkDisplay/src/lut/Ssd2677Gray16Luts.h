@@ -303,8 +303,8 @@ inline constexpr uint8_t kGray16DesignPaths[16][3] = {{0, 0, 0}, {1, 3, 0}, {2, 
                                                       {2, 2, 0}, {3, 2, 0}, {1, 1, 0}, {0, 2, 1}, {2, 1, 0}, {3, 1, 0},
                                                       {1, 0, 0}, {0, 1, 1}, {3, 0, 0}, {0, 0, 1}};
 
-// L* (x10) each sRGB gray of the 8-bit canvas aims at, 0 = black .. 255 = white; Ssd2677Driver::canvasToGray16()
-// dithers it onto the measured levels above. Halfway in L* between two mappings onto the panel's 7.9..70.6: the gray's
+// L* (x10) each sRGB gray of the 8-bit canvas aims at, 0 = black .. 255 = white. kGray16Places below was measured on
+// pictures drawn to it, and keeps its tone; the driver does not read this one. Halfway in L* between two mappings onto the panel's 7.9..70.6: the gray's
 // L* stretched evenly over that span (Gray16Canvas.h's default), and black-point compensation in luminance (the
 // gray's luminance scaled between the panel's black and white luminance). The even stretch lifts a dark picture's
 // shadows by a share of the panel's black, which made dark covers look flat; the luminance mapping alone came out too
@@ -324,4 +324,30 @@ inline constexpr uint16_t kGray16TargetTenths[256] = {
     570, 572, 575, 577, 580, 582, 584, 587, 589, 592, 594, 596, 599, 601, 604, 606, 609, 611, 613, 616, 618, 621,
     623, 625, 628, 630, 633, 635, 637, 640, 642, 645, 647, 649, 652, 654, 656, 659, 661, 664, 666, 668, 671, 673,
     675, 678, 680, 683, 685, 687, 690, 692, 694, 697, 699, 701, 704, 706,
+};
+
+// Where each gray of the canvas lies between the 16 levels (gray16::canvasToPlaces(), 240 = black .. 0 = white);
+// Ssd2677Driver::canvasToGray16() dithers by it. Placed by the levels' L* alone, smooth shading got steps: the levels
+// read differently inside a picture than on a page of their own, and a mix is not as bright as its parts. So this one
+// was read from two photos of a gray ramp, dithered onto kGray16TargetTenths (retail Picco, 2026-12-31, a white page
+// before each): every gray gets the mix that lands on a smooth curve through what the ramp showed. Photographed the
+// same way, the steps on the ramp went from 0.71..0.91 to 0.23 and 0.26 L* rms, on three shaded balls from 0.70..0.78 to
+// 0.47. From one device in one session at room temperature. Read it anew when the doses, the paths or the target change.
+inline constexpr uint8_t kGray16Places[256] = {
+    240, 239, 238, 238, 237, 237, 237, 236, 236, 236, 235, 235, 235, 234, 234, 233,
+    233, 232, 232, 231, 230, 229, 228, 226, 225, 223, 222, 220, 218, 216, 212, 209,
+    207, 205, 204, 202, 201, 199, 193, 191, 189, 188, 187, 186, 185, 184, 183, 181,
+    179, 177, 176, 174, 173, 172, 171, 170, 168, 167, 166, 165, 163, 162, 160, 158,
+    155, 153, 151, 149, 147, 146, 146, 145, 144, 144, 144, 143, 143, 142, 142, 142,
+    141, 141, 141, 141, 140, 140, 140, 139, 139, 139, 138, 138, 138, 138, 137, 137,
+    137, 136, 136, 136, 135, 135, 134, 134, 133, 133, 132, 132, 131, 130, 129, 129,
+    128, 127, 125, 124, 123, 122, 121, 120, 119, 118, 118, 117, 116, 115, 110, 104,
+    103, 102, 101, 100, 99, 97, 96, 95, 95, 94, 94, 93, 93, 92, 92, 91,
+    91, 90, 90, 89, 89, 88, 88, 88, 87, 87, 86, 86, 85, 85, 84, 84,
+    83, 83, 82, 82, 81, 81, 80, 79, 79, 78, 77, 76, 75, 74, 73, 72,
+    71, 70, 69, 69, 68, 67, 66, 65, 65, 64, 63, 62, 61, 60, 59, 58,
+    57, 56, 55, 54, 52, 51, 50, 49, 48, 47, 47, 46, 45, 45, 44, 44,
+    43, 42, 42, 41, 40, 39, 38, 37, 36, 35, 34, 32, 30, 28, 26, 25,
+    24, 23, 22, 21, 20, 19, 18, 17, 16, 14, 11, 10, 9, 8, 8, 7,
+    7, 7, 6, 6, 6, 5, 5, 5, 5, 5, 4, 4, 3, 2, 1, 0,
 };

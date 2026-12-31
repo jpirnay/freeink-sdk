@@ -9,6 +9,7 @@
 #include "esp_heap_caps.h"
 #define private public
 #include "FreeInkDisplay.h"
+#include "src/driver/Gray16Canvas.h"
 #include "src/driver/Ssd1677Driver.h"
 #include "src/driver/Ssd2677Driver.h"
 #include "src/driver/RestTextCodes.h"
@@ -1541,10 +1542,10 @@ static void expectGray16SleepCarry() {
 }
 
 // The 8-bit canvas on top of the 16-level image (this fork): white is level 0, black level 15, a flat gray dithers to
-// levels whose mean L* sits on piccoTargetL(); the canvas goes up as the 16-level image and is packed in place.
+// the mix kGray16Places gives it, less than one level away from where the levels' own L* would put its tone
+// (piccoTargetL()); the canvas goes up as the 16-level image and is packed in place.
 static void expectGray8Canvas(Ssd2677Driver& s) {
-  static constexpr double kL[16] = {70.6, 64.9, 61.4, 57.2, 54.4, 49.1, 42.6, 38.3,
-                                    33.6, 25.8, 23.8, 18.7, 16.0, 13.4, 11.6, 7.9};
+  static constexpr uint16_t kL[16] = {706, 649, 614, 572, 544, 491, 426, 383, 336, 258, 238, 187, 160, 134, 116, 79};
   assert(s.grayLevels() == 16);
   for (int gray = 0; gray < 256; ++gray) {
     if (kGray16TargetTenths[gray] != std::lround(10 * piccoTargetL(gray))) {
@@ -1561,15 +1562,19 @@ static void expectGray8Canvas(Ssd2677Driver& s) {
     Ssd2677Driver::canvasToGray16(b.data(), 8, 2);
     for (int i = 0; i < 8; ++i) assert(b[i] == 0xFF);
   }
-  for (const int gray : {64, 128, 192}) {
-    const int w = 64, h = 64;
-    Bytes c(w * h, static_cast<uint8_t>(gray));
-    Ssd2677Driver::canvasToGray16(c.data(), w, h);
-    double sum = 0;
-    for (int i = 0; i < w * h / 2; ++i) sum += kL[c[i] >> 4] + kL[c[i] & 15];
-    const double mean = sum / (w * h);
-    const double want = piccoTargetL(gray);
-    assert(std::fabs(mean - want) < 1.0);
+  for (int gray = 0; gray < 256; ++gray) {
+    const int place = kGray16Places[gray];
+    assert(std::abs(place - freeink::gray16::detail::levelPosition(kGray16TargetTenths[gray], kL)) < 16);
+    // One 4x4 tile holds the two levels around the place, the darker one in as many cells as the place has 16ths.
+    Bytes c(4 * 4, static_cast<uint8_t>(gray));
+    Ssd2677Driver::canvasToGray16(c.data(), 4, 4);
+    int darker = 0;
+    for (int i = 0; i < 16; ++i) {
+      const int level = (i & 1) ? (c[i / 2] & 15) : (c[i / 2] >> 4);
+      assert(level == place / 16 || level == place / 16 + 1);
+      darker += level - place / 16;
+    }
+    assert(darker == place % 16);
   }
   uint16_t stride = 0;
   uint8_t* canvas = s.borrowGray8Canvas(&stride);

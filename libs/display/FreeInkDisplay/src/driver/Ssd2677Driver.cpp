@@ -1284,14 +1284,15 @@ namespace {
 // paths change.
 constexpr uint16_t kGray16LStarTenths[16] = {706, 649, 614, 572, 544, 491, 426, 383,
                                              336, 258, 238, 187, 160, 134, 116, 79};
-static_assert(gray16::strictlyFalling(kGray16LStarTenths), "canvasToLevels() needs levels falling strictly");
+static_assert(gray16::strictlyFalling(kGray16LStarTenths), "each level is darker than the one before");
 // kGray16TargetTenths (lut/Ssd2677Gray16Luts.h) maps grays onto this table's span: black and white must stay its ends.
 static_assert(kGray16TargetTenths[0] == kGray16LStarTenths[15] && kGray16TargetTenths[255] == kGray16LStarTenths[0],
               "recompute kGray16TargetTenths for the new levels' black and white");
+static_assert(gray16::isPlaceTable(kGray16Places), "a lighter gray must not be drawn darker, and black and white stay");
 }  // namespace
 
 void Ssd2677Driver::canvasToGray16(uint8_t* canvas, const uint16_t width, const uint16_t height) {
-  gray16::canvasToLevels(canvas, width, height, kGray16LStarTenths, kGray16TargetTenths);
+  gray16::canvasToPlaces(canvas, width, height, kGray16Places);
 }
 
 uint8_t* Ssd2677Driver::borrowGray8Canvas(uint16_t* stride) {
