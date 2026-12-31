@@ -361,6 +361,8 @@ bool runAndPersistVcomCalibration() {
   int measuredMv = 0;
   g_panelOff.store(false, std::memory_order_release);
   const squid_err_t err = squid_display_calibrate_vcom(g_display, &measuredMv);
+  // Again: a late power-off of the worker can have come in between, and the reading leaves the supplies up.
+  g_panelOff.store(false, std::memory_order_release);
   if (err != SQUID_OK || measuredMv < kMinPlausibleVcomMv || measuredMv > kMaxPlausibleVcomMv) {
     SQUID_LOG("VCOM calibration failed (err=%d measured=%dmV); keeping previous VCOM", static_cast<int>(err),
               measuredMv);
