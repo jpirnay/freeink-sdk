@@ -24,9 +24,12 @@ esp_deep_sleep_enable_gpio_wakeup(1ULL << InputManager::POWER_BUTTON_PIN,
 `esp_deep_sleep_enable_gpio_wakeup` / `ESP_GPIO_WAKEUP_GPIO_LOW` is the GPIO
 wakeup source on RISC-V parts (C3/C6/H2). Xtensa parts (S3/S2, classic ESP32) wake
 from deep sleep through RTC `ext1` (`esp_sleep_enable_ext1_wakeup`), and the wake
-pin must be an RTC-capable GPIO. The portable form branches on the SoC capability:
+pin must be an RTC-capable GPIO. ESP-IDF 6 renamed the RISC-V call to
+`esp_sleep_enable_gpio_wakeup_on_hp_periph_powerdown`. The portable form branches on
+the SoC capability and the ESP-IDF version:
 
 ```cpp
+#include <esp_idf_version.h>
 #include <esp_sleep.h>
 #include <soc/soc_caps.h>
 
@@ -35,7 +38,11 @@ void enablePowerButtonWakeup(int pin) {
 #if SOC_PM_SUPPORT_EXT1_WAKEUP            // S3 / S2 / classic ESP32 (Xtensa)
   esp_sleep_enable_ext1_wakeup(mask, ESP_EXT1_WAKEUP_ANY_LOW);
 #elif SOC_GPIO_SUPPORT_DEEPSLEEP_WAKEUP  // C3 / C6 / H2 (RISC-V)
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+  esp_sleep_enable_gpio_wakeup_on_hp_periph_powerdown(mask, ESP_GPIO_WAKEUP_GPIO_LOW);
+#else
   esp_deep_sleep_enable_gpio_wakeup(mask, ESP_GPIO_WAKEUP_GPIO_LOW);
+#endif
 #else
 #error "No deep-sleep GPIO wakeup path for this target"
 #endif
