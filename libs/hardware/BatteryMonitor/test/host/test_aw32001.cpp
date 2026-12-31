@@ -109,6 +109,7 @@ int main() {
   CHECK(writes == 2);
   CHECK(BatteryMonitor::configureCharger());  // already set: no writes
   CHECK(writes == 2);
+  CHECK(!BatteryMonitor::hasShipMode());
   CHECK(!BatteryMonitor::enterShipMode());
   CHECK(writes == 2 && regs[0x06] == 0xC0);
 

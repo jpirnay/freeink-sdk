@@ -37,6 +37,7 @@ constexpr uint8_t BQ27220_VOLTAGE = 0x08;          // battery voltage, mV (u16 L
 constexpr uint8_t BQ27220_CURRENT = 0x0C;          // average current, signed mA (i16 LE)
 constexpr uint8_t BQ27220_STATE_OF_CHARGE = 0x2C;  // SoC, percent (u16 LE)
 constexpr uint8_t BQ25896_REG_STATUS = 0x0B;       // CHRG_STAT in bits [4:3]
+constexpr uint8_t BQ25896_REG_BATFET = 0x09;       // bit 5 = BATFET off (ship mode), bit 3 = 10 s later
 constexpr uint8_t SGM41562_REG_STATUS = 0x08;      // CHRG_STAT [4:3]; bit 1 = input present (stock)
 constexpr uint8_t SGM41562_REG_BATFET = 0x06;      // bit 5 = BATFET off (ship mode)
 constexpr uint8_t CX25601N_REG_STATUS = 0x1E;      // CHG_STAT [4:3] (vendor driver)
@@ -878,12 +879,27 @@ bool BatteryMonitor::readPercentageChecked(uint16_t& out) const {
   return true;
 }
 
+bool BatteryMonitor::hasShipMode() {
+#if FREEINK_BATTERY_I2C_GAUGE
+  // The AW32001's ship-mode bits are not confirmed, so it is left alone.
+  const auto& c = activeCharger();
+  return c.addr != 0 &&
+         (c.type == BoardConfig::ChargerType::Bq25896 || c.type == BoardConfig::ChargerType::Sgm41562);
+#else
+  return false;
+#endif
+}
+
 bool BatteryMonitor::enterShipMode() {
 #if FREEINK_BATTERY_I2C_GAUGE
-  // SGM41562 only: the AW32001's ship-mode bits are not confirmed, so it is left alone.
+  if (!hasShipMode()) return false;
   const auto& c = activeCharger();
-  if (c.addr == 0 || c.type != BoardConfig::ChargerType::Sgm41562) return false;
   uint8_t v = 0;
+  // From Free-Ink/freeink-sdk 3b5b9b6 (Justin Mitchell): without clearing the delay the supply goes about 10 s later.
+  if (c.type == BoardConfig::ChargerType::Bq25896) {
+    if (!readReg8(c.addr, BQ25896_REG_BATFET, v)) return false;
+    return writeReg8(c.addr, BQ25896_REG_BATFET, static_cast<uint8_t>((v | 0x20) & ~0x08));
+  }
   if (!readReg8(c.addr, SGM41562_REG_BATFET, v)) return false;
   return writeReg8(c.addr, SGM41562_REG_BATFET, v | 0x20);
 #else
