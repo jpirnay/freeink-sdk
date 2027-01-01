@@ -25,6 +25,9 @@ build_flags =
   ; Hide anonymous non-HID advertisers from deviceCount()/device() by default.
   ; Set to 1 during bring-up if you want unnamed probe candidates in the list.
   -DFREEINK_BLE_HID_SHOW_UNNAMED_DEVICES=0
+  ; Optional transmit power override in dBm (e.g. -12..+9 on ESP32-C3/S3).
+  ; Leave unset to keep NimBLE's default power, or tune at runtime with setTxPower().
+  ; -DFREEINK_BLE_HID_TX_POWER_DBM=0
   ; Optional but recommended for BLE 5.x devices that use extended advertising:
   -DCONFIG_BT_NIMBLE_EXT_ADV=1
   ; Minimal NimBLE footprint (central-only, 1 connection):
@@ -91,6 +94,7 @@ while (BleHid.popRawButton(raw)) {
 }
 if (BleHid.reportsPressesOnly()) { /* keep that for this remote ... */ }
 BleHid.setReportsPressesOnly();         // ... and give it back after its next connect
+BleHid.setTxPower(0);                   // optional TX power in dBm (applied now and on begin())
 
 if (!BleHid.end(0)) { /* isStopping(): call end() again on a later pass */ }
 ```
@@ -105,9 +109,18 @@ anonymous non-HID advertisers. Set it to `1` to include unnamed connectable
 devices while debugging a new peripheral. Each `DiscoveredDevice` also exposes
 `hasName` if a firmware wants to apply a runtime UI filter.
 
-`begin()` configures bonded pairing with host-display passkey support. When a
+`begin()` configures bonded pairing with host-display passkey support and
+distributes IRKs (`BLE_SM_PAIR_KEY_DIST_ID`) alongside encryption keys. When a
 peripheral requires passkey pairing, the host exposes the six-digit code through
-`takePairingPasskey()` so firmware can show it to the user.
+`takePairingPasskey()` so firmware can show it to the user. For peripherals that
+use Resolvable Private Addresses (RPAs), `connectedAddr()` and the saved NVS
+bond table store the resolved identity address from the encrypted connection so
+reconnection and per-remote settings stay tied to one stable address across MAC
+rotations.
+
+`setTxPower(dbm)` (or the compile-time `FREEINK_BLE_HID_TX_POWER_DBM` flag) sets
+the BLE transmit power in dBm; a runtime override takes effect immediately while
+the radio is running and is re-applied on subsequent `begin()` calls.
 
 ## How It Works
 

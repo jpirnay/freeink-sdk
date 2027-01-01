@@ -21,6 +21,7 @@
 #define BLE_HS_EREJECT 16
 #define BLE_HS_IO_DISPLAY_ONLY 0
 #define BLE_SM_PAIR_KEY_DIST_ENC 0x01
+#define BLE_SM_PAIR_KEY_DIST_ID 0x02
 
 struct ble_gap_upd_params {
   uint16_t itvl_min;
@@ -55,6 +56,7 @@ class NimBLEAddress {
   NimBLEAddress(const std::string& addr, uint8_t type) : addr_(addr), type_(type) {}
   const std::string& toString() const { return addr_; }
   uint8_t getType() const { return type_; }
+  bool isNull() const { return addr_.empty(); }
 
  private:
   std::string addr_;
@@ -120,7 +122,15 @@ class NimBLERemoteService {
   friend struct fakeble::FakeState;
 };
 
-struct NimBLEConnInfo {};
+class NimBLEConnInfo {
+ public:
+  NimBLEConnInfo() = default;
+  explicit NimBLEConnInfo(const NimBLEAddress& idAddr) : idAddr_(idAddr) {}
+  NimBLEAddress getIdAddress() const { return idAddr_; }
+
+ private:
+  NimBLEAddress idAddr_;
+};
 
 class NimBLEClientCallbacks;
 
@@ -132,6 +142,7 @@ class NimBLEClient {
   bool secureConnection();
   bool cancelConnect();
   int getLastError() const;
+  NimBLEConnInfo getConnInfo() const;
   NimBLERemoteService* getService(const NimBLEUUID& uuid);
   const std::vector<NimBLERemoteService*>& getServices(bool refresh = false);
   void setConnectTimeout(uint32_t timeoutMs);
@@ -213,6 +224,7 @@ class NimBLEDevice {
   static bool deinit(bool clearAll = false);
   static bool isInitialized();
   static bool setMTU(uint16_t mtu);
+  static bool setPower(int8_t dbm);
   static void setSecurityAuth(bool bonding, bool mitm, bool sc);
   static void setSecurityIOCap(uint8_t iocap);
   static void setSecurityPasskey(uint32_t passkey);
