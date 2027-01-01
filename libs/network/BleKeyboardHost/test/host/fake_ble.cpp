@@ -248,6 +248,12 @@ struct FakeState {
   NimBLEScan scan;
   std::map<std::string, std::vector<uint8_t>> nvs;
   bool lingerOnDisconnect = false;
+  uint8_t securityInitKey = 0;
+  uint8_t securityRespKey = 0;
+  bool txPowerSet = false;
+  int8_t lastTxPowerDbm = 0;
+  NimBLEAddress peerIdAddress;
+  std::vector<std::string> deletedBonds;
 
   FakeState() {
     service.uuid_ = NimBLEUUID(0x1812);
@@ -337,6 +343,12 @@ struct FakeState {
     lingerOnDisconnect = false;
     discovered.clear();
     uuidSearchFails = false;
+    securityInitKey = 0;
+    securityRespKey = 0;
+    txPowerSet = false;
+    lastTxPowerDbm = 0;
+    peerIdAddress = NimBLEAddress();
+    deletedBonds.clear();
   }
 };
 
@@ -509,6 +521,7 @@ bool NimBLEClient::cancelConnect() {
 }
 
 int NimBLEClient::getLastError() const { return state().lastError; }
+NimBLEConnInfo NimBLEClient::getConnInfo() const { return NimBLEConnInfo(state().peerIdAddress); }
 
 // Like NimBLE: a service already discovered on this link is found without a
 // request; otherwise the peer is searched for that one UUID.
@@ -606,6 +619,14 @@ size_t eventsOutstanding() { return g_eventsOutstanding.load(); }
 size_t eventsOutstandingAtLastDeinit() { return g_eventsAtLastDeinit.load(); }
 size_t scanStopsOnHostTask() { return g_scanStopsOnHostTask.load(); }
 size_t scanStopsOffHostTask() { return g_scanStopsOffHostTask.load(); }
+uint8_t securityInitKey() { return state().securityInitKey; }
+uint8_t securityRespKey() { return state().securityRespKey; }
+bool txPowerSet() { return state().txPowerSet; }
+int8_t lastTxPowerDbm() { return state().lastTxPowerDbm; }
+void setPeerIdentity(const char* idAddr, uint8_t type) {
+  state().peerIdAddress = idAddr && idAddr[0] ? NimBLEAddress(std::string(idAddr), type) : NimBLEAddress();
+}
+std::vector<std::string> deletedBonds() { return state().deletedBonds; }
 
 }  // namespace fakeble
 
@@ -626,11 +647,16 @@ bool NimBLEDevice::deinit(bool) {
 }
 bool NimBLEDevice::isInitialized() { return state().initialized; }
 bool NimBLEDevice::setMTU(uint16_t) { return true; }
+bool NimBLEDevice::setPower(int8_t dbm) {
+  state().txPowerSet = true;
+  state().lastTxPowerDbm = dbm;
+  return true;
+}
 void NimBLEDevice::setSecurityAuth(bool, bool, bool) {}
 void NimBLEDevice::setSecurityIOCap(uint8_t) {}
 void NimBLEDevice::setSecurityPasskey(uint32_t) {}
-void NimBLEDevice::setSecurityInitKey(uint8_t) {}
-void NimBLEDevice::setSecurityRespKey(uint8_t) {}
+void NimBLEDevice::setSecurityInitKey(uint8_t key) { state().securityInitKey = key; }
+void NimBLEDevice::setSecurityRespKey(uint8_t key) { state().securityRespKey = key; }
 uint32_t NimBLEDevice::getSecurityPasskey() { return 123456; }
 bool NimBLEDevice::injectPassKey(const NimBLEConnInfo&, uint32_t) { return true; }
 bool NimBLEDevice::injectConfirmPasskey(const NimBLEConnInfo&, bool) { return true; }
@@ -647,7 +673,10 @@ bool NimBLEDevice::deleteClient(NimBLEClient* client) {
   return true;
 }
 NimBLEClient* NimBLEDevice::getDisconnectedClient() { return state().disconnectedClient(); }
-bool NimBLEDevice::deleteBond(const NimBLEAddress&) { return true; }
+bool NimBLEDevice::deleteBond(const NimBLEAddress& addr) {
+  state().deletedBonds.push_back(addr.toString());
+  return true;
+}
 
 // --- Preferences (in-memory NVS) ------------------------------------------------
 bool Preferences::begin(const char* name, bool) {

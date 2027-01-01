@@ -1872,6 +1872,65 @@ void testPeerConnParamsOutOfBoundsRejected() {
   CHECK(!freeink::acceptPeerConnParams(tooFast));
 }
 
+void testSecurityRequestsIrkDistribution() {
+  fakeble::resetWorld();
+  CHECK(fakeble::beginHost());
+  CHECK((fakeble::securityInitKey() & (BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID)) ==
+        (BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID));
+  CHECK((fakeble::securityRespKey() & (BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID)) ==
+        (BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID));
+}
+
+void testRpaPeerPersistsIdentityAddressKeepsNameAndReconnects() {
+  fakeble::resetWorld();
+  serveRemote(kKeyboardMap, sizeof kKeyboardMap);
+  CHECK(fakeble::beginHost());
+
+  const char* const kRpaAddr = "44:11:22:33:44:55";
+  const char* const kIdAddr = "aa:bb:cc:dd:ee:99";
+  host().startScan(5000);
+  fakeble::advertise(kRpaAddr, "8BitDo Micro", true);
+  host().stopScan();
+
+  // NimBLE resolves the RPA to the stable identity address during pairing.
+  fakeble::setPeerIdentity(kIdAddr, 0);
+  CHECK(fakeble::connectTo(kRpaAddr));
+  CHECK(std::strcmp(host().connectedAddr(), kIdAddr) == 0);
+  CHECK(std::strcmp(host().connectedName(), "8BitDo Micro") == 0);
+  CHECK(host().pairedCount() == 1);
+  CHECK(std::strcmp(host().paired(0).addr, kIdAddr) == 0);
+  CHECK(std::strcmp(host().paired(0).name, "8BitDo Micro") == 0);
+
+  // Disconnecting and arming bonded reconnect matches future ads under the resolved identity address.
+  host().disconnect();
+  CHECK(!host().isConnected());
+  CHECK(host().armBondedReconnect(freeink::PickPolicy::First, nullptr));
+  host().poll();
+  fakeble::advertise(kIdAddr, "", true);
+  host().poll();
+  CHECK(fakeble::waitForWorkerIdle());
+  CHECK(host().isConnected());
+  CHECK(std::strcmp(host().connectedAddr(), kIdAddr) == 0);
+
+  // Forgetting deletes the NimBLE bond under the identity address.
+  host().disconnect();
+  host().forget(kIdAddr);
+  CHECK(host().pairedCount() == 0);
+  CHECK(fakeble::deletedBonds().size() == 1);
+  CHECK(fakeble::deletedBonds()[0] == kIdAddr);
+}
+
+void testTxPowerAppliedBeforeAndAfterBegin() {
+  fakeble::resetWorld();
+  CHECK(host().setTxPower(-3));
+  CHECK(!fakeble::txPowerSet());
+  CHECK(fakeble::beginHost());
+  CHECK(fakeble::txPowerSet());
+  CHECK(fakeble::lastTxPowerDbm() == -3);
+  CHECK(host().setTxPower(9));
+  CHECK(fakeble::lastTxPowerDbm() == 9);
+}
+
 int main() {
   testPeerConnParamsAcceptedWithHostTimeout();
   testPeerConnParamsOutOfBoundsRejected();
@@ -1950,6 +2009,9 @@ int main() {
   testTouchFramesLeadingWithTheReportId();
   testSmallMovesAreTapsNamedByTheirPlace();
   testTouchLayoutIsReadOnlyWhereTheMapIsPlain();
+  testSecurityRequestsIrkDistribution();
+  testRpaPeerPersistsIdentityAddressKeepsNameAndReconnects();
+  testTxPowerAppliedBeforeAndAfterBegin();
   fakeble::resetWorld();
 
   std::printf("%d checks, %d failed\n", checksRun, checksFailed);

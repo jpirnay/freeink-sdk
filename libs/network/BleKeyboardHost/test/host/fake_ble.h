@@ -103,4 +103,12 @@ size_t eventsOutstandingAtLastDeinit();
 size_t scanStopsOnHostTask();
 size_t scanStopsOffHostTask();
 
+// Security key distribution masks, TX power, RPA peer identity address, and deleted bonds.
+uint8_t securityInitKey();
+uint8_t securityRespKey();
+bool txPowerSet();
+int8_t lastTxPowerDbm();
+void setPeerIdentity(const char* idAddr, uint8_t type = 0);
+std::vector<std::string> deletedBonds();
+
 }  // namespace fakeble

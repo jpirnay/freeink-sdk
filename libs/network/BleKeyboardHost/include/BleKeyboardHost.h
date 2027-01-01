@@ -160,6 +160,11 @@ class BleKeyboardHost {
   // is actually resident, independent of the user's on/off preference.
   bool isRunning() const { return begun_; }
 
+  // Set BLE transmit power in dBm (e.g. -12..+9 on ESP32-C3/S3). Applied
+  // immediately while running and re-applied in begin(). Returns false only if
+  // the radio is running and NimBLE rejects the level (or BLE is compiled out).
+  bool setTxPower(int8_t dbm);
+
   // --- Discovery -------------------------------------------------------------
   void startScan(uint32_t ms = 5000);
   void stopScan();
@@ -240,7 +245,7 @@ class BleKeyboardHost {
   // these plain calls. -------------------------------------------------------
   void onScanResultIngest(const char* addr, const char* name, int rssi, uint8_t type, bool hid, bool connectable);
   void onReportIngest(const uint8_t* data, size_t len);
-  void onLinkUp(const char* addr, const char* name, uint8_t type);
+  void onLinkUp(const char* addr, const char* name, uint8_t type, const char* scannedAddr = nullptr);
   void onLinkDown();
   void onConnectFailed(const char* reason);
   void onPairingPasskey(uint32_t passkey);
@@ -287,6 +292,8 @@ class BleKeyboardHost {
   // Atomic: read from other tasks (isRunning) while end() clears it after
   // raising the stopping flag.
   std::atomic<bool> begun_{false};
+  bool hasTxPowerOverride_ = false;
+  int8_t txPowerDbm_ = 3;
 
   // Key auto-repeat: HID delivers one report per state change, so holding a key
   // (backspace, arrows) only sends a single press. The backend records the held
