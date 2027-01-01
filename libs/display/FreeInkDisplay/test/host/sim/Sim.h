@@ -270,12 +270,31 @@ class Sim {
         lsb[i] = uint8_t(edge & ((y & 1) ? 0xAA : 0x55));
       }
   }
+  // A dithered picture in the middle of page p, and its gray in the planes of p's text. The picture's B/W base is a
+  // dither of its own (Witch Reader's 1-bit cache), so a gray lies on white dots of the page as well as on black ones,
+  // where the gray of text lies on ink alone.
+  void addPicture(Bytes& p, Bytes& lsb, Bytes& msb, unsigned seed) const {
+    std::mt19937 r(seed * 2654435761u + 29);
+    for (int y = H / 4; y < H - H / 4; ++y)
+      for (int xb = WB / 4; xb < WB - WB / 4; ++xb) {
+        const size_t i = size_t(y) * WB + xb;
+        const uint8_t gray = uint8_t(r()), dark = uint8_t(r() & gray);
+        p[i] = uint8_t(r());
+        msb[i] = gray;
+        lsb[i] = dark;
+      }
+  }
   // The overlay pass on the frame shown: the planes go up through the write buffer, then the cleanup restores the
   // B/W planes from the previous frame. abortAt: 0 = to the end, 1 = before the LSB copy, 2 = before the MSB copy.
   void grayPassSequential(int abortAt) {
     if (!fb() || !shownKnown) return;
     Bytes lsb, msb;
     grayPlanes(shown, lsb, msb);
+    grayPassWith(lsb, msb, abortAt);
+  }
+  // cleanup false: a host that leaves it out, as a picture viewer may that pushes a clean frame next.
+  void grayPassWith(const Bytes& lsb, const Bytes& msb, int abortAt, bool cleanup = true) {
+    if (!fb() || !shownKnown) return;
     clear(0x00);
     draw(lsb);
     if (abortAt == 1) return abandonGray();
@@ -289,7 +308,7 @@ class Sim {
     settle("copyGrayscaleMsbBuffers", false);
     d.displayGrayBuffer(turnOff);
     settle("displayGrayBuffer", false);
-    cleanupWithPrevious();
+    if (cleanup) cleanupWithPrevious();
     checkGlass("gray pass", false);
   }
   // The same pass with the planes sent a band at a time (writeGrayscalePlaneStrip()), where the board takes strips:

@@ -63,7 +63,8 @@ Each sequence starts from a page shown with a HALF. The operations (`Ops.h`) use
 `FreeInkDisplay.h` says a host may: a `WriteBufferHolds::DisplayedFrame` word only where nothing was drawn since, a seed
 or the fast-diff opt-in only where `secondaryHoldsFrameOnScreen()`, a refresh finished before drawing into a buffer it
 still reads. So a failure is the facade's or a driver's, not the sequence's: pushes in each mode, async and deferred
-finishes, the trigger/complete split, the gray pass and its aborts, the gray frame, one-pass text and
+finishes, the trigger/complete split, the gray pass and its aborts, a dithered picture with its gray (on white dots
+as well as on black ones, which text never has), the gray frame, one-pass text and
 its mask given up, overlays through
 `restoreDisplayedFrame()` and `syncWriteBufferFromActive()`, borrows (quiet, drawing, pushing, during a refresh),
 `lendScratch`/`endScratchLend` both ways, release/realloc of the secondary and of all buffers, the build-storage lend,
@@ -72,7 +73,9 @@ then the page redrawn and pushed FAST, the request that leans most on the contro
 a device wakes by rebooting into a fresh facade, so the walks do not chain it with other calls. No sheet says whether
 controller RAM survives deep sleep, and the SDK assumes it does not (`FreeInkDisplay::deepSleep`). So at the sleep
 command every model fills its RAM planes with fixed noise, while the glass keeps its image: a facade or driver path that
-reads a plane from before the sleep drives from noise and fails C2.
+reads a plane from before the sleep drives from noise and fails C2. A gray pass with no
+`cleanupGrayscaleWithPreviousBuffer()` after it runs in its hand cases only too (`gray-no-cleanup`,
+`picture-no-cleanup`): an app may leave it out, and the next refresh must then not start from the gray planes.
 
 - **Hand cases** (`main.cpp`): Witch Reader #1067's L1 to L4 at the facade, and one case per contract a host leans on.
   The fixes `f351f092` (L1) and `b2a27d62` (L3, L4) name them.
