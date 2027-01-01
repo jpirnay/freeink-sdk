@@ -1,7 +1,8 @@
-// LilyGo T5S3 (env lilygo_t5s3, flavour lilygo): Board::LilyGoT5S3, DisplayController::LgfxEpd, 960x540
+// LilyGo T5S3 with LovyanGFX (env lilygo_t5s3_lgfx, flavour lilygo_lgfx; the env that ships drives it with SQUID,
+// T5S3Squid.h): Board::LilyGoT5S3, DisplayController::LgfxEpd, 960x540
 // (freeink-sdk/libs/hardware/BoardConfig/include/BoardConfig.h:1623-1630), LgfxEpdDriver over the LovyanGFX stand-in
 // (stubs/M5GFX.h, stubs/lgfx/v1/platforms/esp32/Panel_EPD.hpp) with the board's config restated in
-// stubs/lilygo_extra.cpp. ESP32-S3 with PSRAM: the app's lends take the arena, the secondary is never lent.
+// stubs/lilygo_lgfx_extra.cpp. ESP32-S3 with PSRAM: the app's lends take the arena, the secondary is never lent.
 //
 // Cases can share a process. LgfxEpdDriver.cpp keeps its state in file statics that no begin() resets
 // (g_lastBaseEpdMode :463, g_darkBackground :224, g_pendingTurnOff :529; g_canvas, g_lsb, g_msb :213-215 are kept
@@ -19,7 +20,7 @@ class T5S3Board : public Board {
   T5S3Board() : _model(960, 540) {
     id = "t5s3-lgfx";
     title = "LilyGo T5S3, LovyanGFX Panel_EPD, ED047TC1";
-    env = "lilygo_t5s3";
+    env = "lilygo_t5s3_lgfx";
     keepsSecondaryBuffer = true;  // HalCapabilities.h:357-363, BOARD_HAS_PSRAM
   }
   ~T5S3Board() override { _model.detach(); }
@@ -51,7 +52,7 @@ class T5S3Board : public Board {
   LgfxEpdModel _model;
 };
 
-#if SIM_FLAVOUR_LILYGO
+#if SIM_FLAVOUR_LILYGO_LGFX
 inline const RegisterBoard kT5S3([] { return std::make_unique<T5S3Board>(); });
 #endif
 

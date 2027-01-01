@@ -75,12 +75,18 @@ eego_a4 | single | eego-a4-uc8279c | gray-absolute | window 0 | gray16 0 | level
 eego_a4 | single | eego-a4-uc8279c | gray-overlay | window 1 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks combined strips | absolute planes combined strips | direct planes combined strips
 eego_a4 | single | eego-a4-uc8279c | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
 eego_a4 | single | eego-a4-uc8279c | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks combined strips | absolute planes combined strips | direct planes combined strips
-lilygo | dual | t5s3-lgfx | gray-overlay | window 0 | gray16 0 | levels 11 | composes-one-pass 0 | gray-frame 1 | async 1 | overlay masks separate strips | absolute - | direct -
-lilygo | dual | t5s3-lgfx | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 1 | async 0 | overlay - | absolute - | direct -
-lilygo | dual | t5s3-lgfx | pages | window 0 | gray16 0 | levels 11 | composes-one-pass 0 | gray-frame 1 | async 1 | overlay masks separate strips | absolute - | direct -
-lilygo | single | t5s3-lgfx | gray-overlay | window 0 | gray16 0 | levels 11 | composes-one-pass 0 | gray-frame 1 | async 1 | overlay masks separate strips | absolute - | direct -
-lilygo | single | t5s3-lgfx | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 1 | async 0 | overlay - | absolute - | direct -
-lilygo | single | t5s3-lgfx | pages | window 0 | gray16 0 | levels 11 | composes-one-pass 0 | gray-frame 1 | async 1 | overlay masks separate strips | absolute - | direct -
+lilygo | dual | t5s3-squid | gray-overlay | window 0 | gray16 1 | levels 16 | composes-one-pass 0 | gray-frame 1 | async 1 | overlay masks combined strips busy-staging | absolute - | direct -
+lilygo | dual | t5s3-squid | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 1 | async 0 | overlay - | absolute - | direct -
+lilygo | dual | t5s3-squid | pages | window 0 | gray16 1 | levels 16 | composes-one-pass 0 | gray-frame 1 | async 1 | overlay masks combined strips busy-staging | absolute - | direct -
+lilygo | single | t5s3-squid | gray-overlay | window 0 | gray16 1 | levels 16 | composes-one-pass 0 | gray-frame 1 | async 1 | overlay masks combined strips busy-staging | absolute - | direct -
+lilygo | single | t5s3-squid | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 1 | async 0 | overlay - | absolute - | direct -
+lilygo | single | t5s3-squid | pages | window 0 | gray16 1 | levels 16 | composes-one-pass 0 | gray-frame 1 | async 1 | overlay masks combined strips busy-staging | absolute - | direct -
+lilygo_lgfx | dual | t5s3-lgfx | gray-overlay | window 0 | gray16 0 | levels 11 | composes-one-pass 0 | gray-frame 1 | async 1 | overlay masks separate strips | absolute - | direct -
+lilygo_lgfx | dual | t5s3-lgfx | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 1 | async 0 | overlay - | absolute - | direct -
+lilygo_lgfx | dual | t5s3-lgfx | pages | window 0 | gray16 0 | levels 11 | composes-one-pass 0 | gray-frame 1 | async 1 | overlay masks separate strips | absolute - | direct -
+lilygo_lgfx | single | t5s3-lgfx | gray-overlay | window 0 | gray16 0 | levels 11 | composes-one-pass 0 | gray-frame 1 | async 1 | overlay masks separate strips | absolute - | direct -
+lilygo_lgfx | single | t5s3-lgfx | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 1 | async 0 | overlay - | absolute - | direct -
+lilygo_lgfx | single | t5s3-lgfx | pages | window 0 | gray16 0 | levels 11 | composes-one-pass 0 | gray-frame 1 | async 1 | overlay masks separate strips | absolute - | direct -
 murphy | dual | murphy-uc8253 | gray-overlay | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute - | direct -
 murphy | dual | murphy-uc8253 | inverted | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 0 | overlay - | absolute - | direct -
 murphy | dual | murphy-uc8253 | pages | window 0 | gray16 0 | levels 4 | composes-one-pass 0 | gray-frame 0 | async 1 | overlay masks separate | absolute - | direct -

@@ -72,11 +72,12 @@ id = "FreeInkDisplay:pro"
 cmd = ["python", "libs/display/FreeInkDisplay/test/host/run_pro.py"]
 expect = "facade controller identity and unselected state passed"
 
-# The display simulator: every flavour, dual and single buffer (sim/README.md). It compiles the T5S3's waveform tables.
+# The display simulator: every flavour, dual and single buffer (sim/README.md). It compiles the T5S3's waveform tables
+# and squid's display object.
 [[suite]]
 id = "FreeInkDisplay:sim"
 cmd = ["python", "libs/display/FreeInkDisplay/test/host/run_sim.py"]
-expect = "display sim: all 16 builds passed"
+expect = "display sim: all 18 builds passed"
 watches = ["libs/hardware/BoardT5S3/*"]
 
 [[suite]]

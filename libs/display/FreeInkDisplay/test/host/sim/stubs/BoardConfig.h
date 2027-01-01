@@ -57,7 +57,13 @@
 #else
 #define FREEINK_DRIVER_UC8253_MURPHY 0
 #endif
-#if FREEINK_DEVICE_LILYGO
+// The real header builds SQUID for the T5S3 unless told otherwise, on a chip only. Here the flavour says it.
+#if FREEINK_DEVICE_LILYGO && FREEINK_USE_SQUID
+#define FREEINK_DRIVER_SQUID 1
+#else
+#define FREEINK_DRIVER_SQUID 0
+#endif
+#if FREEINK_DEVICE_LILYGO && !FREEINK_DRIVER_SQUID
 #define FREEINK_DRIVER_LGFX_EPD 1
 #else
 #define FREEINK_DRIVER_LGFX_EPD 0
@@ -73,7 +79,6 @@
 #define FREEINK_DRIVER_PAPER_MONO 0
 #define FREEINK_DRIVER_UC8179_E1001 0
 #define FREEINK_DRIVER_EPDIY 0
-#define FREEINK_DRIVER_SQUID 0
 // BoardConfig.h:507-512: the framebuffers go to PSRAM where the board has it.
 #ifndef FREEINK_FB_PSRAM
 #ifdef BOARD_HAS_PSRAM

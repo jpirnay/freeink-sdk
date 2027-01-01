@@ -170,10 +170,41 @@ std::vector<NamedSeq> handCases() {
   };
 }
 
+// For a panel the chip drives itself (Model.h, ChipDriven): what goes on beside the host, and what can fail.
+std::vector<NamedSeq> chipCases() {
+  return {
+      {"rest-power-off",
+       "powerOffBetweenFrames() during and after the panel's rest, a turn",
+       {{K::PageFast, 1}, {K::RestThenOff, 2}, {K::PageFast, 3}}},
+      {"rest-power-down",
+       "... with the power-down after every refresh",
+       {{K::PowerDownOn, 0}, {K::PageFast, 1}, {K::RestThenOff, 2}, {K::PageFast, 3}}},
+      {"rest-cut-short",
+       "deferred turns, each while the one before it still paints or the panel rests",
+       {{K::PageFastDeferred, 1}, {K::PageFastDeferred, 2}, {K::GrayFramePage, 3}, {K::PageFastDeferred, 4}}},
+      {"hold-ends", "half a minute without a refresh, a turn", {{K::PageFast, 1}, {K::HoldEnds, 0}, {K::PageFast, 2}}},
+      {"power-on-ahead",
+       "the panel powered ahead of a turn, and powered off again before one",
+       {{K::PowerOff, 0}, {K::PowerOnAhead, 0}, {K::PowerOnAhead, 1}, {K::PageFast, 3}}},
+      {"power-off-refused",
+       "a supply that does not take the power-off for a while, a turn",
+       {{K::PageFast, 1}, {K::PowerOffRefused, 0}, {K::PageFast, 2}}},
+      {"scan-fails", "a scan that breaks off, 2 turns", {{K::ScanFails, 0}, {K::PageFast, 1}, {K::GrayPass, 0}}},
+      {"scan-fails-twice",
+       "... and its retry: the page is lost, the next one is not",
+       {{K::PageFast, 1}, {K::ScanFails, 1}, {K::PageFast, 2}}},
+      {"vcom-reading", "a VCOM reading, 2 turns", {{K::VcomReading, 0}, {K::PageFast, 1}, {K::PageFast, 2}}},
+      {"start-fails", "a wake that does not find the panel's supply, a turn", {{K::StartFails, 0}, {K::PageFast, 2}}},
+      {"picture-16",
+       "16-level pictures, as an image and by the canvas, a turn after each",
+       {{K::Picture16, 0}, {K::PageFast, 1}, {K::Picture16, 1}, {K::PageFastDeferred, 2}, {K::Picture16, 1}}},
+  };
+}
+
 std::string firstText(const Outcome& o) {
   if (!o.failed) return "-";
   char buf[320];
-  if (o.first.kind == Violation::Kind::Protocol)  // a command out of order: no pixels to count
+  if (o.first.kind == Violation::Kind::Protocol || o.first.kind == Violation::Kind::Chip)  // no pixels to count
     std::snprintf(buf, sizeof buf, "%s at op %d (%s)", name(o.first.kind), o.first.step, o.first.where.c_str());
   else
     std::snprintf(buf, sizeof buf, "%s %d px at op %d (%s)", name(o.first.kind), o.first.pixels, o.first.step,
@@ -291,6 +322,29 @@ std::vector<SelfTest> selfTests() {
            if (s.violations[i].kind != Violation::Kind::GrayLeft) return Verdict::Caught;
          return Verdict::Missed;
        }},
+#if SIM_DRIVER_SQUID
+      {"chip-image", "the driver's image written while the refresh still reads it",
+       [](Sim& s, Runner& r) {
+         const size_t at = s.violations.size();
+         s.draw(r.fresh(14));
+         s.triggerAsync(Mode::Fast);
+         if (!simsquid::imageInFlight) return Verdict::Missed;  // the refresh was over before the host went on
+         const_cast<uint8_t*>(simsquid::imageInFlight)[simsquid::kImageBytes / 2] ^= 0xFF;
+         s.finishAsync();
+         return flagged(s, Violation::Kind::Chip, at) ? Verdict::Caught : Verdict::Missed;
+       }},
+      {"chip-power", "the panel powered without the driver's knowledge: panelNeedsChip() says no",
+       [](Sim& s, Runner&) {
+         if (!SIM_HAS_PANEL_NEEDS_CHIP) return Verdict::NotApplicable;
+         s.m.chipDriven()->finish();
+         s.d.powerOffBetweenFrames();
+         s.settle("self-test", false);
+         const size_t at = s.violations.size();
+         simsquid::power.rails = true;
+         s.settle("self-test", false);
+         return flagged(s, Violation::Kind::Chip, at) ? Verdict::Caught : Verdict::Missed;
+       }},
+#endif
   };
 }
 // Each self-test on a device that has shown two pages FAST.
@@ -357,6 +411,7 @@ int main(int argc, char** argv) {
   for (auto& make : boardRegistry()) {
     std::string id;
     std::vector<OpKind> kinds;
+    bool chipDriven = false;
     {
       auto board = make();
       id = board->id;
@@ -364,6 +419,7 @@ int main(int argc, char** argv) {
       board->prepare();
       Sim s(*board);
       Runner probe(s);
+      chipDriven = s.m.chipDriven() != nullptr;
       std::printf(
           "BOARD %s | %s | %dx%d | driver %s | model %s | buffers %s | gray-overlay %d | composes-one-pass %d | "
           "gray-frame %d | fast-needs-host-frame %d\n",
@@ -384,7 +440,7 @@ int main(int argc, char** argv) {
       // it on every board. It also cost the sanitizer build about 27 s of the CI run, as much as all the rest of T5.
       for (int k = 0; k < int(OpKind::Count); ++k)
         if (OpKind(k) != K::PowerDownOn && OpKind(k) != K::SleepWake && OpKind(k) != K::GrayNoCleanup &&
-            probe.supported(OpKind(k)))
+            OpKind(k) != K::StartFails && probe.supported(OpKind(k)))
           kinds.push_back(OpKind(k));
     }
     ++ran;
@@ -414,7 +470,10 @@ int main(int argc, char** argv) {
                     t.what);
         failures += v == Verdict::Missed;
       }
-      for (const auto& c : handCases()) {
+      std::vector<NamedSeq> sequences = handCases();
+      if (chipDriven)
+        for (auto& c : chipCases()) sequences.push_back(std::move(c));
+      for (const auto& c : sequences) {
         const bool trace = traceCase == c.id;
         if (trace) std::printf("  trace %s on %s: %s\n", c.id, id.c_str(), describe(c.seq).c_str());
         const Outcome o = runSeq(make, c.seq, trace);

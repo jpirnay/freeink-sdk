@@ -1,4 +1,4 @@
-// The LilyGo T5S3's LgfxEpdConfig for the simulator (flavour lilygo; run_sim.py links stubs/<flavour>_extra.cpp).
+// The LilyGo T5S3's LgfxEpdConfig for the simulator (flavour lilygo_lgfx; run_sim.py links stubs/<flavour>_extra.cpp).
 //
 // The real freeink::lilygoT5S3LgfxConfig() is freeink-sdk/libs/hardware/BoardT5S3/src/LilyGoT5S3LgfxConfig.cpp. It is
 // not plain data: buildConfig() (:200-302) reads the panel temperature from the TPS65185 over I2C (:76-83) and its

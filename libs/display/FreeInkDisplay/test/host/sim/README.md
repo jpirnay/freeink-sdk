@@ -22,10 +22,11 @@ python libs/display/FreeInkDisplay/test/host/run_sim.py --sdk /path/to/other/tre
 ```
 
 A flavour is one firmware env: the `-D` set its `platformio.sample.ini` section compiles the library with and the
-drivers it links (`FLAVOURS` in `run_sim.py`): `c3` (X4 and X3), `x4pro`, `x4c`, `picco`, `sticky`, `murphy`, `eego_a4`,
-`lilygo`. Each is built twice, with and without `EINK_DISPLAY_SINGLE_BUFFER_MODE`. Builds go to `.cache/display-sim/`
-and are rebuilt per object when what that object reads changes. A first build takes about 75 s on 8 threads (Windows,
-no sanitizers), a run with nothing to build about 28 s, and a run after one edited driver or the facade about 35 s.
+drivers it links (`FLAVOURS` in `run_sim.py`): `c3` (X4 and X3), `x4pro`, `x4c`, `picco`, `sticky`, `murphy`,
+`eego_a4`, `lilygo` (the T5S3 with SQUID) and `lilygo_lgfx` (the same board with LovyanGFX). Each is built twice, with
+and without `EINK_DISPLAY_SINGLE_BUFFER_MODE`. Builds go to `.cache/display-sim/` and are rebuilt per object when what
+that object reads changes. A first build takes about 75 s on 8 threads (Windows, no sanitizers), a run with nothing to
+build about 28 s, and a run after one edited driver or the facade about 35 s.
 
 Arguments after `--` go to the simulator: `--walks N` (default 50), `--len L` (14), `--seed S` (1067), `--board SUBSTR`,
 `--no-cases` (no self-tests and hand cases), `--no-contract` (no capability contract), `--power-down` (every walk starts
@@ -44,6 +45,7 @@ After every call, against the glass the model keeps (`Sim.h`):
 | C4 | record | `displayedFrame()` is not null and is not the frame on the glass. |
 | I6 | idle | a call that changes no host buffer and not the glass loses `displayedFrame()` or `oldPlaneCurrent()` (`e9fc76bd`). |
 | UNVERIFIED | | the model met a refresh or a command it cannot interpret (`unknownWaveforms`, `warnings` in `Model.h`). No verdict is possible, so the run fails: teach the model. |
+| Chip | chip-driven panel | only where the chip scans and powers the panel itself (SQUID): the image written while a refresh still reads it, a refresh or the panel's rest with the supplies off, a FULL from a picture the panel does not show, edges driven for the other background, `panelNeedsChip()` saying no with the panel at work or powered, `deepSleep()` leaving it so. |
 | P1-P5 | protocol | the driver sent its commands in an order the controller's sheet rules out ("The protocol checker" below). |
 | C5 | gray left | (soft) a B/W push left pixels on a gray tone. Counted, never a failure. |
 
@@ -55,7 +57,8 @@ OPM and DEPG panels do (A-PICCO-1, A-PICCO-3, `models/Picco.md`).
 (`SELFTEST ... MISSED`): the glass changed (C1, and C2 at the next differential refresh), the facade's kept frame
 corrupted (C3, C4), the facade made to forget inside an idle call (I6), an unknown command (UNVERIFIED), every plane
 inverted on the bus, every BUSY check after a long operation removed (protocol). `n/a` where the board cannot show it
-(no differential FAST, no kept frame in single-buffer mode, no bus on the T5S3).
+(no differential FAST, no kept frame in single-buffer mode, no bus on the T5S3). With SQUID two more: the image written
+while the refresh reads it, and the panel powered behind the driver's back.
 
 ## What it runs
 
@@ -79,6 +82,11 @@ reads a plane from before the sleep drives from noise and fails C2. A gray pass 
 
 - **Hand cases** (`main.cpp`): Witch Reader #1067's L1 to L4 at the facade, and one case per contract a host leans on.
   The fixes `f351f092` (L1) and `b2a27d62` (L3, L4) name them.
+- **Hand cases of a panel the chip drives** (`chipCases()`), and operations of the same shape in the walks: a power-off
+  asked for during the panel's rest, a rest cut short by the next turn, half a minute without a refresh, the panel
+  powered ahead of a turn, a supply that refuses the power-off, a scan that breaks off once or twice, a VCOM reading, a
+  wake that does not find the supply (hand case only), 16-level pictures. The driver's own task goes on beside the
+  host: a thread that takes strict turns with it, so every run of a sequence is the same (`stubs/lilygo/SimRtos.h`).
 - **Walks**: `--walks` random sequences per board from a fixed seed, each failure shrunk to a short sequence printed
   as a replay line (`SHRUNK <board> | xN | <sequence> | <first violation>`). Run it again with `--board <board>
   --replay <sequence>`. A walk chains calls no host may chain in that order: a shrunk sequence is a statement about the
@@ -200,6 +208,8 @@ flavour `c3`, dual buffer, hand cases:
 
 The tip (`witchhunt`, `340385f3`) passes every hand case on every board.
 
+For SQUID, whose faults are of another kind, `models/T5S3Squid.md` has a list of its own.
+
 ## Models and their evidence
 
 Each model applies its controller's rule to the controller's RAM and never looks at what the host meant. The notes
@@ -214,7 +224,8 @@ list every command a model interprets and every assumption with the shortest dev
 | `models/X3Model.h` | X3, both drivers | `models/X3.md` |
 | `models/UltraChipX4Model.h` | X4, X4 Pro, X4 Classic with a UC8179 or UC8279 | `models/UltraChipX4.md` |
 | `models/MurphyA4Model.h` | Murphy, EEGO A4 | `models/MurphyA4.md` |
-| `models/LgfxEpdModel.h` | T5S3 (no controller: LovyanGFX's software diff) | `models/T5S3.md` |
+| `models/SquidModel.h` | T5S3 (no controller: squid's own record of the panel) | `models/T5S3Squid.md` |
+| `models/LgfxEpdModel.h` | T5S3 with LovyanGFX (its software diff) | `models/T5S3.md` |
 
 The board profiles come from a hand stub, `stubs/BoardConfig.h`, which restates only the fields the drivers read. The
 real `BoardConfig.h` brings the GPIO-hold, ROM-print and Metalio board surface, whose stubs clash with the GPIO fake the
@@ -228,8 +239,11 @@ for every device. A profile the stub gets wrong goes unseen here.
   how long, and the UltraChip's PON and DRF against its power state. OTP waveform contents are in no sheet; what they
   do comes from the drivers' records and the device checks in the notes.
 - Not in the operations (the walks): window refreshes (`displayWindow`, `displayGrayscaleWindow`), the 16-level and
-  gray8 canvas paths, accent planes, a failed allocation. The capability contract calls the window and canvas entries
+  gray8 canvas paths (but with SQUID, `Picture16`), accent planes, a failed allocation. The capability contract calls the window and canvas entries
   and refuses allocations, once each per state; it judges what they send and return, not the glass they leave.
 - Deep sleep loses the RAM planes only. The LUTs a driver uploaded and the other registers stay as they were, and a
   wake runs only in the sleep-wake hand case.
-- Every refresh completes before the next call, except through the calls meant to overlap one.
+- Every refresh completes before the next call, except through the calls meant to overlap one, and with SQUID, whose
+  task the host overtakes as on the device.
+- Of SQUID, what is under its display object: the drawing engine, the scan, the power supply and the I2C bus. Its own
+  tests cover the first two (`libs/display/squid/test`).

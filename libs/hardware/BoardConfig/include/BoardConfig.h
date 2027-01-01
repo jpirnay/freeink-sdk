@@ -202,7 +202,7 @@
 // On ESP32 hardware builds, LilyGo T5 S3 defaults to the SQUID raw-parallel
 // scan engine (LCD_CAM RGB + GDMA + MCPWM, 85 Hz); pass -DFREEINK_USE_SQUID=0
 // to build with the legacy LovyanGFX (M5GFX) backend for A/B comparison.
-// Host simulator builds leave ESP_PLATFORM unset and stay on the stubbed LgfxEpd path.
+// A host build leaves ESP_PLATFORM unset and gets LgfxEpd; the display simulator names the driver and builds both.
 #ifndef FREEINK_USE_SQUID
 #if defined(ESP_PLATFORM) && FREEINK_DEVICE_LILYGO
 #define FREEINK_USE_SQUID 1

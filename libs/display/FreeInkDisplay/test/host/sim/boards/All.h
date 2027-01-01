@@ -17,5 +17,8 @@
 #include "boards/MurphyA4.h"  // Murphy M3 (UC8253) and EEGO A4 (UC8279C) (murphy, eego_a4)
 #endif
 #if __has_include("boards/T5S3.h")
-#include "boards/T5S3.h"  // LilyGo T5S3: LovyanGFX Panel_EPD (lilygo)
+#include "boards/T5S3.h"  // LilyGo T5S3: LovyanGFX Panel_EPD (lilygo_lgfx)
+#endif
+#if SIM_DRIVER_SQUID
+#include "boards/T5S3Squid.h"  // LilyGo T5S3: SQUID (lilygo)
 #endif
