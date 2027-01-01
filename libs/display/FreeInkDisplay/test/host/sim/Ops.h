@@ -6,8 +6,8 @@
 // secondaryHoldsFrameOnScreen()), it finishes a refresh before it draws into a buffer that refresh still reads, and it
 // starts and ends with no lend outstanding. A violation is then the facade's or a driver's, not the walk's.
 //
-// Not in the alphabet: window refreshes (displayWindow, displayGrayscaleWindow), the 16-level and gray8 canvas paths,
-// the accent planes. README "What it does not cover".
+// Not in the alphabet: window refreshes (displayWindow, displayGrayscaleWindow), the accent planes, and the 16-level
+// and gray8 canvas paths but on a panel the chip drives (Picture16). README "What it does not cover".
 #pragma once
 #include "Sim.h"
 
@@ -50,16 +50,28 @@ enum class OpKind : uint8_t {
   PowerDownOn,          // every later refresh asks for the power-down. Hand cases and --power-down only
   PicturePage,          // a page with a dithered picture, FAST, and its gray pass: gray on white dots as on black ones
   GrayNoCleanup,        // GrayPass, or PicturePage with an odd arg, and no cleanup after it. Hand cases
+  // Only where the chip drives the panel itself (Model.h, ChipDriven):
+  Picture16,        // a 16-level picture, displayGray16Image() (odd arg: displayGray8Canvas())
+  PowerOnAhead,     // beginPowerOn(), (odd arg: powerOffBetweenFrames()), a page async
+  RestThenOff,      // a page FAST; powerOffBetweenFrames() during the rest that follows it, and after it
+  HoldEnds,         // half a minute without a refresh
+  PowerOffRefused,  // powerOffBetweenFrames() with a supply that does not take it, twice; then it does
+  ScanFails,        // a page whose scan breaks off once (odd arg: and its retry, then another page)
+  VcomReading,      // refreshVcom()
+  StartFails,       // SleepWake with a supply that does not answer the begin(). Hand cases
   Count
 };
 inline const char* name(OpKind k) {
   static const char* const names[] = {
-      "PageFast",       "PageHalf",            "PageFull",     "PageFastAsync",  "PageFastDeferred", "PageSplit",
-      "GrayPass",       "GrayAbortLsb",        "GrayAbortMsb", "GrayStrips",     "GrayOverFrame",    "OnePassPage",
-      "OnePassGivenUp", "GrayFramePage",       "Overlay",      "OverlaySync",    "BorrowQuiet",      "BorrowDraw",
-      "BorrowPushes",   "BorrowDuringRefresh", "LendKeep",     "LendKeepPushes", "LendKeepUnknown",  "LendWrite",
-      "ReleaseSession", "ReleaseAll",          "BuildLend",    "SeedRed",        "InvertToggle",     "Resync",
-      "PowerOff",       "IdleCalls",           "SleepWake",    "PowerDownOn",    "PicturePage",      "GrayNoCleanup"};
+      "PageFast",        "PageHalf",       "PageFull",        "PageFastAsync", "PageFastDeferred",
+      "PageSplit",       "GrayPass",       "GrayAbortLsb",    "GrayAbortMsb",  "GrayStrips",
+      "GrayOverFrame",   "OnePassPage",    "OnePassGivenUp",  "GrayFramePage", "Overlay",
+      "OverlaySync",     "BorrowQuiet",    "BorrowDraw",      "BorrowPushes",  "BorrowDuringRefresh",
+      "LendKeep",        "LendKeepPushes", "LendKeepUnknown", "LendWrite",     "ReleaseSession",
+      "ReleaseAll",      "BuildLend",      "SeedRed",         "InvertToggle",  "Resync",
+      "PowerOff",        "IdleCalls",      "SleepWake",       "PowerDownOn",   "PicturePage",
+      "GrayNoCleanup",   "Picture16",      "PowerOnAhead",    "RestThenOff",   "HoldEnds",
+      "PowerOffRefused", "ScanFails",      "VcomReading",     "StartFails"};
   static_assert(sizeof(names) / sizeof(names[0]) == size_t(OpKind::Count), "one name per operation");
   return names[int(k)];
 }
@@ -135,6 +147,15 @@ class Runner {
         return SIM_DUAL && SIM_HAS_SCRATCH_LEND;
       case OpKind::BuildLend:
         return !SIM_DUAL;  // "Single-buffer path only" (FreeInkDisplay.h, lendBuildStorage)
+      case OpKind::Picture16:
+      case OpKind::PowerOnAhead:
+      case OpKind::RestThenOff:
+      case OpKind::HoldEnds:
+      case OpKind::PowerOffRefused:
+      case OpKind::ScanFails:
+      case OpKind::VcomReading:
+      case OpKind::StartFails:
+        return s.m.chipDriven() != nullptr;
       default:
         return true;
     }
@@ -287,12 +308,145 @@ class Runner {
       case OpKind::IdleCalls:
         idleCalls();
         break;
+      case OpKind::Picture16:
+        picture16((op.arg & 1) != 0);
+        break;
+      case OpKind::PowerOnAhead:
+        s.d.beginPowerOn();
+        s.settle("beginPowerOn", false);
+        if (op.arg & 1) {
+          s.d.powerOffBetweenFrames();
+          s.settle("powerOffBetweenFrames", false);
+        }
+        s.draw(fresh(op.arg));
+        s.triggerAsync(Mode::Fast);
+        break;
+      case OpKind::RestThenOff:
+        restThenOff(op.arg);
+        break;
+      case OpKind::HoldEnds:
+        s.finishAsync();
+        s.m.chipDriven()->finish();
+        s.m.chipDriven()->timePasses(31000);
+        if (s.m.chipDriven()->powered())
+          chipFlag("the panel still has its voltages half a minute after the last refresh");
+        s.settle("half a minute later", false);
+        break;
+      case OpKind::PowerOffRefused:
+        powerOffRefused();
+        break;
+      case OpKind::ScanFails:
+        scanFails(op.arg);
+        break;
+      case OpKind::VcomReading:
+        s.d.refreshVcom();
+        s.settle("refreshVcom", false);
+        break;
+      case OpKind::StartFails:
+        s.sleepAndWake(true);
+        if (!s.d.displayCommitted()) chipFlag("displayCommitted() says no for a page that is shown");
+        break;
       case OpKind::Count:
         break;
     }
   }
 
  private:
+  // ---------------------------------------------------------------- a panel the chip drives itself
+  void chipFlag(const char* what) { s.flag(Violation::Kind::Chip, 0, what); }
+  // Sixteen bars from white to black. The harness knows no tones, so it asks for the black and the white bar, and that
+  // the rest are tones; the page after it shows whether the driver knows what it left there.
+  void picture16(bool canvas) {
+    if (canvas ? s.d.grayLevels() <= 4 : !s.d.supportsGray16Image()) return;  // an inverted screen takes none
+    auto level = [&](int x) { return x * 16 / s.W; };                         // 0 = white
+    bool pushed = false;
+    if (canvas) {
+      uint16_t stride = 0;
+      uint8_t* const pixels = s.d.borrowGray8Canvas(&stride);
+      s.settle("borrowGray8Canvas", false);
+      if (!pixels) return;
+      for (int y = 0; y < s.H; ++y)
+        for (int x = 0; x < s.W; ++x) pixels[size_t(y) * stride + x] = uint8_t(255 - level(x) * 17);
+      pushed = s.d.displayGray8Canvas(freeink::FreeInkDisplay::FULL_REFRESH, s.turnOff);
+    } else {
+      Bytes levels(size_t(s.W) * s.H / 2);
+      for (size_t i = 0; i < levels.size(); ++i) {
+        const int x = int(i % (size_t(s.W) / 2)) * 2;
+        levels[i] = uint8_t(level(x) << 4 | level(x + 1));
+      }
+      pushed = s.d.displayGray16Image(levels.data(), freeink::FreeInkDisplay::HALF_REFRESH, s.turnOff);
+    }
+    s.shownKnown = false;  // no B/W frame is on the glass
+    s.settle(canvas ? "displayGray8Canvas" : "displayGray16Image", false);
+    if (!pushed) return chipFlag("the picture was refused");
+    int wrong = 0;
+    for (int y = 0; y < s.H; y += 9)
+      for (int x = 0; x < s.W; ++x) {
+        const size_t at = size_t(y) * s.WB + x / 8;
+        const uint8_t bit = uint8_t(0x80 >> (x % 8));
+        const bool white = s.m.glass[at] & bit, tone = s.m.grayMask[at] & bit;
+        const int want = level(x);
+        wrong += want == 0 ? tone || !white : want == 15 ? tone || white : false;
+        if (!canvas) wrong += want != 0 && want != 15 && !tone;  // the canvas dithers, next to white and black too
+      }
+    if (wrong) s.flag(Violation::Kind::Glass, wrong, canvas ? "displayGray8Canvas" : "displayGray16Image");
+  }
+  void restThenOff(uint8_t arg) {
+    s.draw(fresh(arg));
+    s.displayBuffer(Mode::Fast);
+    ChipDriven& chip = *s.m.chipDriven();
+    if (chip.working()) {  // the rest, which a host that has nothing to draw must neither wait for nor end
+      s.d.powerOffBetweenFrames();
+      if (!chip.working()) chipFlag("powerOffBetweenFrames() sat through the panel's rest, or ended it");
+      s.settle("powerOffBetweenFrames during the rest", false);
+    }
+    chip.finish();
+    if (s.turnOff && chip.powered())
+      chipFlag("the panel keeps its voltages after a refresh that asked for the power-down");
+    s.d.powerOffBetweenFrames();
+    if (chip.powered()) chipFlag("the panel keeps its voltages after powerOffBetweenFrames()");
+#if SIM_HAS_PANEL_NEEDS_CHIP
+    if (s.d.panelNeedsChip()) chipFlag("panelNeedsChip() says yes with the panel off and nothing to do: no sleep");
+#endif
+    s.settle("powerOffBetweenFrames after the rest", false);
+  }
+  void powerOffRefused() {
+    s.finishAsync();
+    ChipDriven& chip = *s.m.chipDriven();
+    s.d.beginPowerOn();
+    chip.finish();
+    chip.fail(ChipDriven::Fault::PowerOff, 1000);
+    s.d.powerOffBetweenFrames();
+    s.settle("powerOffBetweenFrames, refused", false);
+    const unsigned long before = fakeMillis;
+    s.d.powerOffBetweenFrames();
+    if (fakeMillis - before > 100) chipFlag("every call of an idle loop waits for a supply that does not answer");
+    s.settle("powerOffBetweenFrames, refused again", false);
+    chip.fail(ChipDriven::Fault::PowerOff, 0);
+    chip.timePasses(11000);
+    s.d.powerOffBetweenFrames();
+    if (chip.powered()) chipFlag("the panel keeps its voltages once the supply answers again");
+#if SIM_HAS_PANEL_NEEDS_CHIP
+    if (s.d.panelNeedsChip()) chipFlag("panelNeedsChip() says yes once the supply answers again: no sleep");
+#endif
+    s.settle("powerOffBetweenFrames, taken", false);
+  }
+  void scanFails(uint8_t arg) {
+    s.finishAsync();
+    const bool twice = (arg & 1) != 0;
+    s.m.chipDriven()->fail(ChipDriven::Fault::Scan, twice ? 2 : 1);
+    s.draw(fresh(arg));
+    if (twice) {
+      s.shownKnown = false;  // nobody knows what the glass shows now
+      s.d.displayBuffer(toSdk(Mode::Fast), s.turnOff);
+      s.settle("a page whose scans break off", false);
+      if (s.d.displayCommitted()) chipFlag("displayCommitted() says yes for a page that is not shown");
+      s.draw(fresh(arg));
+    }
+    s.displayBuffer(Mode::Fast, twice ? "the page after one that was lost" : "a page whose first scan broke off");
+    if (!s.d.displayCommitted()) chipFlag("displayCommitted() says no for a page that is shown");
+  }
+
   static void scribble(uint8_t* p, size_t n, uint8_t v) {
     if (p) std::memset(p, v, n);
   }

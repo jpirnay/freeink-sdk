@@ -17,6 +17,8 @@
 //                 oldPlaneCurrent() as they were.
 //  UNVERIFIED     the model met a refresh or command it cannot interpret: no verdict is possible, so it fails too.
 //  P1-P5          the order of commands broke what the controller's sheet asks (Protocol.h).
+//  Chip           a panel the chip drives itself (Model.h, ChipDriven): the driver did what that panel or the chip
+//                 does not take, or panelNeedsChip() says no while it does.
 //  C5 Gray left   (soft) after a B/W push, no pixel rests on a gray tone. Reported, never a failure.
 #pragma once
 #include <algorithm>
@@ -52,6 +54,9 @@
 #ifndef SIM_HAS_RESTORE_DISPLAYED_FRAME
 #define SIM_HAS_RESTORE_DISPLAYED_FRAME 1
 #endif
+#ifndef SIM_HAS_PANEL_NEEDS_CHIP
+#define SIM_HAS_PANEL_NEEDS_CHIP 1
+#endif
 
 namespace sim {
 
@@ -63,7 +68,7 @@ inline freeink::FreeInkDisplay::RefreshMode toSdk(Mode m) {
 }
 
 struct Violation {
-  enum class Kind { Glass, Baseline, WriteBuffer, Record, Idle, Unverified, Protocol, GrayLeft };
+  enum class Kind { Glass, Baseline, WriteBuffer, Record, Idle, Unverified, Protocol, Chip, GrayLeft };
   Kind kind;
   int pixels;
   int step;
@@ -85,6 +90,8 @@ inline const char* name(Violation::Kind k) {
       return "UNVERIFIED";
     case Violation::Kind::Protocol:
       return "protocol";
+    case Violation::Kind::Chip:
+      return "chip-driven panel";
     case Violation::Kind::GrayLeft:
       return "C5 gray left";
   }
@@ -477,9 +484,14 @@ class Sim {
   }
   // The panel to deep sleep and back as a device wakes: begin() again, which resets the controller. The glass keeps
   // the frame; the host redraws it and pushes HALF, as after a boot (nothing it knew of the panel survives).
-  void sleepAndWake() {
+  // failStart: the panel's supply does not answer the begin(), and the first push tries again (ChipDriven only).
+  void sleepAndWake(bool failStart = false) {
     d.deepSleep();
     settle("deepSleep", false);
+    if (ChipDriven* chip = m.chipDriven(); chip && (chip->working() || chip->powered()))
+      flag(Violation::Kind::Chip, 0, "deepSleep: the panel is still at work or powered when the chip goes to sleep");
+    board.restart();
+    if (failStart && m.chipDriven()) m.chipDriven()->fail(ChipDriven::Fault::Start, 1);
     d.begin();
     settle("begin after deep sleep", false);
     if (!shownKnown) return;
@@ -515,6 +527,7 @@ class Sim {
     for (const auto& f : protocolFindings_)
       flag(Violation::Kind::Protocol, 0, std::string(f.rule) + ": " + f.what + " (" + where + ")");
     protocolFindings_.clear();
+    const bool ranRefresh = !m.events.empty();
     for (const auto& e : m.events) {
       if (trace)
         std::printf("      . %-34s %s%s base!=glass %d left %d gray %d  %s\n", where,
@@ -557,6 +570,21 @@ class Sim {
       flag(Violation::Kind::Unverified, 0, std::string(where) + ": " + m.warnings[warningsSeen_]);
     if (pushedBw) checkGlass(where, true);
     checkRecord(where);
+    checkChip(where, ranRefresh);
+  }
+  // A panel the chip drives itself. Then the driver's task gets a little further, as it does beside the host.
+  void checkChip(const char* where, bool ranRefresh) {
+    ChipDriven* const chip = m.chipDriven();
+    if (!chip) return;
+    for (const auto& what : chip->takeBreaches()) flag(Violation::Kind::Chip, 0, what + " (" + where + ")");
+#if SIM_HAS_PANEL_NEEDS_CHIP
+    if ((chip->working() || chip->powered()) && !d.panelNeedsChip())
+      flag(Violation::Kind::Chip, 0,
+           std::string("panelNeedsChip() says no with the panel at work or powered (") + where + ")");
+#endif
+    if (ranRefresh && chip->edges() >= 0 && chip->edges() != int(d.isInverted()))
+      flag(Violation::Kind::Chip, 0, std::string("edges driven for the other background (") + where + ")");
+    chip->step();
   }
   void checkGlass(const char* where, bool bwPush) {
     if (!shownKnown) return;

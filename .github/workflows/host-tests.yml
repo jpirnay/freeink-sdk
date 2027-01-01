@@ -61,7 +61,7 @@ jobs:
           name: host-test-logs
           path: .cache/host-tests/logs/
 
-  # The display simulator (libs/display/FreeInkDisplay/test/host/sim): 16 builds, each running its hand cases and
+  # The display simulator (libs/display/FreeInkDisplay/test/host/sim): 18 builds, each running its hand cases and
   # walks under ASan/UBSan. Beside the host suites, so neither waits for the other's share of the runner.
   display-sim:
     runs-on: ubuntu-24.04

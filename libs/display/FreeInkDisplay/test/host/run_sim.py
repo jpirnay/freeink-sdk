@@ -35,6 +35,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[4]
 SIM = HERE / "sim"
 LIB = "libs/display/FreeInkDisplay"
+SQUID = "libs/display/squid"
 T5S3 = "libs/hardware/BoardT5S3"
 COSTS = SIM / "costs.txt"
 CAPABILITIES = SIM / "capabilities.txt"
@@ -50,9 +51,13 @@ FLAVOURS = {
     "sticky": (["-DFREEINK_DEVICE_STICKY=1", PSRAM], ("Ssd1677", "Ssd2677")),
     "murphy": (["-DFREEINK_DEVICE_MURPHY=1", "-DFREEINK_MURPHY_GRAY=1", PSRAM], ("Uc8253Murphy",)),
     "eego_a4": (["-DFREEINK_DEVICE_EEGO_A4=1", PSRAM], ("Uc8279cA4",)),
-    "lilygo": (["-DFREEINK_DEVICE_LILYGO=1", "-DFREEINK_LGFX_EPD_CONFIG=lilygoT5S3LgfxConfig", PSRAM],
-               ("LgfxEpd",)),
+    "lilygo": (["-DFREEINK_DEVICE_LILYGO=1", "-DFREEINK_USE_SQUID=1", PSRAM], ("Squid",)),
+    # Witch Reader's comparison build of the same board.
+    "lilygo_lgfx": (["-DFREEINK_DEVICE_LILYGO=1", "-DFREEINK_USE_SQUID=0",
+                     "-DFREEINK_LGFX_EPD_CONFIG=lilygoT5S3LgfxConfig", PSRAM], ("LgfxEpd",)),
 }
+# What a driver needs beside its own source, under the build root.
+DRIVER_SOURCES = {"Squid": ("squid/src/display.c",)}
 SANITIZERS = os.environ.get("SANITIZERS", "-fsanitize=address,undefined").split()
 
 
@@ -66,7 +71,14 @@ def sdk_files(sdk: Path):
     for item in sorted((lib / "include").glob("*.h")):
         yield item, Path("include") / item.name
     yield lib / "src/FreeInkDisplay.cpp", Path("src/FreeInkDisplay.cpp")
-    # The T5S3's waveform tables (stubs/lilygo_extra.cpp compiles them); the header goes beside the library's.
+    # SQUID: the display object and the headers. The engine, scan and power supply under it are stubs/lilygo's.
+    for item in sorted((sdk / SQUID / "include/squid").glob("*.h")):
+        yield item, Path("squid/include/squid") / item.name
+    for name in ("display.c", "esp32/timer_task.h"):
+        yield sdk / SQUID / "src" / name, Path("squid/src") / name
+    yield sdk / "libs/hardware/BoardConfig/include/SquidPanel.h", Path("include/SquidPanel.h")
+    # The T5S3's waveform tables for LovyanGFX (stubs/lilygo_lgfx_extra.cpp compiles them); the header goes beside the
+    # library's.
     yield sdk / T5S3 / "include/ED047TC2Waveform.h", Path("include/ED047TC2Waveform.h")
     yield sdk / T5S3 / "src/ED047TC2Waveform.cpp", Path("t5s3/ED047TC2Waveform.cpp")
 
@@ -86,7 +98,7 @@ def stage(sdk: Path, root: Path) -> None:
         sys.exit(f"run_sim.py: no {LIB} under {sdk}")
     wanted = {root / rel: source for source, rel in sdk_files(sdk) if source.exists()}
     wanted[root / "src/bus/EpdBus.h"] = SIM / "stubs/EpdBus.h"
-    for folder in ("include", "src", "t5s3"):
+    for folder in ("include", "src", "t5s3", "squid"):
         if (root / folder).exists():
             for item in (root / folder).rglob("*"):
                 if item.is_file() and item not in wanted:
@@ -95,11 +107,22 @@ def stage(sdk: Path, root: Path) -> None:
         sync_file(source, target)
 
 
+def forgotten_variables(root: Path) -> str:
+    """SquidDriver.cpp keeps its state in variables of its own file, which a case must find as after a reset:
+    stubs/lilygo/SquidDriver.cpp puts them back one by one. Names the ones it does not know."""
+    driver, cold = root / "src/driver/SquidDriver.cpp", SIM / "stubs/lilygo/SquidDriver.cpp"
+    if not driver.exists():
+        return ""
+    names = [set(re.findall(r"\bg_\w+", re.sub("//.*", "", path.read_text()))) for path in (driver, cold)]
+    return ", ".join(sorted(names[0] - names[1]))
+
+
 def features(root: Path) -> list:
     """What the facade under test offers, read from its header (sim/Sim.h)."""
     header = (root / "include/FreeInkDisplay.h").read_text(errors="replace")
     return [f"-DSIM_HAS_SCRATCH_LEND={int('lendScratch(' in header)}",
-            f"-DSIM_HAS_RESTORE_DISPLAYED_FRAME={int('restoreDisplayedFrame(' in header)}"]
+            f"-DSIM_HAS_RESTORE_DISPLAYED_FRAME={int('restoreDisplayedFrame(' in header)}",
+            f"-DSIM_HAS_PANEL_NEEDS_CHIP={int('panelNeedsChip(' in header)}"]
 
 
 def headers_digest(*folders: Path) -> str:
@@ -114,26 +137,38 @@ def headers_digest(*folders: Path) -> str:
 
 
 class Build:
-    def __init__(self, root: Path, flavour: str, single: bool):
+    """One executable. harness: a folder whose Sim.h and Ops.h come before this simulator's, for a host with a
+    harness of its own over the same models, boards and stubs (Witch Reader's tools/display-sim)."""
+
+    def __init__(self, root: Path, flavour: str, single: bool, harness: Path = SIM):
         defines, drivers = FLAVOURS[flavour]
         self.flavour, self.single = flavour, single
         self.buffers = "single" if single else "dual"
         self.name = f"{flavour}/{self.buffers}"
         self.out = root / f"obj-{flavour}-{self.buffers}"
-        self.flags = ["-std=c++17", "-O1", "-g", "-w", *SANITIZERS, "-DARDUINO=1",
+        # stubs/<flavour>/, where there is one: its headers come before the shared stubs, its .cpp files are linked,
+        # and a <Driver>Driver.cpp there is compiled for the driver's own (it includes that one).
+        own = SIM / "stubs" / flavour
+        self.flags = ["-O1", "-g", "-w", "-pthread", *SANITIZERS, "-DARDUINO=1",
                       f"-DSIM_FLAVOUR_{flavour.upper()}=1", *defines, *features(root),
                       *[f"-DSIM_DRIVER_{driver.upper()}=1" for driver in drivers],
-                      "-I" + str(SIM / "stubs"), "-I" + str(root), "-I" + str(root / "include"), "-I" + str(SIM),
-                      "-I" + str(root / "src")]
+                      *(["-I" + str(own)] if own.exists() else []), "-I" + str(SIM / "stubs"), "-I" + str(root),
+                      "-I" + str(root / "include"), *(["-I" + str(harness)] if harness != SIM else []),
+                      "-I" + str(SIM), "-I" + str(root / "src"),
+                      "-I" + str(root / "squid/include"), "-I" + str(root / "squid/src")]
         if single:
             self.flags.append("-DEINK_DISPLAY_SINGLE_BUFFER_MODE=1")
-        self.sources = [root / "src/FreeInkDisplay.cpp"] + [root / f"src/driver/{d}Driver.cpp" for d in drivers]
+        self.root = root
+        self.sources = [root / "src/FreeInkDisplay.cpp"]
+        self.sources += [root / f"src/driver/{d}Driver.cpp" for d in drivers if not (own / f"{d}Driver.cpp").exists()]
+        self.sources += [root / extra for d in drivers for extra in DRIVER_SOURCES.get(d, ())]
+        self.sources += sorted(own.glob("*.cpp"))
         extra = SIM / "stubs" / f"{flavour}_extra.cpp"
         if extra.exists():
             self.sources.append(extra)
         # The library's objects read the stubs and the staged SDK; main.cpp reads the models and boards too.
-        self.lib_headers = headers_digest(SIM / "stubs", root / "include", root / "src", root / "t5s3")
-        self.sim_headers = self.lib_headers + headers_digest(SIM)
+        self.lib_headers = headers_digest(SIM / "stubs", root / "include", root / "src", root / "t5s3", root / "squid")
+        self.sim_headers = self.lib_headers + headers_digest(harness, SIM)
         self.exe = self.out / ("sim" + (".exe" if os.name == "nt" else ""))
 
 
@@ -143,10 +178,17 @@ def compile_object(cxx: str, build: Build, source: Path, headers: str = "") -> s
     obj = build.out / (source.stem + ".o")
     stamp = obj.with_suffix(".stamp")
     headers = headers or build.lib_headers
-    digest = hashlib.sha1((cxx + " ".join(build.flags) + headers).encode() + source.read_bytes()).hexdigest()
+    # squid is C, with initializers C++ does not take.
+    language = ["-x", "c", "-std=gnu11"] if source.suffix == ".c" else ["-std=c++17"]
+    flags = [*language, *build.flags]
+    text = source.read_bytes()
+    # A source that includes another one of the SDK's (a driver's own file, a table): that one counts as well.
+    for name in re.findall(rb'^#include "([^"]+\.cpp)"', text, re.M):
+        text += (build.root / name.decode()).read_bytes()
+    digest = hashlib.sha1((cxx + " ".join(flags) + headers).encode() + text).hexdigest()
     if obj.exists() and stamp.exists() and stamp.read_text() == digest:
         return ""
-    done = subprocess.run([cxx, *build.flags, "-c", str(source), "-o", str(obj)], stdout=subprocess.PIPE,
+    done = subprocess.run([cxx, *flags, "-c", str(source), "-o", str(obj)], stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True, errors="replace")
     if done.returncode:
         return f"{build.name}: {source.name} does not compile\n{done.stdout}"
@@ -154,10 +196,10 @@ def compile_object(cxx: str, build: Build, source: Path, headers: str = "") -> s
     return ""
 
 
-def link(cxx: str, build: Build) -> str:
+def link(cxx: str, build: Build, main: Path = SIM / "main.cpp") -> str:
     objects = [str(build.out / (s.stem + ".o")) for s in build.sources]
-    obj = build.out / "main.o"
-    error = compile_object(cxx, build, SIM / "main.cpp", build.sim_headers)
+    obj = build.out / (main.stem + ".o")
+    error = compile_object(cxx, build, main, build.sim_headers)
     if error:
         return error
     done = subprocess.run([cxx, *build.flags, str(obj), *objects, "-o", str(build.exe)], stdout=subprocess.PIPE,
@@ -279,6 +321,10 @@ def main() -> int:
 
     root = ROOT / ".cache" / "display-sim" / args.tag
     stage(sdk, root)
+    forgotten = forgotten_variables(root) if "lilygo" in flavours else ""
+    if forgotten:
+        sys.exit(f"run_sim.py: SquidDriver.cpp keeps {forgotten}: "
+                 f"put it back in {SIM / 'stubs/lilygo/SquidDriver.cpp'}")
     cxx = os.environ.get("CXX", "c++")
     builds = [Build(root, f, m == "single") for f in flavours for m in modes]
     started = time.monotonic()

@@ -316,8 +316,8 @@ python3 libs/display/FreeInkDisplay/test/host/run_sim.py
 ```
 
 The facade and the drivers of each firmware env (`c3`, `x4pro`, `x4c`, `picco`,
-`sticky`, `murphy`, `eego_a4`, `lilygo`), dual and single buffer, over models of
-every controller's planes and of the glass. After each call it checks that the
+`sticky`, `murphy`, `eego_a4`, `lilygo` with SQUID, `lilygo_lgfx` with LovyanGFX),
+dual and single buffer, over models of every controller's planes and of the glass. After each call it checks that the
 glass is the frame pushed, that a differential refresh diffs against what the
 glass shows, that `displayedFrame()` and a `restoreDisplayedFrame()` that says
 yes are that frame, and that an idle call forgets nothing. It runs hand cases

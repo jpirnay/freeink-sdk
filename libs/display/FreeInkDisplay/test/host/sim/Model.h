@@ -1,8 +1,9 @@
 // Display simulator (Witch Reader #1067): what a panel model and a board give the harness.
 //
 // Ground truth is the glass. A model consumes what the real driver sends (the recording EpdBus's writes; for the
-// T5S3, the calls into the LovyanGFX stand-in) and keeps the glass as the controller would leave it. At every
-// activation it appends a RefreshEvent that says what the refresh drove from. The harness (Sim.h) owns the checks.
+// T5S3, what the stand-ins for SQUID's engine or for LovyanGFX report) and keeps the glass as the controller would
+// leave it. At every activation it appends a RefreshEvent that says what the refresh drove from. The harness (Sim.h)
+// owns the checks.
 //
 // Conventions every model follows:
 //  - glass, 1 bpp, in the HOST frame's layout and sense: byte i of the frame buffer is byte i here, bit set = white.
@@ -67,16 +68,39 @@ struct RefreshEvent {
 
 // The command set a model's controller speaks: the protocol checker (Protocol.h) judges the writes by its sheet.
 enum class CommandSet {
-  None,       // no controller on the recorded bus (LovyanGFX drives the panel itself)
+  None,       // no controller on the recorded bus (the chip drives the panel: SQUID, LovyanGFX)
   Ssd1677,    // Solomon Systech SSD1677
   Ssd2677,    // Solomon Systech SSD2677: UltraChip-style command numbers, its own sheet
   UltraChip,  // UC8179c, UC8253c, UC8279 (no sheet at hand: judged as its UC8179c sibling)
+};
+
+// A panel without a controller, which the chip scans and powers itself (SQUID). The driver's own task goes on beside
+// the host: a refresh, the panel's rest after it, a power-up ahead of one. The harness lets it get further between the
+// host's calls (Sim.h, settle()), and a case can ask for a fault no controller has.
+class ChipDriven {
+ public:
+  virtual ~ChipDriven() = default;
+  virtual void step() = 0;    // the task gets to its next pause
+  virtual void finish() = 0;  // ... to the end of all it has to do
+  virtual void timePasses(unsigned long ms) = 0;
+  virtual bool working() const = 0;  // the task is at something
+  virtual bool powered() const = 0;  // the panel has its voltages
+  virtual int edges() const = 0;     // the background the last pass drove edges for: 0 white, 1 black, or -1
+  enum class Fault {
+    Scan,      // a refresh breaks off on the way
+    PowerOff,  // the supply does not take it
+    Start      // the panel's supply does not answer when the driver sets it up
+  };
+  virtual void fail(Fault what, int times) = 0;  // the next `times`; 0: none any more
+  // What the driver did that the panel or the chip does not take, since the last call.
+  virtual std::vector<std::string> takeBreaches() = 0;
 };
 
 class PanelModel {
  public:
   virtual ~PanelModel() = default;
   virtual const char* name() const = 0;
+  virtual ChipDriven* chipDriven() { return nullptr; }
   virtual CommandSet commandSet() const { return CommandSet::None; }
   // One completed bus write: a command and the data that followed it. Called in order, once per write.
   virtual void feed(const freeink::EpdBus::Write&) {}
@@ -203,6 +227,9 @@ class Board {
   bool hasRun = true;                   // false: an experimental board that has never run here
   // Before the facade is constructed: BoardConfig::ACTIVE, simRegisterRead, a fresh driver singleton.
   virtual void prepare() = 0;
+  // The chip wakes from deep sleep by starting over: a board whose driver keeps state begin() leaves alone puts it
+  // back.
+  virtual void restart() {}
   // Between construction and begin(): what main.cpp's panel selection does (setDisplayX3() ...).
   virtual void select(freeink::FreeInkDisplay&) {}
   virtual PanelModel& model() = 0;
