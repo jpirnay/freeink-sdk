@@ -105,6 +105,18 @@ std::vector<NamedSeq> handCases() {
       {"build-lend", "lendBuildStorage and back, a turn", {{K::PageFast, 1}, {K::BuildLend, 2}, {K::PageFast, 3}}},
       {"sleep-wake", "deep sleep and a wake, a turn", {{K::PageFast, 1}, {K::SleepWake, 0}, {K::PageFast, 2}}},
       {"gray-strips", "a gray pass sent in strips, a turn", {{K::PageFast, 1}, {K::GrayStrips, 0}, {K::PageFast, 2}}},
+      {"picture-turn",
+       "a page with a dithered picture and its gray, 2 turns",
+       {{K::PageFast, 1}, {K::PicturePage, 2}, {K::PageFast, 3}, {K::PageFast, 4}}},
+      {"picture-overlay",
+       "... an overlay over the picture, a second picture, a deferred turn",
+       {{K::PageFast, 1}, {K::PicturePage, 2}, {K::Overlay, 3}, {K::PicturePage, 4}, {K::PageFastDeferred, 5}}},
+      {"gray-no-cleanup",
+       "a page's gray with no cleanup after it, a turn",
+       {{K::PageFast, 1}, {K::GrayNoCleanup, 0}, {K::PageFast, 2}}},
+      {"picture-no-cleanup",
+       "a picture's gray with no cleanup after it, a turn",
+       {{K::PageFast, 1}, {K::GrayNoCleanup, 1}, {K::PageFast, 2}}},
       {"deferred-gray",
        "a gray pass abandoned before its first plane while a deferred turn paints (eae707ac), a turn",
        {{K::PageFast, 1}, {K::PageFastDeferred, 2}, {K::GrayAbortLsb, 0}, {K::PageFast, 3}}},
@@ -371,7 +383,8 @@ int main(int argc, char** argv) {
       // facade, so a wake in the middle of a lend or a pass is a sequence no host makes; the sleep-wake hand case runs
       // it on every board. It also cost the sanitizer build about 27 s of the CI run, as much as all the rest of T5.
       for (int k = 0; k < int(OpKind::Count); ++k)
-        if (OpKind(k) != K::PowerDownOn && OpKind(k) != K::SleepWake && probe.supported(OpKind(k)))
+        if (OpKind(k) != K::PowerDownOn && OpKind(k) != K::SleepWake && OpKind(k) != K::GrayNoCleanup &&
+            probe.supported(OpKind(k)))
           kinds.push_back(OpKind(k));
     }
     ++ran;

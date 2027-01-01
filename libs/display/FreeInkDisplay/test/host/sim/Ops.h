@@ -48,6 +48,8 @@ enum class OpKind : uint8_t {
   IdleCalls,            // I6: calls that change nothing, alone and inside a keep-lend
   SleepWake,            // deepSleep() (the models lose RAM), begin() as a wake does, the page redrawn, FAST. Hand cases
   PowerDownOn,          // every later refresh asks for the power-down. Hand cases and --power-down only
+  PicturePage,          // a page with a dithered picture, FAST, and its gray pass: gray on white dots as on black ones
+  GrayNoCleanup,        // GrayPass, or PicturePage with an odd arg, and no cleanup after it. Hand cases
   Count
 };
 inline const char* name(OpKind k) {
@@ -57,7 +59,7 @@ inline const char* name(OpKind k) {
       "OnePassGivenUp", "GrayFramePage",       "Overlay",      "OverlaySync",    "BorrowQuiet",      "BorrowDraw",
       "BorrowPushes",   "BorrowDuringRefresh", "LendKeep",     "LendKeepPushes", "LendKeepUnknown",  "LendWrite",
       "ReleaseSession", "ReleaseAll",          "BuildLend",    "SeedRed",        "InvertToggle",     "Resync",
-      "PowerOff",       "IdleCalls",           "SleepWake",    "PowerDownOn"};
+      "PowerOff",       "IdleCalls",           "SleepWake",    "PowerDownOn",    "PicturePage",      "GrayNoCleanup"};
   static_assert(sizeof(names) / sizeof(names[0]) == size_t(OpKind::Count), "one name per operation");
   return names[int(k)];
 }
@@ -107,9 +109,11 @@ class Runner {
   bool supported(OpKind k) {
     switch (k) {
       case OpKind::GrayPass:
+      case OpKind::PicturePage:
       case OpKind::GrayAbortLsb:
       case OpKind::GrayAbortMsb:
       case OpKind::GrayOverFrame:
+      case OpKind::GrayNoCleanup:
         return s.grayOverlaySupported();
       case OpKind::GrayStrips:
         return s.grayOverlaySupported() && s.d.supportsStripGrayscale();
@@ -172,6 +176,18 @@ class Runner {
         break;
       case OpKind::GrayPass:
         s.grayPassSequential(0);
+        break;
+      case OpKind::PicturePage:
+        picturePage(op.arg, true);
+        break;
+      case OpKind::GrayNoCleanup:
+        if (op.arg & 1) {
+          picturePage(op.arg, false);
+        } else if (s.shownKnown) {
+          Bytes lsb, msb;
+          s.grayPlanes(s.shown, lsb, msb);
+          s.grayPassWith(lsb, msb, 0, false);
+        }
         break;
       case OpKind::GrayAbortLsb:
         s.grayPassSequential(1);
@@ -293,6 +309,14 @@ class Runner {
     if (vouched) s.d.setSingleBufferFastDiff(false);
   }
 
+  void picturePage(uint8_t arg, bool cleanup) {
+    Bytes p = fresh(arg), lsb, msb;
+    s.grayPlanes(p, lsb, msb);
+    s.addPicture(p, lsb, msb, arg);
+    s.draw(p);
+    s.displayBuffer(Mode::Fast, "picture page");
+    s.grayPassWith(lsb, msb, 0, cleanup);
+  }
   void overlay(uint8_t arg, bool viaSync) {
     if (!s.shownKnown) return;
     if (viaSync) {
