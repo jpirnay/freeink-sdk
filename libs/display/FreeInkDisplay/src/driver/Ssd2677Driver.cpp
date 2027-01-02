@@ -4,6 +4,8 @@
 
 #if FREEINK_DEVICE_PICCO || FREEINK_DEVICE_STICKY
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -91,15 +93,69 @@ constexpr uint16_t LUT_LEN = 535;
 // EpdBus::waitRefreshComplete() gives it.
 constexpr unsigned long BUSY_ASSERT_MS = 20;
 
+// Spread four bits into the even positions.
+constexpr uint8_t kSpreadNibble[] = {0x00, 0x01, 0x04, 0x05, 0x10, 0x11, 0x14, 0x15,
+                                     0x40, 0x41, 0x44, 0x45, 0x50, 0x51, 0x54, 0x55};
+
+constexpr auto kSpreadByte = [] {
+  std::array<uint16_t, 256> table{};
+  for (size_t i = 0; i < table.size(); ++i) {
+    table[i] = (kSpreadNibble[i >> 4] << 8) | kSpreadNibble[i & 15];
+  }
+  return table;
+}();
+
 // 8 pixels of old + new -> two bytes of 2-bit pixels, old in the high bit,
 // MSB-first (stock FUN_422869b4).
-inline void packPixels(uint8_t oldByte, uint8_t newByte, uint8_t* out) {
-  // Spread four bits into the even positions. A 16-byte flash table replaces
-  // eight per-pixel shifts for every framebuffer byte, preserving wire order.
-  static constexpr uint8_t spread[] = {0x00, 0x01, 0x04, 0x05, 0x10, 0x11, 0x14, 0x15,
-                                       0x40, 0x41, 0x44, 0x45, 0x50, 0x51, 0x54, 0x55};
-  out[0] = static_cast<uint8_t>((spread[oldByte >> 4] << 1) | spread[newByte >> 4]);
-  out[1] = static_cast<uint8_t>((spread[oldByte & 15] << 1) | spread[newByte & 15]);
+inline __attribute__((always_inline)) void packPixels(uint8_t high, uint8_t low, uint8_t* out) {
+  const uint16_t pixels = (kSpreadByte[high] << 1) | kSpreadByte[low];
+  out[0] = static_cast<uint8_t>(pixels >> 8);
+  out[1] = static_cast<uint8_t>(pixels);
+}
+
+void packSpan(const uint8_t* hi, const uint8_t* lo, uint32_t count, uint8_t* out, bool exclusive) {
+  if (hi && lo && !exclusive) {
+    for (uint32_t i = 0; i < count; ++i) {
+      packPixels(hi[i], lo[i], out + 2 * i);
+    }
+    return;
+  }
+  // A null plane is all white (0xFF), stock's begin-time seed.
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint8_t low = lo ? lo[i] : 0xFF;
+    const uint8_t high = hi ? hi[i] : 0xFF;
+    packPixels(exclusive ? static_cast<uint8_t>(high & ~low) : high, low, out + 2 * i);
+  }
+}
+
+// The packed-pixel stream goes out in pieces of this size, from one buffer for every send path: use it under the bus
+// transaction. Arduino's SPI reads it as 32-bit words.
+alignas(uint32_t) uint8_t sendChunk[1024];
+constexpr uint32_t chunkPairs = sizeof(sendChunk) / 2;
+
+void appendPacked(EpdBus::Transaction& txn, uint32_t& filled, const uint8_t* hi, const uint8_t* lo, uint32_t size,
+                  bool exclusive = false) {
+  for (uint32_t offset = 0; offset < size;) {
+    const uint32_t count = std::min(size - offset, chunkPairs - filled);
+    packSpan(hi ? hi + offset : nullptr, lo ? lo + offset : nullptr, count, sendChunk + 2 * filled, exclusive);
+    offset += count;
+    filled += count;
+    if (filled == chunkPairs) {
+      txn.writeBytes(sendChunk, sizeof(sendChunk));
+      filled = 0;
+    }
+  }
+}
+
+void sendWhiteClear(EpdBus& bus, uint32_t planeSize) {
+  bus.cmd(CMD_DATA);
+  auto txn = bus.beginTxn();
+  memset(sendChunk, 0x55, sizeof(sendChunk));
+  for (uint32_t remaining = planeSize * 2; remaining != 0;) {
+    const uint32_t count = std::min<uint32_t>(remaining, sizeof(sendChunk));
+    txn.writeBytes(sendChunk, count);
+    remaining -= count;
+  }
 }
 
 // 6-bit LUT count: value bits 0..5 on byte bits 4,7,6,1,0,3, active-low.
@@ -109,9 +165,6 @@ inline int lutCount(uint8_t v) {
   for (int i = 0; i < 6; ++i) n |= ((~v >> bits[i]) & 1) << i;
   return n;
 }
-
-// The packed-pixel stream goes out in pieces of this size (sendPacked, sendRestCodes).
-uint8_t sendChunk[1024];
 
 }  // namespace
 
@@ -268,17 +321,23 @@ bool Ssd2677Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* 
     // (the sleep screen after a wake), not the white the old plane is seeded
     // with. Clean to white first, with every pixel taken as black so each one
     // gets the white drive; the paint below then starts from white.
-    memset(_old, 0x00, size);
-    sendPacked(bus, _old, nullptr);
+    settle(bus);
+    sendWhiteClear(bus, size);
     refreshWith(bus, lut_picco_se0400_full, true);
     memset(_old, 0xFF, size);
   }
   _glassUnknown = false;
   bool redraw = reading;
   if (mode == RefreshMode::Fast && !redraw && _old) {
+    constexpr uint32_t scanBlockBytes = 256;
+    const uint32_t redrawThreshold = size / 8;
     uint32_t changed = 0;
-    for (uint32_t i = 0; i < size; ++i) changed += _old[i] != fb[i];
-    redraw = changed > size / 8;
+    // Check once per block so sparse updates keep a simple inner loop.
+    for (uint32_t i = 0; i < size && changed <= redrawThreshold;) {
+      const uint32_t end = i + std::min(scanBlockBytes, size - i);
+      for (; i < end; ++i) changed += _old[i] != fb[i];
+    }
+    redraw = changed > redrawThreshold;
   }
   // Undriven blacks fade: on a dark background erased white text shows as deeper
   // black, and in UI dither old dots show through. Drive every black pixel as
@@ -310,28 +369,17 @@ void Ssd2677Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
 void Ssd2677Driver::sendPacked(EpdBus& bus, const uint8_t* hi, const uint8_t* lo, bool exclusive) {
   settle(bus);
   const PanelGeometry g = geometry();
-  auto& chunk = sendChunk;
-  // The Sticky panel scans rows bottom-to-top relative to the framebuffer
-  // (stock mirrors in software); the Picco takes them in order.
-  const bool reversed = isSticky();
+  // The Picco reads the frame in one span. The Sticky panel scans rows bottom-to-top relative to the framebuffer
+  // (stock mirrors in software), so its rows go one at a time, the bottom one first.
+  const uint32_t spanSize = isSticky() ? g.widthBytes : g.bufferSize;
   bus.cmd(CMD_DATA);
   auto txn = bus.beginTxn();
-  uint16_t n = 0;
-  for (uint16_t r = 0; r < g.height; ++r) {
-    const uint32_t row = static_cast<uint32_t>(reversed ? g.height - 1 - r : r) * g.widthBytes;
-    for (uint16_t xb = 0; xb < g.widthBytes; ++xb) {
-      // A null plane is all white (0xFF), stock's begin-time seed.
-      const uint8_t low = lo ? lo[row + xb] : 0xFF;
-      const uint8_t high = hi ? hi[row + xb] : 0xFF;
-      packPixels(exclusive ? static_cast<uint8_t>(high & ~low) : high, low, &chunk[n]);
-      n += 2;
-      if (n == sizeof(sendChunk)) {
-        txn.writeBytes(chunk, n);
-        n = 0;
-      }
-    }
+  uint32_t filled = 0;
+  for (uint32_t end = g.bufferSize; end != 0; end -= spanSize) {
+    const uint32_t offset = end - spanSize;
+    appendPacked(txn, filled, hi ? hi + offset : nullptr, lo ? lo + offset : nullptr, spanSize, exclusive);
   }
-  if (n) txn.writeBytes(chunk, n);
+  if (filled) txn.writeBytes(sendChunk, 2 * filled);
 }
 
 void Ssd2677Driver::powerOffBetweenFrames(EpdBus& bus) {
@@ -816,28 +864,39 @@ bool Ssd2677Driver::displayRetainedGrayscaleOverlay(EpdBus& bus, const uint8_t* 
     return false;
   // Resend the image planes with the rectangle's pixels taken from fb (black 00, white 11).
   powerOn(bus);
-  bus.cmd(CMD_DATA);
-  {
-    auto& chunk = sendChunk;  // the send paths' shared buffer, not a second 1 KB of its own
+  if (!fb) {
+    sendPacked(bus, _old, _lsb);
+  } else {
+    const uint16_t lastPixel = x + w - 1;
+    const uint16_t firstByte = x / 8;
+    const uint16_t lastByte = lastPixel / 8;
+    const uint8_t firstMask = 0xFF >> (x % 8);
+    const uint8_t lastMask = 0xFF << (7 - lastPixel % 8);
+    bus.cmd(CMD_DATA);
     auto txn = bus.beginTxn();
-    uint16_t n = 0;
-    for (uint32_t i = 0; i < g.bufferSize; ++i) {
-      uint8_t mask = 0;
-      const uint16_t row = i / g.widthBytes;
-      if (fb && row >= y && row < y + h) {
-        const uint16_t column = (i % g.widthBytes) * 8;
-        for (uint8_t bit = 0; bit < 8; ++bit)
-          if (column + bit >= x && column + bit < x + w) mask |= 0x80 >> bit;
+    uint32_t filled = 0;
+    const auto appendEdge = [&](uint32_t i, uint8_t mask) {
+      const uint8_t bw = fb[i] & mask;
+      const uint8_t hi = (_old[i] & ~mask) | bw;
+      const uint8_t lo = (_lsb[i] & ~mask) | bw;
+      appendPacked(txn, filled, &hi, &lo, 1);
+    };
+    uint32_t offset = 0;
+    for (uint32_t row = y; row < static_cast<uint32_t>(y) + h; ++row) {
+      const uint32_t first = row * g.widthBytes + firstByte;
+      const uint32_t last = row * g.widthBytes + lastByte;
+      appendPacked(txn, filled, _old + offset, _lsb + offset, first - offset);
+      if (first == last) {
+        appendEdge(first, firstMask & lastMask);
+      } else {
+        appendEdge(first, firstMask);
+        appendPacked(txn, filled, fb + first + 1, fb + first + 1, last - first - 1);
+        appendEdge(last, lastMask);
       }
-      const uint8_t bw = fb ? fb[i] & mask : 0;
-      packPixels((_old[i] & ~mask) | bw, (_lsb[i] & ~mask) | bw, &chunk[n]);
-      n += 2;
-      if (n == sizeof(chunk)) {
-        txn.writeBytes(chunk, n);
-        n = 0;
-      }
+      offset = last + 1;
     }
-    if (n) txn.writeBytes(chunk, n);
+    appendPacked(txn, filled, _old + offset, _lsb + offset, g.bufferSize - offset);
+    if (filled) txn.writeBytes(sendChunk, 2 * filled);
   }
   refreshWith(bus, lut_picco_se0400_image, true);
   return true;
