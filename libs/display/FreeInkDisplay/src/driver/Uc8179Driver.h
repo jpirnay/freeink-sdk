@@ -148,6 +148,10 @@ class Uc8179Driver : public PanelDriver {
  private:
   void initController(EpdBus& bus);
   void startBwRefresh(EpdBus& bus, bool fast);
+  // VCOM_DC (0x82), sent right before a refresh: a controller reset puts it back, and so does a power-on on some
+  // UltraChip parts (Free-Ink #329). Without it an X4 Classic kept clear traces of earlier pages after a few fast
+  // turns (2027-01-02). Only on the S3 boards' panel; direct gray and the 16-level passes bring their own registers.
+  void writeVcomDc(EpdBus& bus, uint8_t value);
   // One activation with external tables: `red` to DTM1, `bw` to DTM2, the five 42-byte tables for 0x20..0x24, then
   // `registers` (records of command, length, bytes), which win over the tables' setup. After register writes the
   // controller is reset and initialised again. The lab frame and the 16-level passes run through it.
