@@ -63,10 +63,16 @@ constexpr uint8_t CMD_RESOLUTION = 0x61;          // TRES
 constexpr uint8_t CMD_GATE_SOURCE_START = 0x65;   // GSST (4 data bytes)
 constexpr uint8_t CMD_CCSET = 0xE0;               // CCSET: D1 TSFIX (use TSSET), D0 CCEN (p. 38)
 constexpr uint8_t CMD_GATE_SCAN = 0xE1;           // not in the UC8179c command table (p. 11); stock sends it
+constexpr uint8_t CMD_VCOM_DC = 0x82;             // VDCS
 constexpr uint8_t CMD_POWER_SAVE = 0xE3;          // PWS (VCOM/source line periods)
 constexpr uint8_t CMD_TSSET = 0xE5;               // TSSET: forced temperature, picks the OTP range (p. 39, p. 48)
 
 constexpr uint8_t CDI_INTERVAL = 0x07;  // CDI byte1, constant
+
+// VCOM_DC of stock firmware 26120701 on the X4 Pro and X4 Classic: -1.10 V, and -0.30 V for an ordinary one-pass text
+// page. Both values and the lower one for text pages follow Free-Ink #258 (Justin Mitchell).
+constexpr uint8_t VCOM_DC = 0x14;
+constexpr uint8_t VCOM_DC_TEXT = 0x04;
 constexpr uint8_t PLL_40_HZ = 0x05;
 constexpr uint8_t PLL_50_HZ = 0x06;
 
@@ -492,6 +498,7 @@ void Uc8179Driver::startBwRefresh(EpdBus& bus, bool fast) {
     _isScreenOn = true;
   }
 
+  writeVcomDc(bus, VCOM_DC);
   if (fast) bus.cmd(CMD_PARTIAL_IN);  // PTIN — whole-panel partial (no 0x90 window)
   bus.cmd(CMD_DISPLAY_REFRESH);
   // Confirm the waveform started (BUSY dropped) before returning, so
@@ -582,6 +589,12 @@ void Uc8179Driver::powerOffBetweenFrames(EpdBus& bus) {
   _isScreenOn = false;
 }
 
+void Uc8179Driver::writeVcomDc(EpdBus& bus, const uint8_t value) {
+  if (!isXteinkS3Panel()) return;
+  bus.cmd(CMD_VCOM_DC);
+  bus.data(value);
+}
+
 void Uc8179Driver::beginPowerOn(EpdBus& bus) {
   if (_isScreenOn || _pendingRefresh) return;
   // The refresh's first write waits for the power-on (EpdBus::settle); its register writes then go to a powered
@@ -655,6 +668,7 @@ bool Uc8179Driver::startGrayscalePrecondition(EpdBus& bus) {
     bus.waitBusy(" 8179_gray_pre_PON");
     _isScreenOn = true;
   }
+  writeVcomDc(bus, VCOM_DC);
   bus.cmd(CMD_DISPLAY_REFRESH);
   return true;
 }
@@ -845,6 +859,7 @@ void Uc8179Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
     bus.waitBusy(" 8179_gray_PON");
     _isScreenOn = true;
   }
+  writeVcomDc(bus, VCOM_DC);
   bus.cmd(CMD_DISPLAY_REFRESH);
   bus.waitBusy(" 8179_gray_split_DRF");
   if (slowerImageWaveform) {
@@ -953,6 +968,7 @@ bool Uc8179Driver::startTextFrame(EpdBus& bus, const bool turnOff) {
     bus.waitBusy(" 8179_text_PON");
     _isScreenOn = true;
   }
+  writeVcomDc(bus, VCOM_DC_TEXT);
   bus.cmd(CMD_DISPLAY_REFRESH);
   _textAa.finish(20, -1, -1, -22);
   _pendingTextFrame = true;

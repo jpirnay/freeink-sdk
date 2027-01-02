@@ -237,6 +237,63 @@ static void testUc8179IdlePowerOff() {
   d.displayFinish(bus, b.data());
 }
 
+// VCOM_DC goes out before every refresh, after the power-on, on the X4 Pro and the X4 Classic: stock's 0x14, and 0x04
+// for a one-pass text page. Another board with this controller keeps its panel's own value.
+static void testUc8179VcomDc() {
+  const auto board = BoardConfig::ACTIVE.board;
+  const auto b = frame(8);
+  const Bytes none(48000, 0);
+  for (auto it : {BoardConfig::Board::XteinkX4Pro, BoardConfig::Board::XteinkX4Classic, BoardConfig::Board::XteinkX4}) {
+    BoardConfig::ACTIVE.board = it;
+    const bool written = it != BoardConfig::Board::XteinkX4;
+    EpdBus bus;
+    Uc8179Driver d;
+    d.begin(bus);
+    bus.clear();
+    // The value each refresh since the last look ran with, 0x100 for one that was sent none since the one before it.
+    const auto values = [&] {
+      std::vector<unsigned> seen;
+      unsigned value = 0x100;
+      for (const auto& w : bus.writes) {
+        if (w.command == 0x82) value = w.bytes.at(0);
+        if (w.command == 0x04) value = 0x100;  // a power-on may reload the controller's default
+        if (w.command == 0x12) seen.push_back(value), value = 0x100;
+      }
+      bus.clear();
+      return seen;
+    };
+    const unsigned page = written ? 0x14 : 0x100;
+    for (auto mode : {RefreshMode::Full, RefreshMode::Half, RefreshMode::Fast}) {
+      d.display(bus, b.data(), nullptr, mode, false);
+      assert(values() == std::vector<unsigned>{page});
+    }
+    d.powerOffBetweenFrames(bus);
+    d.beginPowerOn(bus);
+    d.display(bus, b.data(), nullptr, RefreshMode::Fast, false);
+    assert(values() == std::vector<unsigned>{page});
+    // Two-pass gray, then the fast page after it, which runs the vendor's transition table.
+    d.copyGrayscaleLsb(bus, none.data());
+    d.copyGrayscaleMsb(bus, none.data());
+    d.displayGray(bus, b.data(), false, nullptr, false);
+    d.display(bus, b.data(), nullptr, RefreshMode::Fast, false);
+    const auto gray = values();
+    assert(gray.size() == 2 && gray[0] == page && gray[1] == page);
+    if (!written) continue;
+    d.setOnePassText(true);
+    const auto text = [&](RefreshMode mode) {
+      d.copyGrayscaleLsb(bus, none.data());
+      d.copyGrayscaleMsb(bus, none.data());
+      d.displayGrayFrame(bus, b.data(), mode, false);
+      return values();
+    };
+    assert(text(RefreshMode::Fast) == std::vector<unsigned>{0x04});
+    assert((text(RefreshMode::Half) == std::vector<unsigned>{0x14, 0x04}));  // the clean page, then its gray
+    d.display(bus, b.data(), nullptr, RefreshMode::Fast, false);
+    assert(values() == std::vector<unsigned>{0x14});
+  }
+  BoardConfig::ACTIVE.board = board;
+}
+
 // The SSD1677's power-off between frames on the C3 X4 and the X4 Pro: 0x22 = 0x03, and the next FAST's own sequence
 // (0xFC) brings clock and analog back up. It stays a FAST, not the HALF (0xD7).
 static void testSsd1677IdlePowerOff() {
@@ -3901,6 +3958,7 @@ int main(int argc, char** argv) {
   testSsd();
   testEarlyPowerOn();
   testUc8179IdlePowerOff();
+  testUc8179VcomDc();
   testSsd1677IdlePowerOff();
   testAsyncFrame<Uc8179Driver>();
   testAsyncFrame<Uc8279X4Driver>();
