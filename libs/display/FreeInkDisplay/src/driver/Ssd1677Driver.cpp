@@ -183,6 +183,26 @@ static const Ssd1677Config& ssd1677StickyTextConfig() {
   return cfg;
 }
 
+#if FREEINK_DEVICE_WS397
+// Waveshare ESP32-S3-ePaper-3.97. Bring-up is byte-identical to the Sticky's, so
+// it starts from that config and adds the vendor's fast clean: EPD_3IN97_Init_Fast
+// writes 0x1A = 0x6A and EPD_3IN97_TurnOnDisplay_Fast activates 0x22 = 0xD7, a
+// ~1.5 s full-panel clean against 0xF7's ~2.1 s. 0xD7 leaves the load-temperature
+// bit clear, so the 0x1A byte written just before it is what selects the OTP
+// waveform — under 0xF7 (bit5 set) the sensor read overwrites it and the write is
+// a no-op. FULL keeps 0xF7 for the manual "clean the panel" refresh.
+static const Ssd1677Config& ssd1677Ws397Config() {
+  static const Ssd1677Config cfg = [] {
+    Ssd1677Config c = ssd1677StickyConfig();
+    c.halfSeqOverride = 0xD7;
+    c.halfRefreshTemp = 0x6A;
+    c.grayPowerDownAfter = true;
+    return c;
+  }();
+  return cfg;
+}
+#endif
+
 #if FREEINK_DEVICE_METALIO_EINK4
 // GDEM0397T81 settings from metalio-hw-test. B/W refreshes use its OTP waveforms
 // via the vendor 0x22 sequence values; the vendor's separately supplied partial
@@ -193,10 +213,15 @@ static const Ssd1677Config& ssd1677StickyTextConfig() {
 // Ssd1677Luts.h). borderWaveformGray matches the X4's 0xC0 written alongside
 // that LUT.
 static const Ssd1677Config& ssd1677MetalioConfig() {
-  static const Ssd1677Config cfg = {
-      {0xAE, 0xC7, 0xC3, 0xC0, 0x80}, 0x02, 0x01, 0x6A, lut_grayscale_metalio,
-      0xF7, 0xFC, 0xD7, 0x01, 0x80, 0x01, 0xC0, false, true, true, true, true, true,
-      lut_factory_quality_metalio, lut_fast_metalio, nullptr, nullptr, true};
+  static const Ssd1677Config cfg = [] {
+    Ssd1677Config c = {
+        {0xAE, 0xC7, 0xC3, 0xC0, 0x80}, 0x02, 0x01, 0x6A, lut_grayscale_metalio,
+        0xF7, 0xFC, 0xD7, 0x01, 0x80, 0x01, 0xC0, false, true, true, true, true, true,
+        lut_factory_quality_metalio, lut_fast_metalio};
+    c.fullFromPrevious = true;
+    c.textAaLut = lut_metalio_text;
+    return c;
+  }();
   return cfg;
 }
 #endif
@@ -1428,7 +1453,7 @@ void Ssd1677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
     bus.cmd(CMD_MASTER_ACTIVATION);
     bus.waitRefreshComplete("factory_gray");
     _isScreenOn = true;
-    if (turnOff) powerOffController(bus, 200, /*wait=*/false);
+    if (turnOff || _cfg.grayPowerDownAfter) powerOffController(bus, 200, /*wait=*/false);
     _needsGrayClear = true;  // restoring RAM alone cannot restore B/W ink
   } else {
     // Settled rails before the gray waveform (no-op where the panel is already
@@ -1436,7 +1461,8 @@ void Ssd1677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
     // sequence (its enable bits are a no-op on already-up rails).
     if (_cfg.grayPowerUpFirst) powerOn(bus);
     // Sticky AA follows the caller's power policy on either board.
-    refresh(bus, RefreshMode::Fast, turnOff || (_cfg.piccoWaveforms && selectedLut != lut_grayscale_sticky));
+    refresh(bus, RefreshMode::Fast,
+            turnOff || _cfg.grayPowerDownAfter || (_cfg.piccoWaveforms && selectedLut != lut_grayscale_sticky));
   }
 
   setCustomLut(bus, false, nullptr);
@@ -1759,11 +1785,14 @@ static const Ssd1677Config& ssd1677ActiveConfig() {
     case BoardConfig::Board::MetalioEInk4: return ssd1677MetalioConfig();
 #endif
     case BoardConfig::Board::Sticky: return ssd1677StickyTextConfig();
-    // Waveshare ESP32-S3-ePaper-3.97: the vendor driver's bring-up is byte-identical
-    // to Seeed's (booster AE C7 C3 C0 80, border 0x01, 0x22 = F7 full / FF partial /
-    // D7 fast), so it runs the same config. Grayscale LUT is Sticky's — same panel
+    // Waveshare ESP32-S3-ePaper-3.97: Sticky's config plus the vendor's 0xD7/0x6A
+    // fast clean (see ssd1677Ws397Config). Grayscale LUT is Sticky's — same panel
     // class, but tune here if a unit shows banding.
+#if FREEINK_DEVICE_WS397
+    case BoardConfig::Board::WsEpaper397: return ssd1677Ws397Config();
+#else
     case BoardConfig::Board::WsEpaper397: return ssd1677StickyConfig();
+#endif
 #if FREEINK_DEVICE_PICCO
     // Onyx Picco / BOOX Tiles: per-panel config picked from the panel's user ID
     // (see ssd1677PiccoConfig).

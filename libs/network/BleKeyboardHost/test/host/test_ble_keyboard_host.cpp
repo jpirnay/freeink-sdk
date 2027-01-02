@@ -186,7 +186,8 @@ void testDisconnectIsNotUndoneByAutoReconnect() {
   CHECK(!host().isConnected());
   fakeble::advanceMillis(5000);
   host().poll();
-  CHECK(waitConnected());  // not isConnecting() first: the attempt may be over already
+  CHECK(waitConnected());
+  CHECK(fakeble::connectCalls() == 3);
 
   // Bluetooth off and on again also re-arms it.
   host().disconnect();
@@ -195,7 +196,8 @@ void testDisconnectIsNotUndoneByAutoReconnect() {
   CHECK(!host().isConnected());
   fakeble::advanceMillis(5000);
   host().poll();
-  CHECK(waitConnected());  // not isConnecting() first: the attempt may be over already
+  CHECK(waitConnected());
+  CHECK(fakeble::connectCalls() == 4);
 }
 
 // Remotes that stream a held key send the same keyboard report again while the
@@ -356,11 +358,15 @@ void testScanStopsOnTheHostTaskAndGivesItsEventBack() {
   host().stopScan();
   CHECK(!host().isScanning());
   CHECK(fakeble::scanStopsOnHostTask() == 1);
-  CHECK(fakeble::eventsOutstanding() == 0);
+  CHECK(fakeble::eventsOutstanding() == 1);  // reused until teardown
   host().startScan(5000);
   CHECK(fakeble::connectTo(kRemote));
   host().startScan(5000);
-  host().end();
+  fakeble::delayNextHostEvent();
+  CHECK(!host().end(1));  // pending event must survive teardown timeout
+  CHECK(fakeble::eventsOutstanding() == 1);
+  fakeble::runDelayedHostEvent();
+  CHECK(host().end());
   CHECK(fakeble::scanStopsOffHostTask() == 0);
   CHECK(fakeble::scanStopsOnHostTask() >= 3);
   CHECK(fakeble::eventsOutstandingAtLastDeinit() == 0);

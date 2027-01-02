@@ -12,7 +12,7 @@ with tempfile.TemporaryDirectory(prefix="uc8279c-a4-test-") as directory:
     root = Path(directory)
     for folder in ("driver", "bus", "lut"):
         (root / folder).mkdir()
-    for name in ("Uc8279cA4Driver.cpp", "Uc8279cA4Driver.h", "PanelDriver.h", "UcVcom.h"):
+    for name in ("Uc8279cA4Driver.cpp", "Uc8279cA4Driver.h", "PanelDriver.h", "UcVcom.h", "UcVcom.cpp"):
         shutil.copy2(SOURCE / "driver" / name, root / "driver" / name)
     shutil.copy2(SOURCE / "lut/Uc8279cA4Luts.h", root / "lut/Uc8279cA4Luts.h")
     shutil.copy2(SOURCE.parent / "include/GrayscaleCapabilities.h", root / "GrayscaleCapabilities.h")
@@ -42,6 +42,8 @@ inline struct { unsigned short displayWidth=768, displayHeight=552; unsigned dis
 #include <cstdint>
 #include <cstddef>
 #include <vector>
+#include <Arduino.h>
+#include <cassert>
 namespace freeink {
 enum class BusyPolarity { ActiveLow };
 class EpdBus {
@@ -85,7 +87,21 @@ public:
   }
   unsigned noWaits=0;
   void cmdNoWait(uint8_t c, const char* =nullptr, uint16_t =0) { cmd(c); ++noWaits; }
-  void waitBusy(const char*) { ++busyWaits; if(!stuck) busyPolls=0; }
+  void waitBusy(const char*) { ++busyWaits; fakeMillis()+=duration; if(!stuck) busyPolls=0; }
+  // The VCOM measurement: how its wait ends and after how long, and what the controller then reads back.
+  enum class WaitResult { Complete, Missing, Stuck };
+  WaitResult result=WaitResult::Complete;
+  unsigned duration=0, reads=0;
+  uint8_t sample=0;
+  WaitResult waitActiveLow(const char*, uint16_t missing, uint16_t) {
+    fakeMillis()+=result==WaitResult::Missing ? missing : duration;
+    return result;
+  }
+  void readHalfDuplex(uint8_t c, uint8_t* p, size_t n) {
+    assert(command==0x80 && c==0x81 && n==1);
+    ++reads;
+    *p=sample;
+  }
   // BUSY reads asserted for this many polls after each refresh command; 0: it never comes. With `stuck` it never ends.
   unsigned busyPollsPerRefresh=2, busyWaits=0;
   bool stuck=false;
@@ -119,9 +135,8 @@ inline void* heap_caps_malloc(size_t n, int) {
     (root / "UcVcomFake.cpp").write_text("""#include "driver/UcVcom.h"
 namespace freeink {
 unsigned vcomRecords = 0;
-uint8_t ucMeasuredVcomDc(EpdBus&, uint8_t) { return 0x3c; }
 uint8_t ucVcomFromHistory(uint8_t) { return 0x3c; }
-bool ucRecordVcomReading(EpdBus&) { ++vcomRecords; return true; }
+bool ucRecordVcomReading(EpdBus&, ucvcom::Window) { ++vcomRecords; return true; }
 bool ucVcomWantsReading() { return vcomRecords < 3; }
 }
 """)
@@ -131,3 +146,7 @@ bool ucVcomWantsReading() { return vcomRecords < 3; }
                     str(root / "driver/Uc8279cA4Driver.cpp"), str(root / "UcVcomFake.cpp"), "-o", str(exe)], check=True)
     for failed_buffer in (1, 2):
         subprocess.run([str(exe), str(failed_buffer)], check=True)
+    shutil.copy2(HERE / "a4_nvs.h", root / "nvs.h")
+    subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-I"+str(root),
+                    str(HERE / "test_a4_vcom.cpp"), str(root / "driver/UcVcom.cpp"), "-o", str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)

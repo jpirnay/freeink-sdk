@@ -61,6 +61,7 @@ inline unsigned rootSyncs = 0, volumeEnds = 0;
 inline std::vector<std::pair<std::string, std::string>> renameFailures;
 inline std::vector<std::string> removeFailures;
 inline bool cardBeginFails = false, volumeBeginFails = false;
+inline unsigned cardBeginCalls = 0, cardBeginFailAttempts = 0;
 inline uint8_t cardErrorCode = 0;
 inline bool blockReadFails = false;
 // A directory tree for removeDir(), outside filesMode: each directory lists its entries in order, keyed by its path
@@ -252,7 +253,14 @@ class SdFat : public FsVolume {
   bool begin(uint8_t, uint32_t) { return true; }
   // The fork's prepareForSleep() ends the card session with sd.end(); FsVolume::end() alone counts volumeEnds.
   void end() {}
-  bool cardBegin(SdSpiConfig) { return !fakeSd::cardBeginFails; }
+  bool cardBegin(SdSpiConfig) {
+    ++fakeSd::cardBeginCalls;
+    if (fakeSd::cardBeginFailAttempts > 0) {
+      --fakeSd::cardBeginFailAttempts;
+      return false;
+    }
+    return !fakeSd::cardBeginFails;
+  }
   bool volumeBegin() { return !fakeSd::volumeBeginFails; }
   int sdErrorCode() const { return fakeSd::cardErrorCode; }
   int sdErrorData() const { return 0; }

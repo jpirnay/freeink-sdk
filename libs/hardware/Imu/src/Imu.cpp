@@ -90,12 +90,6 @@ constexpr uint8_t SC7_100HZ = 0x57;  // XYZ on, LPen off
 constexpr uint8_t SC7_DIG_CTRL = 0x57;
 constexpr Sensitivity SC7_MG_PER_RAW_LSB = {125, 2048};  // section 13.13: 0x4000 = 1 g at ±2 g
 
-// Paper Mono is the only stock profile with a BMI270. Custom board builds can
-// opt in; other IMU builds discard the upload code and its 8 KiB configuration.
-#ifndef FREEINK_IMU_BMI270
-#define FREEINK_IMU_BMI270 FREEINK_DEVICE_PAPERMONO
-#endif
-
 // BMI270 register map (datasheet BST-BMI270-DS000; Bosch BMI270_SensorAPI
 // bmi2_defs.h). SDO selects 0x68 / 0x69.
 constexpr uint8_t BMI270_REG_CHIP_ID = 0x00;

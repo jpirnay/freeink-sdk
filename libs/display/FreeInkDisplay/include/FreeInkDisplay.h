@@ -171,6 +171,9 @@ class FreeInkDisplay {
   // for a driver with a third behaviour. What each does is panel-defined (see
   // PanelDriver::displayGray16Image).
   bool displayGray16Image(const uint8_t* levels, RefreshMode mode = HALF_REFRESH, bool turnOffScreen = true);
+  // The same, left running like displayBufferAsync() where the driver can: the next waitRefreshComplete() or display
+  // call waits it out. The driver has taken `levels` over when this returns.
+  bool displayGray16ImageAsync(const uint8_t* levels, RefreshMode mode = HALF_REFRESH, bool turnOffScreen = true);
   // Carry a 16-level image's owed drive across deep sleep (PanelDriver::exportGray16State): export before sleeping,
   // import at any time after begin(), and the next display call gives the drive back.
   size_t gray16StateSize() const;
@@ -229,6 +232,9 @@ class FreeInkDisplay {
   // (PanelDriver::startNextWaveform()), and returns true; poll refreshBusy() again then. It sends planes, so a host
   // that polls without its bus lock takes the lock for this call. The finish is still owed either way.
   bool startNextWaveform();
+  // Live hardware BUSY pin state (true while any refresh waveform is active,
+  // including inside a synchronous setRefreshIdleHook() callback).
+  bool isRefreshBusy() const;
   // Block until a pending refresh completes (no-op when none is): the async
   // window drains via the ISR edge wait (finishDisplayAsync), a trigger/complete
   // split via syncPendingAsync's displayFinish path.
@@ -273,6 +279,14 @@ class FreeInkDisplay {
   bool asyncRefreshHoldsFrameBuffer() const { return _panelSel == PanelSel::X3; }
   // See PanelDriver::ghostsUnderFastRefresh(). False before begin().
   bool ghostsUnderFastRefresh() const;
+
+  // True when the driver can defer and redraw-safe storage is available or
+  // can be allocated in PSRAM. Allocation can still fail at submission.
+#if defined(EINK_DISPLAY_SINGLE_BUFFER_MODE) && !FREEINK_FB_PSRAM
+  constexpr bool supportsAsyncShadowRefresh() const { return false; }
+#else
+  bool supportsAsyncShadowRefresh() const;
+#endif
 
   // End-of-frame idle power policy, for the drivers that implement it (Picco's
   // SSD2677, the SSD1677, the Murphy's UC8253); a no-op on the others. Call
@@ -396,7 +410,7 @@ class FreeInkDisplay {
   bool isX3Mode() const { return _panelSel == PanelSel::X3; }
 
   // EXPERIMENTAL: Windowed update - display only a rectangular region. An empty rectangle, or one that leaves the
-  // panel, does nothing.
+  // panel, does nothing. Keep the rest of the framebuffer unchanged: a driver may scan the full panel.
   void displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool turnOffScreen = false);
   // Replace the rectangle with B/W framebuffer pixels while retaining the grayscale outside it.
   // Returns false without repainting when the driver cannot preserve the visible frame.
@@ -473,6 +487,8 @@ class FreeInkDisplay {
   void requestResync(uint8_t settlePasses = 0);
   // True asks overlay passes for every gray level (see PanelDriver::setOverlayFullTone).
   void setOverlayFullTone(bool fullTone);
+  // Single-tone text darkness hint (0 = Normal, 1 = Dark, 2 = Darker; see PanelDriver::setTextDarkness).
+  void setTextDarkness(uint8_t level);
   // One-shot work to run while the next display call's page-turn waveform
   // drives the panel; it lasts for that one call. It must not touch the
   // display or write its frame buffer, and runs with the caller's locks held
@@ -483,6 +499,15 @@ class FreeInkDisplay {
   // After begin(): the caller vouches that the controller already holds the frame on the panel, so the first refresh
   // need not be a clean one. begin() does not put one there: write it first (cleanupGrayscaleBuffers()).
   void skipInitialResync();
+  // Restore the controller's baseline from the current framebuffer (which
+  // already matches the visible Quick Resume frame on the glass) without
+  // refreshing the panel. Returns true when a differential first paint is safe.
+  // Only for glass that shows a pure black and white frame: any gray on it is
+  // recorded as white or black, then held, so it stays on the next page.
+  bool restoreVisibleFrame();
+  // The glass shows this B/W frame, e.g. an image left on the panel before a
+  // reboot (see PanelDriver::setGlassFrame).
+  void setGlassFrame(const uint8_t* bwBuffer);
   void beginDisplayWork();
   void abortPostRefresh();
   bool postRefreshAborted() const;
@@ -492,7 +517,10 @@ class FreeInkDisplay {
   bool displayCommitted() const;
   void runMaintenance();
   bool hasPendingMaintenance() const;
+  bool needsControllerIdle() const;
   void controllerIdle();
+  // Free-Ink main's name for beginPowerOn().
+  void preparePowerOn() { beginPowerOn(); }
 
   // debug function
   void grayscaleRevert();

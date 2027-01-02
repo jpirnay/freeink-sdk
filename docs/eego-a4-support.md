@@ -166,22 +166,26 @@ Build with `-DFREEINK_DEVICE_EEGO_A4=1`; see the `eego_a4` environment in
   external Full/Fast/Gray LUTs, bottom-up scan, and padding to 600 panel RAM rows.
 - `InputManager` uploads the GSLX680 firmware and maps samples linearly to
   panel-native coordinates in `pollGslx680`; the profile's raw range trims the result.
-- `BatteryMonitor` probes the CW2015 once. When it answers, a sleeping gauge is
+- `BatteryMonitor` probes the CW2015 once on legacy boards. On switched boards,
+  it retries a missed probe on the next battery check after five seconds. When it answers, a sleeping gauge is
   woken and the 64-byte BATINFO battery profile is compared with the stock
   3.7 V 2000 mAh profile; an empty or different profile is uploaded (profile
   bytes, CONFIG update flag, MODE power-on reset) and read back. Voltage is
   VCELL × 305 µV; the percentage is the gauge SOC rounded, plus one, capped at
   100, matching the stock battery icon. Samples outside 2500–4500 mV or above
-  100% are rejected. When the gauge does not answer, the ADC pin is used.
+  100% are rejected. Only legacy units fall back to the GPIO10 battery ADC.
   Charging comes from GPIO 11; the gauge cannot observe it.
   GPIO6 depends on the unit. On units whose CW2015 answers, it is the SD
   card's active-low power enable, as stock V1.0.3 drives it; held HIGH, the
   card does not answer. On a tested unlit unit without the gauge, the GPIO10
   ADC reads the battery only with GPIO6 HIGH (a 40-minute trace showed about
-  4.12 to 4.08 V). Before mounting the card, `SDCardManager` checks for the
-  gauge at 0x62: if it answers, GPIO6 becomes the SD power enable and display
-  initialization leaves it alone; otherwise display initialization drives it
-  HIGH. The profile describes the gauge-less case.
+  4.12 to 4.08 V). Before mounting the card, `SDCardManager` probes 0x62 up
+  to five times, 2 ms apart. A response selects active-low SD power. If the
+  gauge is silent, the SDK honors stock V1.1.7's saved NVS byte
+  `a4_hardware/power_profile` (2 keeps active-low SD power and disables ADC
+  fallback, 1 selects legacy GPIO6 HIGH). Missing or unknown values use the
+  legacy default. The SDK leaves this key untouched. The three buttons use
+  digital GPIO5, GPIO7 and GPIO8 on both profiles.
 - `FrontlightManager` probes the optional LM3630A through
   `BoardProfile::i2cFrontlight`. The profile's PWM frontlight field is `NO_FRONTLIGHT`.
   The controller is fitted on some unlit units too, so a unit the stock

@@ -155,6 +155,11 @@ void PowerManager::powerDownRailsForSleep() {
   // gated-rail equivalent, and the wake path (piccoReadId) releases the hold
   // before the reset pulse.
   const uint8_t resetSleepLevel = LOW;
+#elif FREEINK_DEVICE_WS397
+  // The panel rail is PMIC ALDO3 (switched off above), not display.powerEnable,
+  // so the heuristic below would pick HIGH and back-power the off SSD1677.
+  // EpdBus releases the hold before the wake reset pulse.
+  const uint8_t resetSleepLevel = LOW;
 #else
   const uint8_t resetSleepLevel = b.display.powerEnable >= 0 ? LOW : HIGH;
 #endif
@@ -170,7 +175,8 @@ void PowerManager::powerDownRailsForSleep() {
   // IS cut, for the same reason RESET is not held HIGH there: driving an input
   // of an unpowered chip can back-power it through its protection diode.
   // SDCardManager::begin() and BoardConfig::releaseSdRail() drop the hold.
-  if (b.sd.powerEnable < 0) holdRailOff(b.sd.cs, HIGH);
+  // Opt-in per board: see SdPins::holdCsInSleep.
+  if (b.sd.holdCsInSleep && b.sd.powerEnable < 0) holdRailOff(b.sd.cs, HIGH);
   holdRailOff(b.touch.powerEnable, b.touch.powerEnableActiveHigh ? LOW : HIGH);
   // Boards with no touch rail have nothing to cut, so the digitizer would keep
   // scanning all through deep sleep — a GT911 costs several mA there, which on

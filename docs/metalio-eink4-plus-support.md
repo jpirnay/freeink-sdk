@@ -22,8 +22,9 @@ where [Verification](#verification) says otherwise.
 | CX25601N charger, 0x6B | Charging state and USB-input presence (read only) |
 | PCF8563, 0x51 | Rtc |
 | SC7A20H, 0x19 | [Imu](metalio-accelerometer.md): XYZ acceleration; accelerometer only, no gyroscope |
-| Warm/cool frontlight | FrontlightManager: two 10-bit LEDC channels, vendor output cap and mix |
-| Motor on TCA9555 P0.3 | [HapticManager](haptics.md): on/off pulses and patterns |
+| Warm/cool frontlight | FrontlightManager: two 10-bit LEDC channels, vendor 10% duty cap and warm/cool mix |
+| Motor on TCA9555 P0.3 | [HapticManager](haptics.md): three software PWM drive levels, pulses and patterns |
+| BH1098G Bluetooth audio module | [AudioManager / Microphone](metalio-audio.md): 16-bit PCM WAV at 16 kHz over slave I2S (BCLK42/WS43/DOUT44/DIN45), AT control on UART1 (TX39/RX38), NS4150 amp on expander P0.4. Physical validation pending |
 
 Touch, RTC, haptics, IMU, frontlight, the battery gauge and SDMMC enable
 automatically. Set `USE_BLOCK_DEVICE_INTERFACE=1` for SdFat's SDMMC
@@ -35,9 +36,8 @@ Serial/JTAG, so no PHY handoff is needed: while the drive is up, GPIO36 (the
 ANA_SW analog switch) is driven low to route the USB-C port to the OTG PHY, and
 high again afterwards, as the vendor does.
 
-Not supported yet: the BH1098G Bluetooth audio module (speaker and microphone),
-the 4G modem and the camera connector. The charger is left as the hardware
-configures it.
+Not supported yet: the 4G modem and the camera connector. The charger is left
+as the hardware configures it.
 
 ## Pins
 
@@ -63,14 +63,16 @@ power line on P0.5 is shared with the camera, and touch reset on P1.2 with the
 HapticManager and Imu call the idempotent `metalioplus::ensureBooted()`. It
 enables the I²C bus lock, powers the screen rail (P0.5) and the radio rail
 (P1.4), leaves the TPS65185 asleep and gives the FT6336U a clean reset, then
-waits the 300 ms the touch controller needs. The radio rail must stay on:
-besides the 4G modem, Bluetooth audio module and amplifier, which the SDK does
-not drive, it supplies the TPS65185, which stops answering at 0x68 when the
-rail is low. The idle modem on it costs about 11 mA.
+waits the 300 ms the touch controller needs. The radio rail must stay on: it
+feeds the 4G modem (which the SDK does not drive), the Bluetooth audio module
+and the amplifier, and it supplies the TPS65185, which stops answering at 0x68
+when the rail is low. The idle modem on it costs about 11 mA.
 
 To sleep, finish display and storage work, call `display.deepSleep()`, then
-`metalioplus::powerOff()`. As in the vendor firmware it toggles the
-power-switch line until the switch chip cuts power, with USB connected too; a
+`metalioplus::powerOff()`. `deepSleep()` redraws the sleep image with GC16 on
+every pixel unless it was already drawn that way (a Full or Half frame, or a
+16-level image drawn with `fast` false and no calibration table). As in the
+vendor firmware, `powerOff()` toggles the power-switch line until the switch chip cuts power, with USB connected too; a
 power-key press then cold-boots the board, so after a successful cut every wake
 is a power-on reset. Plugging USB in does not turn it back on.
 
@@ -105,20 +107,34 @@ libs/display/epdiy`.
 
 | Mode | Waveform |
 |---|---|
-| Full | Black/white clear cycles, then GC16 on every pixel from white (the vendor's deep clean) |
-| Half | GC16 on every pixel, unchanged ones included, which cleans the residue DU leaves |
-| Fast | DU on changed pixels; a change over a quarter of the screen runs GC16 on the changed pixels, because DU leaves a ghost |
+| Full | GC16 on every pixel, unchanged ones included; the table drives a pixel that stays white or black through the other color and back, so no separate clear runs |
+| Half | Same as Full |
+| Fast | DU: changed pixels driven to black or white, and white that stays white topped up on every frame (each scanned frame darkens undriven white a little, most along the panel's edges); a change over a quarter of the screen runs GC16 on the changed pixels, because DU leaves a ghost |
 | Grayscale overlay | Two extra grey levels (EPDiy levels 3 and 5) written into the front buffer, drawn with GC16 on the changed pixels |
-| 16-level image | `displayGray16Image()`: GC16 on every pixel, or on the changed pixels when `fast` |
+| 16-level image | `displayGray16Image()`: small fast edits use DU, larger changes use the active gray table, and clean draws drive every pixel |
 
-At `begin()` the driver clears the glass with three black/white cycles, as the
-vendor firmware does, and the first frame after that drives every pixel with
-GC16 (as Half) whatever the consumer requests: a differential first frame never
-drives pixels that stay white, which left a ghost of the sleep image. A Fast
-frame that changes nothing is skipped without powering the panel. The TPS65185
-rails are dropped after every frame. Consumers should request Half when leaving
+`begin()` does not touch the glass. The first frame after it drives every pixel
+whatever the consumer requests: a differential first frame never drives pixels
+that stay white, which left a ghost of the sleep image. A Fast
+frame can skip panel power when the glass already shows the exact target. The TPS65185
+rails are held for 30 s after every frame, so page turns and menu moves within
+that time skip the ~85 ms power-up, and a mutex keeps a frame in progress from
+being cut off when the hold lapses. VCOM is on only while a frame is drawn: the
+VCOM_CTRL line and ENABLE's VCOM_EN bit are switched together, since the
+datasheet does not say whether the bit alone keeps VCOM on. If VCOM cannot be
+switched off, the rails drop at once. Measured on the device: "power on" fell
+from 85 ms to 2 ms per frame and a text page turn from 680 ms to about 600 ms,
+with no visible change reported by the device owner. The current drawn while the
+rails are held has not been measured. Consumers should request Half when leaving
 grey content (a book page): a changed-pixels update left a ghost of the book in
-Home's grey areas.
+Home's grey areas. CrossPoint also requests this clean pass when returning
+to Home from Settings. After a DU approximation, clearing to white and then
+using the recorded levels for pixels becoming white reduced Settings text
+residue on the bench. The two measured passes each took 689 ms.
+
+`displayStart()`/`displayFinish()` hand the waveform pass to a pinned 4 KB
+worker task so the caller keeps polling input while the panel scans; when the
+worker cannot start, the pass runs inline on the caller as before.
 
 Grayscale reports `OverlayMasks` with strip uploads. The base must be displayed
 first; the planes are then applied to the front buffer the base left behind,
@@ -133,9 +149,9 @@ split the range evenly, but the difference needs a magnifier to see. VCOM at
 `supportsGray16Image()` is true. `displayGray16Image()` takes a 4-bpp image
 (0 = white .. 15 = darkest in even steps, left pixel in the high nibble) and
 maps each level to a waveform level through a table interpolated from the ramp
-scan above (`kInkLevel` in `EpdiyDriver.cpp`). A fast turn to the image already
-on the glass draws nothing. 16-level images have not been checked on a physical
-unit.
+scan above (`kInkLevel` in `EpdiyDriver.cpp`). A fast request for the same exact image skips the draw. If DU approximated
+gray edges, repeating the target redraws them with the gray table. 16-level images are exercised on a physical unit
+by the keyboard's grey composition and the tuned whole-panel passes.
 
 ### Calibrating the 16 levels
 
@@ -156,12 +172,21 @@ while the others clear, the two ending together. Freshly driven white is brighte
 than white left alone, so without a top-up the areas a screen change clears
 stand out against the rest. With the table in use a changed pixel is cleared
 to white and then driven to its level and unchanged grays are not driven, so each level's
-appearance depends on its own numbers alone. A clean (not fast) image is drawn
-from a cleared white screen. So is the first image after an every-pixel frame of
-the built-in table (the first frame after `begin()`, a Half or Full B/W frame):
-that ink is driven deeper than the table's clearing reaches and would otherwise
-stay as a ghost. A table longer than 64 frames is
-refused.
+appearance depends on its own numbers alone. With nonzero timing, a gray turning
+black (level 15) is the exception: it is driven black directly, ending with the
+clearing like a pixel that was white, so it skips the clear and the redraw. On the
+Metalio E-Ink4-Plus, black reached this way from either edge level measured within
+a point of black drawn from white. A clean image starts with a black/white clear cycle. After built-in ink,
+both fast and clean gray requests use that cycle. When the previous levels
+are known, newly inked pixels start from white and pixels turning white
+receive the clearing frames for their recorded level. A clean request after
+a DU approximation also uses those recorded clearing frames. Measured on the
+Metalio E-Ink4-Plus against a ghost-free photo of the same screen, a redraw from white
+after the clear cycle left a splash's large black areas about 2.5% lighter than its white
+ones and a book page's text faintly darker; the calibrated change cut the splash ghost to
+about 1%, and the clear cycle followed by the change left no visible text. If the last
+frame failed, the glass may not match the record and the image is drawn from white after
+the clear cycle. A table longer than 64 frames is refused.
 `getGray16Levels()` returns the numbers in use, or, before any are set, the
 ones read out of the balanced GC table: its pushes from white to each level and
 the white pushes of its transition back to white (that table also pushes toward
@@ -222,14 +247,15 @@ the 0x1F bit was found by logging the registers across an unplug.
 
 ## Frontlight
 
-Two LEDC channels drive the warm and cool strings at the vendor's 20 kHz,
-10-bit PWM settings. Output remains capped at 10% duty (`maxPermille = 100`),
-with the vendor's saturating mix: each channel runs at the brightness duty
-scaled by min(1, 2 × its share), so neutral lights both strings fully.
-The SDK retains its perceptual brightness curve and minimum duty
-(`minHoldPermille = 10`); these differ from the vendor's linear brightness ramp.
-The cap leaves about 100 PWM steps, so adjacent low brightness settings can
-share a duty. Colour and low-brightness behavior need hardware verification.
+Two LEDC channels drive the warm and cool strings with 25 kHz, 10-bit PWM.
+As in the vendor firmware, 100% is 10% of full duty (102 of 1023 counts):
+higher duty grays the display edges on some units. Each percent has its own
+duty: at neutral warmth, 0% turns both strings off, 1% requests two PWM counts
+per string (one count was reported to flicker in
+[crosspoint-reader#4874](https://github.com/crosspoint-reader/crosspoint-reader/issues/4874)),
+and 100% requests 102 counts per string.
+Moving toward warm or cool fades the opposite string. Minimum visible output and sustained
+full-brightness operation need hardware verification.
 `FREEINK_FRONTLIGHT_LS` is not supported here
 yet: the S31's LEDC has no RC_FAST source, and light sleep is not usable.
 
@@ -257,15 +283,18 @@ the `powerKeyHeld()` re-sleep), which runs only if the switch fails to cut
 power; GPIO2's idle level with the accelerometer present; current while powered
 off; accelerometer readings and axis orientation (CrossPoint does not use an
 accelerometer without a gyroscope); the rotate and two-finger swipe gestures.
-FreeInk's existing host suites pass with these changes; no host tests exist yet
-for this board.
+Host suites cover Plus refresh policy, touch capture, haptic timing and frontlight duty.
 
 ## Touch capture during UI stalls
 
 After `begin()`, Metalio consumers can call `beginBufferedTouch()` and keep
 calling `update()` and the existing gesture queries on their main thread.
 The SDK task polls the controller every 10 ms through the shared I2C lock;
-only the main thread decodes gestures. Capture timestamps, rather than replay
+on the Plus it also mirrors the expander keys every 50 ms
+(`PLUS_KEY_POLL_MS`), so `update()` and the power-key queries read the
+mirrored mask instead of touching the bus — a stalled transfer then delays
+the mirror instead of blocking input routing.
+Only the main thread decodes gestures. Capture timestamps, rather than replay
 time, determine tap/hold/swipe duration. Downstream gesture timers (such as
 HOME double-tap classification) must use `touchFrameTime()` rather than
 `millis()`. Idle reports do not count as pending touch activity. This mode is

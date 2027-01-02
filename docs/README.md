@@ -10,7 +10,12 @@ Device build flags and dependencies are in [platformio.sample.ini](../platformio
 | [ESP-IDF](esp-idf.md) | Building the display and FreeInkUI as an ESP-IDF component, without arduino-esp32 |
 | [FreeInkUI](freeink-ui.md) | UI runtime, components, themes, input adapters, and adoption |
 | [FreeInkBook](freeink-book.md) | EPUB parsing, layout, fonts, rendering, and caches |
+| [Compact outline fonts](../libs/font/FreeInkType/README.md) | Compiling a TTF or OTF into firmware and drawing it at any size |
+| [Noto outline fonts](../libs/font/FreeInkNoto/README.md) | Built-in Noto Sans and Serif and optional `.inkfont` outline files |
+| [FreeInkType reader model](https://github.com/Free-Ink/FreeInkType/blob/main/docs/reader.md) | Embed a pretrained C11 model and optionally train `.inkpack` families |
+| [FreeInkType watch model](https://github.com/Free-Ink/FreeInkType/blob/main/docs/watch.md) | Compress fixed-size system fonts and optional menu translations into board-specific resources |
 | [Grayscale capabilities](grayscale-capabilities.md) | Overlay and absolute encodings, uploads, and recovery |
+| [Measuring gray levels](measuring-gray-levels.md) | Gray chart and photo measurement of a panel's four image gray levels |
 | [Deferred refresh migration](deferred-refresh-migration.md) | Split refresh interface and consumer migration |
 | [MCU portability](consumer-mcu-portability.md) | Runtime profiles, GPIO wakeup, and C3/S3 differences |
 | [BLE keyboard host](ble-keyboard-host.md) | Enabling and using BLE HID input |

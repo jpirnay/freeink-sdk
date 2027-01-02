@@ -116,6 +116,7 @@ sh libs/hardware/InputManager/test/host/run_button_hooks.sh
 sh libs/hardware/InputManager/test/host/run_metalioplus_touch.sh
 sh libs/hardware/InputManager/test/host/run_buffered_touch.sh
 sh libs/hardware/InputManager/test/host/run_papermono.sh
+sh libs/hardware/InputManager/test/host/run_chsc6x_touch.sh
 sh libs/hardware/HapticManager/test/host/run.sh
 ```
 
@@ -191,6 +192,8 @@ the configuration file, so the sensor's data path still needs a device.
 sh libs/font/FreeInkFont/test/host/run.sh
 sh libs/font/FreeInkFont/test/host/run_ligature.sh
 sh libs/font/FreeInkFont/test/host/run_gpos.sh
+sh libs/font/FreeInkType/test/host/run.sh
+sh libs/font/FreeInkNoto/test/host/run.sh
 ```
 
 Where the sanitizers do not link (MinGW), run the three without them:
@@ -200,6 +203,11 @@ Covers `FtFont::RenderOptions` (every `HintingMode` plus monochrome) against a
 real bundled font, plus a minimal build with none of the three
 `FREEINK_FONT_ENABLE_*` flags set to confirm existing consumers see no change
 in output and unsupported requests are reported rather than silently degraded.
+
+The FreeInkType suite needs fontTools, through `uv` or `PYTHON=/path/to/python`.
+It compiles DejaVu Sans from TrueType and CFF outlines and compares every glyph with
+stb_truetype at six sizes. It also checks tiles, buffer limits and refused glyphs, and
+draws from damaged data under ASan/UBSan.
 
 Covers `FtFont::ligature()`/`ligatureGlyphId()` (GSUB-based) against a real
 bundled font: exact-value assertions for the five standard Latin ligatures,
@@ -239,8 +247,10 @@ model with a wake-settling interval. Covers the first nonzero brightness write,
 off/on level restoration, warm/cool channels, slider updates without repeated
 wake delays, and retry after a failed wake transaction. Sweeps brightness in both
 directions at all 101 warmth settings, checking fine PWM steps, minimum and maximum
-output, disabled channels at zero PWM, and restoration after off/on. Physical light
-output and the actual controller settling time still require a device check.
+output, disabled channels at zero PWM, and restoration after off/on. The Metalio
+E-INK 4 Plus suite checks the 10% duty cap, the vendor warm/cool mix, and that
+every brightness from 1% to 100% gives a higher duty than the one before. Physical
+light output and the actual controller settling time still require a device check.
 
 ```sh
 sh libs/hardware/FrontlightManager/test/host/run_light_sleep.sh

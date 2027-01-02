@@ -703,11 +703,15 @@ void FrontlightManager::apply() {
   }
   if (fl.gpio == BoardConfig::PIN_UNASSIGNED) return;
 
-  // The curve spans [0, ceiling]; PWM writes and polarity still use the full scale.
-  const uint32_t pwmFull = maxDuty(fl.pwmResolutionBits);
-  const uint32_t ceiling = fl.maxPermille < 1000u ? (pwmFull * fl.maxPermille + 500u) / 1000u : pwmFull;
-  const uint32_t full = ceiling ? ceiling : 1u;
+  const uint32_t full = maxDuty(fl.pwmResolutionBits);
   const bool dual = fl.gpioWarm != BoardConfig::PIN_UNASSIGNED;
+  // Duty that 100% brightness maps to.
+  uint32_t ceiling = full;
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  // Metalio (11/2026): full-scale frontlight duty grays the display edges on
+  // some units; their firmware 2.0.80 stops each string at 10%.
+  if (BoardConfig::isMetalioEInk4Plus()) ceiling = full / 10u;
+#endif
 
   // Convert brightness to PWM precision BEFORE splitting it between channels.
   // Splitting integer percentages first loses both fractional parts at low
@@ -716,9 +720,16 @@ void FrontlightManager::apply() {
   uint32_t totalDuty = 0;
   if (_useLevel && _brightnessLevel > 0) {
     const uint32_t n = static_cast<uint32_t>(_brightnessLevel - 1u);
-    totalDuty = 1u + (n * n * (full - 1u)) / (254u * 254u);
+    totalDuty = 1u + (n * n * (ceiling - 1u)) / (254u * 254u);
   } else if (!_useLevel) {
-    totalDuty = perceptualDuty(_brightness, full);
+    totalDuty = perceptualDuty(_brightness, ceiling);
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+    // Give each percent its own duty under the 10% cap. Start at 2, because
+    // duty 1 can flicker (crosspoint-reader#4874).
+    if (BoardConfig::isMetalioEInk4Plus() && totalDuty > 0) {
+      totalDuty = std::max<uint32_t>(_brightness + 1u, totalDuty);
+    }
+#endif
   }
   // Boost-EN floor. On a light whose PWM gates a boost converter's EN pin, an
   // on-time under the boost's start-up window produces NO light, so the dim end
@@ -734,14 +745,16 @@ void FrontlightManager::apply() {
   }
   uint32_t warmDuty = 0;
   uint32_t coolDuty = totalDuty;
-  if (dual && fl.saturatingMix) {
-    const uint32_t warmMix = std::min<uint32_t>(100u, 2u * _warmPercent);
-    const uint32_t coolMix = std::min<uint32_t>(100u, 2u * (100u - _warmPercent));
-    warmDuty = (totalDuty * warmMix + 50u) / 100u;
-    coolDuty = (totalDuty * coolMix + 50u) / 100u;
-  } else if (dual) {
+  if (dual) {
     warmDuty = (totalDuty * _warmPercent + 50u) / 100u;
     coolDuty = totalDuty - warmDuty;
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+    if (BoardConfig::isMetalioEInk4Plus()) {
+      // The vendor mix holds the dominant string at the requested brightness.
+      warmDuty = (totalDuty * std::min(100u, 2u * _warmPercent) + 50u) / 100u;
+      coolDuty = (totalDuty * std::min(100u, 2u * (100u - _warmPercent)) + 50u) / 100u;
+    }
+#endif
   }
 #ifdef FREEINK_FRONTLIGHT_LS
   updateLsKeepAlive(totalDuty != 0);
@@ -753,18 +766,18 @@ void FrontlightManager::apply() {
   const uint32_t startFloor = (full * fl.minStartPermille + 500u) / 1000u;
   if (_lastTotalDuty == 0 && totalDuty > 0 && startFloor > 0 && totalDuty < startFloor) {
     const uint32_t kickWarm = dual ? (startFloor * _warmPercent + 50u) / 100u : 0;
-    writeChannel(fl.gpio, LEDC_CH_COOL, physicalDuty(startFloor - kickWarm, pwmFull, fl.activeHigh));
+    writeChannel(fl.gpio, LEDC_CH_COOL, physicalDuty(startFloor - kickWarm, full, fl.activeHigh));
     if (dual) {
-      writeChannel(fl.gpioWarm, LEDC_CH_WARM, physicalDuty(kickWarm, pwmFull, fl.activeHigh));
+      writeChannel(fl.gpioWarm, LEDC_CH_WARM, physicalDuty(kickWarm, full, fl.activeHigh));
     }
     delay(30);  // one boost soft-start; the output cap carries the dip that follows
   }
   _lastTotalDuty = totalDuty;
 
-  writeChannel(fl.gpio, LEDC_CH_COOL, physicalDuty(coolDuty, pwmFull, fl.activeHigh));
+  writeChannel(fl.gpio, LEDC_CH_COOL, physicalDuty(coolDuty, full, fl.activeHigh));
 
   if (dual) {
-    writeChannel(fl.gpioWarm, LEDC_CH_WARM, physicalDuty(warmDuty, pwmFull, fl.activeHigh));
+    writeChannel(fl.gpioWarm, LEDC_CH_WARM, physicalDuty(warmDuty, full, fl.activeHigh));
   }
   LOG_INF("FrontlightMgr", "apply: brightness=%u level=%u totalDuty=%u coolDuty=%u warmDuty=%u lit=%d", _brightness,
           _brightnessLevel, totalDuty, coolDuty, warmDuty, totalDuty != 0 ? 1 : 0);

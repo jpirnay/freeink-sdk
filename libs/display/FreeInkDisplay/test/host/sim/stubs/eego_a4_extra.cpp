@@ -8,9 +8,8 @@
 #include "driver/UcVcom.h"
 
 namespace freeink {
-uint8_t ucMeasuredVcomDc(EpdBus&, uint8_t fallback) { return fallback; }
 uint8_t ucVcomFromHistory(uint8_t fallback) { return fallback; }
 bool ucVcomWantsReading() { return false; }
-bool ucRecordVcomReading(EpdBus&) { return false; }
+bool ucRecordVcomReading(EpdBus&, ucvcom::Window) { return false; }
 }  // namespace freeink
 #endif

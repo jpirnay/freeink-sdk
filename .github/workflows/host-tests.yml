@@ -8,6 +8,9 @@ on:
     branches: [witchhunt]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: host-tests-${{ github.ref }}
   cancel-in-progress: true
@@ -27,16 +30,16 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends \
-            ccache zip libexpat1-dev libjpeg-turbo-progs imagemagick python3-pil clang libc++-dev libc++abi-dev
+            ccache zip libexpat1-dev libjpeg-turbo-progs imagemagick python3-pil python3-fonttools clang libc++-dev libc++abi-dev
 
       # The compile cache and the last run's suite times (run.py starts the longest suites first).
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: |
             .cache/ccache
             .cache/host-tests/durations.json
-          key: host-tests-${{ runner.os }}-${{ github.run_id }}
-          restore-keys: host-tests-${{ runner.os }}-
+          key: host-tests-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}
+          restore-keys: host-tests-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Every runner listed
         run: python3 tools/test/run.py --check
@@ -77,11 +80,11 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends ccache
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: .cache/ccache
-          key: display-sim-${{ runner.os }}-${{ github.run_id }}
-          restore-keys: display-sim-${{ runner.os }}-
+          key: display-sim-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}
+          restore-keys: display-sim-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Display simulator
         run: python3 tools/test/run.py FreeInkDisplay:sim --require-all --sanitize on

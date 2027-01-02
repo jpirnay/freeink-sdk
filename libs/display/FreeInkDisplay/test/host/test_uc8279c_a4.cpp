@@ -21,10 +21,10 @@ int main(int argc, char** argv) {
   EpdBus bus;
   auto& driver = uc8279cA4Driver();
   // Reading checks: a window around stock 0x32, a normal-length run, median of three.
-  static_assert(ucvcom::validReading(0x3c, 9281) && ucvcom::validReading(0x32, 9310));
-  static_assert(!ucvcom::validReading(0x00, 9281) && !ucvcom::validReading(0x01, 9201));
-  static_assert(!ucvcom::validReading(0x10, 9281) && !ucvcom::validReading(0x50, 9281));
-  static_assert(!ucvcom::validReading(0x3c, 40) && !ucvcom::validReading(0x3c, 30000));
+  static_assert(ucvcom::validReading(0x3c, 9281, ucvcom::A4_WINDOW) && ucvcom::validReading(0x32, 9310, ucvcom::A4_WINDOW));
+  static_assert(!ucvcom::validReading(0x00, 9281, ucvcom::A4_WINDOW) && !ucvcom::validReading(0x01, 9201, ucvcom::A4_WINDOW));
+  static_assert(!ucvcom::validReading(0x10, 9281, ucvcom::A4_WINDOW) && !ucvcom::validReading(0x50, 9281, ucvcom::A4_WINDOW));
+  static_assert(!ucvcom::validReading(0x3c, 40, ucvcom::A4_WINDOW) && !ucvcom::validReading(0x3c, 30000, ucvcom::A4_WINDOW));
   static_assert(ucvcom::median3(0x3c, 0x3d, 0x3c) == 0x3c && ucvcom::median3(0x30, 0x46, 0x3a) == 0x3a);
   static_assert(ucvcom::median3(0x28, 0x3c, 0x3d) == 0x3c && ucvcom::median3(0x3d, 0x28, 0x3c) == 0x3c);
 

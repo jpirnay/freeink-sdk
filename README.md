@@ -31,6 +31,13 @@ Start with [PlatformIO integration](#using-freeink-from-platformio), browse the
   exact position anchors, TTF fonts with per-codepoint fallback, image
   dithering, links/footnotes — freestanding, arena-allocated, host-tested
   (see [docs/freeink-book.md](docs/freeink-book.md)).
+- **FreeInkType**, scalable outlines [compiled into firmware](libs/font/FreeInkType/README.md)
+  or [stored as `.inkfont` files](libs/font/FreeInkNoto/CARD-FONTS.md).
+  The [standalone CLI](https://github.com/Free-Ink/FreeInkType) builds neural
+  reader models, optional `.inkpack` families and fixed-size watch resources.
+- **FreeInkNoto**, Noto Sans and Serif for FreeInkType, with Chinese, Japanese, Korean,
+  Arabic, Indic and other scripts, in about 1.8 MB of flash
+  (see [its README](libs/font/FreeInkNoto/README.md)).
 - **Icon and asset tooling** for crisp 1-bpp Lucide-derived icons and generated
   C/C++ assets.
 
@@ -133,9 +140,9 @@ so the SD manager itself stays device-agnostic.
 | **OnePage** | ESP32-C61 | SSD1677 | 800×480 | B/W + 4-level grayscale, 4-key front resistor ADC ladder + 3 side keys, shared SPI MicroSD with power gating, Wi-Fi 6 + BLE 5.4 wireless page-turner remote host |
 | **[Silkscreen](https://github.com/iandchasse/silkscreen-pcb)** (formerly de-link) | ESP32-S3 | SSD1677 | 800×480 | B/W + grayscale, PWM frontlight, native 4-bit SDMMC SD |
 | **M5Stack PaperColor** | ESP32-S3 | ED2208 | 400×600 Spectra-6 color | native interrupted-refresh driver, optional M5GFX backend, built-in speaker (ES8311 codec + AW8737A amp), 2x RGB LEDs |
-| **Murphy M3** | ESP32-S3 | UC8253 | 240×416 | B/W (90°-rotated framebuffer, full/fast LUTs), CHSC6x touch, PWM frontlight |
+| **Murphy M3** | ESP32-S3 | UC8253 | 240×416 | B/W (90°-rotated framebuffer, full/fast LUTs), CHSC6x touch, PWM frontlight, RX8010 RTC |
 | **LilyGo T5 S3** | ESP32-S3 | ED047TC1 (raw parallel) | 960×540 16-gray | LovyanGFX EPD driver with 16-gray, GT911 touch, PWM backlight, BQ27220/BQ25896 I²C battery |
-| **M5Paper v1.1** | ESP32 (classic) | IT8951E | 540×960 16-gray ED047TC1 | hand-rolled IT8951 driver (own SPI, 1bpp→4bpp load, GC16/DU/A2 modes, auto rotation onto the portrait panel), GT911 touch, GPIO35 ADC battery |
+| **M5Paper v1.1** | ESP32 (classic) | IT8951E | 540×960 16-gray ED047TC1 | hand-rolled IT8951 driver (own SPI, 1bpp→4bpp load, GC16/DU/DU4 modes, auto rotation onto the portrait panel), GT911 touch, GPIO35 ADC battery |
 | **Sticky** | ESP32-S3 | SSD1677 or SSD2677 | 3.97" 800×480 B/W | reuses the SSD1677 driver (X4-class); newer units carry an SSD2677, detected at boot (CMD 0x70) and driven by the SSD2677 driver with OTP waveforms, GT911 touch, PDM microphone (Microphone lib), BQ27220 I²C battery gauge, PCF8563 RTC + SHT40 temp/humidity + LSM6DS3TR-C IMU (Rtc / EnvironmentSensor / Imu libs), SPI MicroSD (shares the display bus), LEDC buzzer (Buzzer lib); orientation/SD-sharing pending hardware validation |
 | **Xteink X4 Pro** | ESP32-S3 | SSD1677, UC8179, **or UC8279** (per batch) | 800×480 B/W | GT911 touch, dual warm/cold frontlight, native 1-bit SDMMC, BM8563 RTC, CW2017 battery gauge; controller auto-detected at boot |
 | **Xteink X4 Classic** (X4C) | ESP32-S3 | SSD1677, UC8179, **or UC8279** (per unit) | 800×480 B/W | same board/glass as the X4 Pro but **no touch, no frontlight** — those pins become four extra discrete front buttons (8 buttons total); native 1-bit SDMMC, BM8563 RTC, CW2017 battery gauge; controller auto-detected at boot |
@@ -367,11 +374,11 @@ tight. Each defaults on when an included device needs it; force with `=0`/`=1`:
 | `FREEINK_CAP_TOUCH` | capacitive touch decoder (InputManager) | on if a device has touch |
 | `FREEINK_CAP_FRONTLIGHT` | PWM frontlight (FrontlightManager) | on if a device has a frontlight |
 | `FREEINK_CAP_COLOR` | color panel code | on for M5 |
-| `FREEINK_CAP_AUDIO` | audio output (AudioManager: ES8388/ES8311 codec + I2S WAV playback) | on for Murphy and M5 |
-| `FREEINK_CAP_MIC` | microphone capture (Microphone lib: PDM mic → 16-bit PCM via i2s_pdm RX) | on for Sticky and Paper Mono |
-| `FREEINK_CAP_RTC` | real-time clock (Rtc lib: PCF8563 / DS3231 / RX8130 over I²C, per profile) | on for X3, Sticky, X4 Pro, X4 Classic, and Paper Mono |
+| `FREEINK_CAP_AUDIO` | audio output (AudioManager: ES8388/ES8311 codec, or the Metalio BH1098G module, + I2S WAV playback) | on for Murphy, M5 and both Metalio boards |
+| `FREEINK_CAP_MIC` | microphone capture (Microphone lib: PDM mic, or the Metalio module's I2S left slot, → 16-bit PCM) | on for Sticky, Paper Mono and both Metalio boards |
+| `FREEINK_CAP_RTC` | real-time clock (Rtc lib: PCF8563 / DS3231 / RX8130 / RX8010 over I²C, per profile) | on for X3, Sticky, X4 Pro, X4 Classic, Paper Mono, and Murphy |
 | `FREEINK_CAP_TEMP_HUMIDITY` | temperature + humidity (EnvironmentSensor lib: SHT40 over I²C) | on for Sticky |
-| `FREEINK_CAP_IMU` | motion sensor (Imu lib: QMI8658, LSM6DS3TR-C, BMI270 or SC7A20H over I²C, per profile) | on for X3, X4 Classic, Sticky, Paper Mono, Waveshare 3.97, Metalio E-Ink 4, E-Ink4-Plus and Picco |
+| `FREEINK_CAP_IMU` | motion sensor (Imu lib: QMI8658, LSM6DS3TR-C, BMI270 or SC7A20H over I²C, per profile) | on for X3, X4 Classic, Sticky, Paper Mono, Waveshare 3.97, both Metalio boards and Picco |
 | `FREEINK_CAP_HAPTIC` | consumer-controlled vibration ([HapticManager](docs/haptics.md): intensity, pulses, patterns; on/off only on the E-Ink4-Plus) | on for Metalio E-Ink 4 and E-Ink4-Plus |
 | `FREEINK_CAP_BUZZER` | LEDC PWM tone buzzer (Buzzer lib: tone/beep on `audio.buzzer`) | on for Sticky, Murphy, and Paper Mono |
 | `FREEINK_CAP_LED` | RGB LEDs (LedManager: addressable chains, or the Paper Mono's discrete PMIC/expander-driven LED) | on for M5 and Paper Mono |
@@ -875,6 +882,9 @@ gaps (I²C battery gauge, expander button).
 ```
 libs/
   assets/Icons/             freeink::Icon format + vendored Lucide SVGs + generator
+  font/FreeInkFont/         TTF/OTF engines that read a whole font file
+  font/FreeInkType/         compact outline fonts compiled into firmware + compiler
+  font/FreeInkNoto/         Noto Sans and Serif for FreeInkType, many scripts
   display/FreeInkDisplay/   facade + EInkDisplay shim + per-controller drivers + LUTs
   hardware/BoardConfig/     board profiles & capability descriptors
   hardware/InputManager/    buttons + capacitive touch (CHSC6x, GT911, FT5x06)
@@ -885,7 +895,7 @@ libs/
   hardware/HapticManager/     Consumer-controlled PWM vibration and patterns
   hardware/FrontlightManager/  PWM frontlight (LEDC or PMIC-PWM)
   hardware/LedManager/      RGB LEDs (M5 PaperColor addressable, Paper Mono discrete)
-  hardware/AudioManager/    I2S codec WAV playback (Murphy, M5 PaperColor)
+  hardware/AudioManager/    I2S WAV playback (Murphy, M5 PaperColor, both Metalio boards)
   network/SecureNet/        wolfSSL TLS 1.3 client + HTTP shim (opt-in)
 ```
 
@@ -950,3 +960,7 @@ you. That said, if FreeInk powers a product you sell, please consider
 help fund ongoing maintenance, new device support, and waveform tuning. It's
 entirely voluntary and always appreciated. Sponsorship or support enquiries:
 hello@freeink.org.
+
+![Exa logo](https://exa.imgix.net/site/brand/exa-mark-email.png)
+
+Sponsored by **Exa**, the search engine for AI. [Try Exa Search →](<https://exa.ai/?utm_source=github&utm_medium=readme&utm_campaign=oss_builder_grant&utm_content=oss_743b6317b03bda169670181e651bd29a>)

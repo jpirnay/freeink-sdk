@@ -54,8 +54,9 @@ class PowerManager {
   //   * Touch — the controller is parked in reset (RESET held asserted) on
   //     profiles that opt in via TouchConfig::holdResetInSleep. A GT911 left
   //     scanning costs several mA, dwarfing every other sleep load.
-  //   * SD — chip-select is held DEASSERTED so a still-powered card idles
-  //     deselected instead of floating into an undefined selection state.
+  //   * SD — chip-select is held DEASSERTED on profiles that opt in via
+  //     SdPins::holdCsInSleep, so a still-powered card idles deselected
+  //     instead of floating into an undefined selection state.
   // Every one of these holds is released again by the corresponding bring-up
   // path (InputManager's touch reset, SDCardManager::begin(),
   // BoardConfig::releaseSdRail()) — gpio_hold_en survives the wake reset, and a

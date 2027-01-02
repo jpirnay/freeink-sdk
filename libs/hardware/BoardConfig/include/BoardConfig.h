@@ -437,13 +437,25 @@
 #define FREEINK_CAP_COLOR (FREEINK_DEVICE_M5)
 #endif
 #ifndef FREEINK_CAP_AUDIO
-#define FREEINK_CAP_AUDIO (FREEINK_DEVICE_MURPHY || FREEINK_DEVICE_M5 || FREEINK_DEVICE_METALIO_EINK4)
+#define FREEINK_CAP_AUDIO                                                                           \
+  (FREEINK_DEVICE_MURPHY || FREEINK_DEVICE_M5 || FREEINK_DEVICE_METALIO_EINK4 ||                    \
+   FREEINK_DEVICE_METALIO_EINK4_PLUS)
+#endif
+// The UART-controlled external audio module (BH1098G). Both Metalio boards use
+// it and share one driver; they differ only in pins, UART instance and which
+// board helper owns the amplifier. Guard the module paths with this, never with
+// a single board, or the other board silently compiles the generic I2S master
+// path and fights the module for BCLK and WS.
+#ifndef FREEINK_METALIO_AUDIO_MODULE
+#define FREEINK_METALIO_AUDIO_MODULE (FREEINK_DEVICE_METALIO_EINK4 || FREEINK_DEVICE_METALIO_EINK4_PLUS)
 #endif
 // Microphone capture (PDM or module I2S). Separate from FREEINK_CAP_AUDIO (output): the
 // Sticky has a PDM mic but no output codec. The Microphone lib compiles its
 // capture path only when this is set; otherwise it links stub bodies.
 #ifndef FREEINK_CAP_MIC
-#define FREEINK_CAP_MIC (FREEINK_DEVICE_STICKY || FREEINK_DEVICE_PAPERMONO || FREEINK_DEVICE_METALIO_EINK4)
+#define FREEINK_CAP_MIC                                                                             \
+  (FREEINK_DEVICE_STICKY || FREEINK_DEVICE_PAPERMONO || FREEINK_DEVICE_METALIO_EINK4 ||             \
+   FREEINK_DEVICE_METALIO_EINK4_PLUS)
 #endif
 // On-board I2C sensors. Each lib (Rtc / EnvironmentSensor / Imu) compiles its
 // I2C driver only when its flag is set; otherwise it links stub bodies.
@@ -685,6 +697,14 @@ struct SdPins {
   // attempt, as the X4 Pro's stock mountSD does. false just holds it on — for
   // boards whose enable also feeds other already-running peripherals (Picco).
   bool powerCycleOnMount = true;
+  // Hold `cs` HIGH through deep sleep, for boards whose card stays powered
+  // (no powerEnable) so it idles deselected instead of on a floating CS
+  // (LilyGo T5 S3). Opt-in, not inferred from `powerEnable < 0`: other
+  // rail-less profiles have not been checked with CS latched, and on
+  // Silkscreen the unused SPI `cs` is SDMMC D3.
+  // PowerManager::powerDownRailsForSleep() latches the level;
+  // SDCardManager::begin() and releaseSdRail() release it.
+  bool holdCsInSleep = false;
 };
 
 // 4-bit SDMMC/SDIO wiring (e.g. Silkscreen). SdFat can't drive SDIO, so a board with
@@ -720,7 +740,7 @@ enum class Cw2017Cell : uint8_t { X4Pro, X4Classic };
 // it at runtime when the AW32001 answers at 0x49 instead (some retail Picco units).
 // The CX25601N (Metalio E-Ink4-Plus) keeps CHG_STAT in REG1E [4:3]; its VBUS_STAT
 // reads 0 with USB in, so input presence comes from REG1F bit 7 (set while absent).
-enum class ChargerType : uint8_t { Bq25896, Sgm41562, Cx25601n, Aw32001 };
+enum class ChargerType : uint8_t { Bq25896, Sgm41562, Aw32001, Cx25601n };
 
 // I2C fuel-gauge / charger wiring (e.g. BQ27220 + BQ25896 on LilyGo T5 S3). When
 // gaugeAddr != 0 (and FREEINK_BATTERY_I2C_GAUGE is set), BatteryMonitor reads the
@@ -803,20 +823,12 @@ struct TouchConfig {
   // controller). false = active-LOW (drive LOW to power it, e.g. X4 Pro's GPIO2). The
   // reset path drives the ON level; the sleep path drives the OFF level.
   bool powerEnableActiveHigh = true;
-  // Park the controller by holding `reset` asserted (LOW) through deep sleep.
-  // For boards with NO switched touch rail (powerEnable unassigned, e.g. the
-  // LilyGo T5 S3): there is nothing to cut, so without this the digitizer keeps
-  // scanning all through "off" — a GT911 costs several mA there, an order of
-  // magnitude more than everything else on a sleeping board put together.
-  // Held in reset it drops to a few µA.
-  //
-  // Opt-in per board rather than inferred from `powerEnable < 0`, because a pin
-  // called "reset" is not always one: MURPHY_M3's touch pin 45 is an active-LOW
-  // PMOS power gate, so driving it LOW would POWER the controller — the exact
-  // opposite of the intent — on the one board the inference would silently
-  // catch. PowerManager::powerDownRailsForSleep() latches the level with
-  // gpio_hold_en(); the touch bring-up paths in InputManager release the hold
-  // before their reset pulse, or touch is dead after the first wake.
+  // Park the controller by holding `reset` LOW through deep sleep, for boards
+  // with no switched touch rail (LilyGo T5 S3): a GT911 left scanning draws
+  // several mA. Opt-in, not inferred from `powerEnable < 0`: MURPHY_M3's touch
+  // pin 45 is an active-LOW power gate, so LOW there would power the chip.
+  // PowerManager::powerDownRailsForSleep() latches the level; InputManager's
+  // touch bring-up releases the hold before its reset pulse.
   bool holdResetInSleep = false;
 };
 
@@ -855,14 +867,6 @@ struct FrontlightConfig {
   //                     start level when turning on into the hold band).
   uint16_t minStartPermille = 0;
   uint16_t minHoldPermille = 0;
-  // Per-channel duty ceiling in permille of full scale; the brightness curve is
-  // spread over [0, ceiling]. 1000 = no ceiling. Metalio E-Ink4-Plus: 100, the
-  // vendor's FL_OUTPUT_MAX_PERCENT.
-  uint16_t maxPermille = 1000;
-  // Warm/cool mix as the Metalio vendor firmware does it: each channel runs at
-  // the full brightness duty scaled by min(1, 2 x its share), so neutral lights
-  // both strings fully instead of splitting one total between them.
-  bool saturatingMix = false;
 };
 
 // I2C frontlight controller (LM3630A on the EEGO A4). The controller is driven
@@ -901,6 +905,17 @@ struct AudioConfig {
   int8_t codecScl;
   uint8_t codecAddr;  // 7-bit codec address, 0 = no control codec
   int8_t buzzer;      // separate LEDC tone pin (PIN_UNASSIGNED if none)
+
+  // An output controlled over a UART rather than I2C (AudioOutput::MetalioModule).
+  // uartNum differs per board: on the E-Ink4-Plus, UART2 belongs to the 4G modem.
+  uint8_t uartNum = 2;
+  int8_t uartTx = PIN_UNASSIGNED;
+  int8_t uartRx = PIN_UNASSIGNED;
+
+  // The rate this output masters, when it masters one. 0 = it follows the
+  // stream, as the ES8388 and ES8311 do. The Metalio module supplies the I2S
+  // clock itself, so it fixes the rate and callers must resample to meet it.
+  uint32_t fixedRate = 0;
 };
 
 struct LedConfig {
@@ -998,11 +1013,11 @@ struct ViewableInsets {
 struct HapticConfig {
   int8_t gpio = PIN_UNASSIGNED;
   bool activeHigh = true;
-  uint32_t pwmFrequency = 20000;
   // An on/off motor line on the board's I/O expander instead of an ESP GPIO;
   // gpio and pwmFrequency are unused. Only the Metalio E-Ink4-Plus (TCA9555
   // P0.3) implements it; other boards must leave it false.
   bool viaExpander = false;
+  uint32_t pwmFrequency = 20000;
 };
 
 struct BoardProfile {
@@ -1078,9 +1093,8 @@ struct BoardProfile {
   // applied whenever WiFi starts. 0 = the radio's default.
   uint8_t wifiMaxTxPower = 0;
   // Polarity of `usbDetect`. Default matches the documented "HIGH = USB present".
-  // False = the pin is driven LOW while a cable is attached (M5Stack PaperS3:
-  // measured floating/pull-up/pull-down all read 0 with USB connected), so
-  // consumers must read it with a pull-up and invert.
+  // False = the pin is driven LOW while a cable is attached, so consumers must
+  // read it with a pull-up and invert.
   bool usbDetectActiveHigh = true;
   // Pixels the firmware lowers its bottom status line (toward the screen edge)
   // from the theme's position.
@@ -1227,12 +1241,12 @@ constexpr uint32_t XTEINK_DISPLAY_SPI_HZ = 16000000u;  // 80 MHz APB / 5
 constexpr uint32_t XTEINK_X3_DISPLAY_SPI_HZ = 20000000u;
 
 // --- Xteink X4 — ESP32-C3, SSD1677 (800x480) ---------------------------------
-// Default 10 MHz, like the other Xteink profiles. Preserve the explicit legacy
+// Default 16 MHz, like the other Xteink profiles. Preserve the explicit legacy
 // 40 MHz opt-in for consumers that have validated it on their hardware.
 #ifdef FREEINK_X4_OVERCLOCK_SPI
 #define FREEINK_X4_DISPLAY_SPI_HZ 40000000u
 #else
-#define FREEINK_X4_DISPLAY_SPI_HZ 10000000u
+#define FREEINK_X4_DISPLAY_SPI_HZ XTEINK_DISPLAY_SPI_HZ
 #endif
 constexpr BoardProfile XTEINK_X4 = {Board::XteinkX4,
                                     "xteink_x4",
@@ -1242,7 +1256,8 @@ constexpr BoardProfile XTEINK_X4 = {Board::XteinkX4,
                                     480,
                                     {8, 10, 21, 4, 5, 6, PIN_UNASSIGNED},
                                     FREEINK_X4_DISPLAY_SPI_HZ,  // displaySpiHz — see FREEINK_X4_OVERCLOCK_SPI above
-                                    {PIN_UNASSIGNED, 7, PIN_UNASSIGNED, 12, PIN_UNASSIGNED, false, 0},
+                                    // No SD rail: sleep holds CS HIGH (trailing true = holdCsInSleep; the two before it are defaults).
+                                    {PIN_UNASSIGNED, 7, PIN_UNASSIGNED, 12, PIN_UNASSIGNED, false, 0, true, true, true},
                                     {0, 1, 2, 3, 4, 5, 3, false},
                                     0,
                                     PIN_UNASSIGNED,
@@ -1302,7 +1317,7 @@ constexpr BoardProfile XTEINK_X3 = {
     // card stays powered through sleep -> battery drain. Shares the display SPI bus
     // (SCLK 8 / MOSI 10); MISO 7, CS 12. NOTE: X4 uses the same GPIO13 but keeps it as
     // power.latch0 (driven by the consumer's sleep path), so it is left unchanged.
-    {PIN_UNASSIGNED, 7, PIN_UNASSIGNED, 12, 13, false, 0},
+    {PIN_UNASSIGNED, 7, PIN_UNASSIGNED, 12, 13, false, 20000000u},  // 20 MHz SPI (within 25 MHz SD SPI spec & C3 26.7 MHz GPIO-matrix limit)
     {0, 1, 2, 3, 4, 5, 3, false},
     0,
     PIN_UNASSIGNED,
@@ -1351,7 +1366,7 @@ constexpr BoardProfile XTEINK_X3_UC8279 = {
     528,
     {8, 10, 21, 4, 5, 6, PIN_UNASSIGNED},
     XTEINK_X3_DISPLAY_SPI_HZ,  // displaySpiHz: 20 MHz — see the constant for why X3 keeps it
-    {PIN_UNASSIGNED, 7, PIN_UNASSIGNED, 12, 13, false, 0},  // SD powerEnable=GPIO13 (active-high) — see XTEINK_X3
+    {PIN_UNASSIGNED, 7, PIN_UNASSIGNED, 12, 13, false, 20000000u},  // SD powerEnable=GPIO13 (active-high), 20 MHz SPI — see XTEINK_X3
     {0, 1, 2, 3, 4, 5, 3, false},
     0,
     PIN_UNASSIGNED,
@@ -1664,7 +1679,9 @@ constexpr BoardProfile LILYGO_T5S3 = {
     {PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED,
      PIN_UNASSIGNED},                            // no SPI display pins: parallel bus lives in LgfxEpdConfig
     0,                                           // displaySpiHz n/a (external bus)
-    {14, 21, 13, 12, PIN_UNASSIGNED, false, 0},  // SD over SPI: SCLK14 MISO21 MOSI13 CS12
+    // SD over SPI: SCLK14 MISO21 MOSI13 CS12. No SD rail, so sleep holds CS
+    // HIGH (trailing true = holdCsInSleep; the two before it are defaults).
+    {14, 21, 13, 12, PIN_UNASSIGNED, false, 0, true, true, true},
     {PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, 0,
      false},  // power=BOOT (GPIO0), active-low. Do NOT map IO48 as confirm: on the
               // Pro Lite it reads spurious active-low pulses (phantom Confirm
@@ -1675,30 +1692,10 @@ constexpr BoardProfile LILYGO_T5S3 = {
     2.0f,
     PIN_UNASSIGNED,
     LILYGO_T5_PRO_GT911,  // GT911 touch (SDA39 SCL40 INT3 RST9, 0x5D, portrait sensor -> landscape panel)
-    // Frontlight: PT4103 boost EN behind GPIO11, PWM 1 kHz. 12-bit duty so the
-    // perceptual curve has real steps at the dim end (at 8 bits the whole
-    // 1..9% band collapsed into five LSBs) -- and NOT 13 at the old 5 kHz: the
-    // Arduino-3 LEDC path auto-picks its clock, and 5 kHz x 2^13 = 40.96 MHz
-    // overran the 40 MHz XTAL source, failing the attach and leaving the light
-    // COMPLETELY dead (no toggle, no slider). 1 kHz x 2^12 = 4.1 MHz clears
-    // every source the selector can choose by a wide margin.
-    //
-    // What the boost needs is a minimum ON-TIME, not a minimum duty: ~10 us lit
-    // and ~4.4 us did not, measured off 1.5.17/1.5.18. Those microseconds are
-    // what the floors below encode, so the PWM period is the lever on how dim
-    // the light can go. At 5 kHz (200 us period) the 5 us hold floor was 25
-    // permille -- 2.5% duty, already ~18% of perceived full brightness, so 1%
-    // came up too bright and 1% -> 2% moved the duty by 4% (0.2 us), under the
-    // threshold where the boost's output changes at all. At 1 kHz (1000 us
-    // period) the SAME on-times are 10 and 5 permille: 1% lands at 0.5% duty,
-    // five times dimmer, and each LSB is 244 ns instead of 49 ns so 1% -> 2%
-    // is a 19% duty step. Nothing here asks the converter for a pulse shorter
-    // than one already shown to light it.
-    //
-    // 1 kHz is the floor for the frequency itself: IEEE 1789's low-risk flicker
-    // limit is depth < 8% x f_Hz, and these near-floor pulses are ~100% depth.
-    // Going below 1 kHz to chase more dimming range would trade a real
-    // photobiological margin for it.
+    // Frontlight: PT4103 boost EN behind GPIO11, PWM 1 kHz / 12-bit. 5 kHz at
+    // 13 bits overran the 40 MHz LEDC clock and failed the attach. The boost
+    // needs a minimum on-time (~10 us lights, ~4.4 us does not), which at 1 kHz
+    // is the 10 / 5 permille start and hold floors below.
     {11, 1000, 12, true, PIN_UNASSIGNED, false, 10, 5},
     NO_AUDIO,
     NO_LEDS,
@@ -1838,7 +1835,10 @@ constexpr BoardProfile M5PAPER_S3 = {
     3,     // batteryAdc GPIO3 (ADC1_CH2)
     4,     // batteryChargeStatus GPIO4, LOW = charging (LGS4056H STAT)
     2.0f,  // divider 2:1 (M5Unified's _adc_ratio; pending hardware validation)
-    5,     // usbDetect GPIO5, active-LOW: driven low while a cable is attached
+    // usbDetect: none. GPIO5 reads digital LOW with and without a cable (about
+    // 0.29 V with USB, 0 V without), so it cannot signal a cable. The charge
+    // STAT pin above answers instead.
+    PIN_UNASSIGNED,
     // GT911 on the internal I2C bus SDA41/SCL42 (shared with the BM8563 RTC +
     // BMI270 IMU), INT=GPIO48, no reset wired (self-loads its config), 0x5D alt
     // 0x14. Portrait digitizer (540x960) on the landscape panel -> swapXY, rawMax
@@ -1873,7 +1873,7 @@ constexpr BoardProfile M5PAPER_S3 = {
     100,    // tabBarHeightPct
     100,    // tabBarWidthPct
     0,      // wifiMaxTxPower: radio default
-    false};  // usbDetectActiveHigh: GPIO5 is driven LOW while a cable is attached
+    true};  // usbDetectActiveHigh: default (no USB detect pin)
 
 // --- EEGO Reader A4 — ESP32-S3 N16R8, UC8279C (768x552) + GSLX680 touch -------
 // CrossPoint fork device; pins/resolution/calibration from stock-firmware RE,
@@ -1890,8 +1890,9 @@ constexpr BoardProfile EEGO_A4 = {
     // when the gauge answers. See docs/eego-a4-support.md.
     {42, 45, 21, 14, 13, 41, 6},
     20000000,
-    // SD power enable: set at runtime (GPIO6, active-low) on units with the CW2015.
-    {39, 40, 38, 47, PIN_UNASSIGNED, true, 20000000},
+    // SD power enable: set at runtime (GPIO6, active-low) on units with the CW2015. Without
+    // it the card stays powered, and sleep holds CS HIGH (trailing true = holdCsInSleep).
+    {39, 40, 38, 47, PIN_UNASSIGNED, true, 20000000, true, true, true},
     // UP DOWN POWER. Power is active-HIGH (press drives 3V3) with a weak
     // external pull-down; INPUT_PULLDOWN required (InputManager honors the
     // polarity for pinMode). An internal pull-up leaves the pin mid-rail and
@@ -1975,7 +1976,8 @@ constexpr BoardProfile STICKY = {
     // vendor demo's pin_config.h confirms these as the EPD bus pins), SD_CS8,
     // SD_PWR_EN10. SD bus-sharing is inferred (the demo doesn't exercise SD) —
     // verify CS/transactions don't collide with the panel on hardware.
-    {13, 12, 14, 8, 10, false, 0},
+    // spiHz 20 MHz: the SD clock Seeed's stock firmware uses.
+    {13, 12, 14, 8, 10, false, 20000000},
     // up5 down6; OK/confirm == power button GPIO4 (vendor demo: PIN_BTN_OK = PIN_POWER_BTN).
     // back/left/right come from touch. Active-low (10K pull-ups to VDD_3V3, button to GND).
     {PIN_UNASSIGNED, 4, PIN_UNASSIGNED, PIN_UNASSIGNED, 5, 6, 4, false},
@@ -2019,7 +2021,18 @@ constexpr BoardProfile STICKY = {
     // Seeed's firmware team; native firmware drives it). Without it the pin's
     // JTAG reset-default pull-up disables charging the whole time we're awake
     // (~0.06 A USB input awake vs ~0.5 A once sleep isolates the pad).
-    {45, 46, 39, false}};
+    {45, 46, 39, false},
+    0,                   // displayControllerVariant
+    {},                  // viewableInsets
+    false,               // batteryChargeStatusActiveHigh
+    NO_I2C_FRONTLIGHT,   // i2cFrontlight
+    {},                  // haptic
+    0,                   // headerOffsetY
+    0,                   // cornerRadius
+    0,                   // tabBarOffsetY
+    100,                 // tabBarHeightPct
+    100,                 // tabBarWidthPct
+    68};                 // wifiMaxTxPower: 17 dBm, the cap Seeed's stock firmware applies
 
 // --- Waveshare ESP32-S3-ePaper-3.97 — ESP32-S3-WROOM-1-N16R8, SSD1677 800x480 --
 // Pins come from the vendor demo sources (waveshareteam/ESP32-S3-ePaper-3.97):
@@ -2099,14 +2112,15 @@ constexpr BoardProfile METALIO_EINK4 = {
      0, 799, 0, 479, false, 0, true, false, PIN_UNASSIGNED, true, false, true, true},
     NO_FRONTLIGHT,
     {AudioOutput::MetalioModule, 6, 43, 7, PIN_UNASSIGNED, PIN_UNASSIGNED, true,
-     PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, 0, PIN_UNASSIGNED},
+     PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, 0, PIN_UNASSIGNED,
+     2, 48, 47, 16000},
     NO_LEDS, NO_FLIP,
     // GPIO46 is input-only DAT3, unused in 1-bit mode; requires board pull-up.
     {38, 40, 39, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, 1},
     {41, 42, 400000, 0x55, 0},
     {MicInput::MetalioModule, 6, 17, PIN_UNASSIGNED, true},
     {41, 42, 400000, 0x51, 0, 0x19, 0, RtcType::Pcf8563, ImuType::Sc7a20h}, 1.25f,
-    {}, 0, {}, false, NO_I2C_FRONTLIGHT, {44, true, 20000}};
+    {}, 0, {}, false, NO_I2C_FRONTLIGHT, {44, true, false, 20000}};
 
 // --- Onyx Picco / BOOX Tiles — ESP32-S3 (16MB flash, 8MB octal PSRAM), SSD1677/2677 ---
 // Ultra-compact 3.97" 800x480 mono e-reader. Everything below was recovered from
@@ -2179,15 +2193,41 @@ constexpr BoardProfile PICCO = {
     // deep sleep (FUN_420094f4).
     {4},
     0,      // displayControllerVariant: not probed
-    {},     // viewableInsets: none measured
+    // viewableInsets (portrait): the default's 9 px top is tuned on the X4's bezel.
+    // 3 px, like the other sides, looks right on one unit; the overlap is not measured.
+    {3, 3, 3, 3},
     false,  // batteryChargeStatusActiveHigh
     // Frontlight: dual-channel warm/cool I2C LED driver @0x38 on the SHARED I2C bus
     // (SDA7/SCL8, same as touch), no separate enable GPIO. FrontlightManager's
     // PiccoDualLed backend drives it from the recovered 10x10x4 LUT.
-    {I2cFrontlightController::PiccoDualLed, 7, 8, 400000, 0x38, PIN_UNASSIGNED}};
+    {I2cFrontlightController::PiccoDualLed, 7, 8, 400000, 0x38, PIN_UNASSIGNED},
+    {},    // haptic: none
+    0,     // headerOffsetY
+    0,     // cornerRadius
+    // Tab row 7px lower and narrower: icons clear the cover row above, and the
+    // outer tabs sit under the outer cover columns (hardware checked).
+    2,     // tabBarOffsetY
+    86,    // tabBarHeightPct
+    82,    // tabBarWidthPct
+    0,     // wifiMaxTxPower: radio default
+    true,  // usbDetectActiveHigh: default (no USB detect pin)
+    0,     // statusBarOffsetY
+    // Bottom-corner readouts (reader status line, footers) keep 7px from the
+    // side edges, clear of the rounded bezel corners (hardware checked).
+    7};    // bottomCornerRadius
 
 static_assert(PICCO.displayWidth / 8 * PICCO.displayHeight == 48000,
               "Picco framebuffer must be 48,000 bytes (800/8 x 480)");
+
+// E-Ink4-Plus. The BH1098G masters a 16 kHz I2S clock and takes AT commands on
+// UART1; UART2 on this board is the 4G modem. The NS4150 amp enable is expander
+// P0.4, which the board helper owns, so it is not a GPIO here.
+constexpr AudioConfig METALIO_PLUS_AUDIO = {
+    AudioOutput::MetalioModule, 42, 43, 44, PIN_UNASSIGNED, PIN_UNASSIGNED, true,
+    PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, 0, PIN_UNASSIGNED,
+    1, 39, 38, 16000};
+
+constexpr MicConfig METALIO_PLUS_MIC = {MicInput::MetalioModule, 42, 45, PIN_UNASSIGNED, true};
 
 // --- Metalio E-Ink4-Plus — ESP32-S31 (16MB flash, octal PSRAM), raw parallel EPD ---
 // Pins follow the vendor's config.h for board rev 1.3/1.4 (CloudZao/Metalio-E-INK4-Plus).
@@ -2196,7 +2236,8 @@ static_assert(PICCO.displayWidth / 8 * PICCO.displayHeight == 48000,
 // Input: BOOT (GPIO61) = confirm; volume +/- and the power key sit on the TCA9555
 // (P1.0/P1.1/P1.7) and are read in InputManager. FT6336U touch at 0x38 (INT=GPIO5,
 // reset on TCA P1.2) also reports the HOME/PREV/NEXT bezel keys below the glass.
-// Audio (BH1098G module) is not wired yet.
+// Audio and the microphone run through the BH1098G module; see
+// METALIO_PLUS_AUDIO above.
 // Panel x=0 is at the top of the device held upright and y=0 at its right edge,
 // which is the renderer's Portrait mapping, so the mount needs no flip.
 constexpr BoardProfile METALIO_EINK4_PLUS = {
@@ -2220,12 +2261,9 @@ constexpr BoardProfile METALIO_EINK4_PLUS = {
     // Reset is on the expander, released by metalioplus::ensureBooted().
     {TouchController::Ft6336u, 0, 1, 5, PIN_UNASSIGNED, 0x38, 0, 1215, 0, 683, false, 0, true, false,
      PIN_UNASSIGNED, true, false, true, true},
-    // 2 kHz / 14-bit (< 40 MHz XTAL) gives 1,638 steps within the vendor's 10% cap so every 1%
-    // brightness step and CCT blend is distinct on the YX6016N (100 Hz..200 kHz PWM input).
-    // minHoldPermille=5 keeps 1% lit without a sharp jump; saturatingMix=false keeps total luminance
-    // steady across the color-temperature range.
-    {6, 2000, 14, true, 7, false, 0, 5, 100, false},
-    NO_AUDIO,
+    // Match vendor PWM timing and resolution.
+    {6, 20000, 10, true, 7},
+    METALIO_PLUS_AUDIO,
     NO_LEDS,
     NO_FLIP,
     // SDMMC 4-bit on the S31's dedicated SDIO pads: CLK24 CMD25 D0=20 D1=21 D2=22 D3=23.
@@ -2233,7 +2271,7 @@ constexpr BoardProfile METALIO_EINK4_PLUS = {
     // BQ27220 gauge (0x55) on the shared bus SDA0/SCL1. The CX25601N charger (0x6B)
     // is read for charge and USB-input status only; its setup is left as the hardware has it.
     {0, 1, 400000, 0x55, 0x6B, 0, GaugeType::Bq27220, 0, ChargerType::Cx25601n},
-    NO_MIC,
+    METALIO_PLUS_MIC,
     // PCF8563 RTC (0x51) and SC7A20H accelerometer (0x19) on the shared bus.
     {0, 1, 400000, 0x51, 0, 0x19, 0, RtcType::Pcf8563, ImuType::Sc7a20h},
     1.5f,  // uiScale: slightly smaller controls on the 4.7" 1216x684 panel
@@ -2245,7 +2283,7 @@ constexpr BoardProfile METALIO_EINK4_PLUS = {
     false,              // batteryChargeStatusActiveHigh: n/a
     NO_I2C_FRONTLIGHT,  // the frontlight is LEDC, above
     // Vibration motor: TCA9555 P0.3, active high, on/off only.
-    {PIN_UNASSIGNED, true, 0, true},
+    {PIN_UNASSIGNED, true, true, 0},
     0,    // headerOffsetY
     0,    // cornerRadius
     0,    // tabBarOffsetY
@@ -2425,7 +2463,16 @@ constexpr BoardProfile XTEINK_X4_PRO = {
     // firmware's hardcoded X4 Pro scrollbar inset); top/bottom keep the X4
     // historical values pending measurement.
     {9, 7, 3, 7},
-    true};  // batteryChargeStatusActiveHigh: GPIO21 STAT is driven HIGH while charging
+    true,  // batteryChargeStatusActiveHigh: GPIO21 STAT is driven HIGH while charging
+    NO_I2C_FRONTLIGHT,
+    {},   // haptic: none
+    0,    // headerOffsetY
+    0,    // cornerRadius
+    // Tab row 6px lower and narrower: icons clear the cover row above, and the
+    // outer tabs sit under the outer cover columns (hardware checked).
+    1,    // tabBarOffsetY
+    86,   // tabBarHeightPct
+    82};  // tabBarWidthPct
 
 // --- Xteink X4 Classic (X4C) — ESP32-S3, 800x480 EPD, NO touch, NO frontlight ---
 // The X4C shares the X4 Pro's ESP32-S3 board, glass, and display stack (SSD1677 /
@@ -2893,6 +2940,14 @@ inline bool isPicco() { return ACTIVE.board == Board::Picco; }
 inline bool isSeeedE1001() { return ACTIVE.board == Board::SeeedE1001; }
 inline bool hasTouch() { return ACTIVE.touch.controller != TouchController::None; }
 inline bool hasHomeKey() { return ACTIVE.touch.hasHomeKey; }
+// Front Left/Right keys. Their absence means a side rocker (three side keys +
+// BOOT, e.g. the Waveshare 3.97) rather than a row of keys under the screen, so
+// there is no second axis for a key grid and no front-button row to label.
+// A single-pin ADC ladder (OnePage) carries Left/Right without per-key pins.
+inline bool hasHorizontalKeys() {
+  return ACTIVE.input.left != PIN_UNASSIGNED || ACTIVE.input.right != PIN_UNASSIGNED ||
+         ACTIVE.input.adcLadderPin != PIN_UNASSIGNED;
+}
 inline bool hasPwmFrontlight() { return ACTIVE.frontlight.gpio != PIN_UNASSIGNED || ACTIVE.frontlight.viaPm1Pwm; }
 inline bool hasI2cFrontlight() { return ACTIVE.i2cFrontlight.controller != I2cFrontlightController::None; }
 inline bool hasColorTemperatureFrontlight() {
@@ -2994,8 +3049,7 @@ inline void releaseSdRail() {
   // GPIO5 powers the card while held LOW).
   driveReleasingHold(ACTIVE.sd.powerEnable, ACTIVE.sd.powerActiveHigh ? HIGH : LOW);
   if (ACTIVE.sd.cs >= 0) {
-    // On boards with no SD rail the sleep path latches CS deasserted with
-    // gpio_hold_en; the hold survives reset and would swallow the write below.
+    // The sleep path may have latched CS; a held pad swallows the write below.
     gpio_hold_dis(static_cast<gpio_num_t>(ACTIVE.sd.cs));
     pinMode(ACTIVE.sd.cs, OUTPUT);
     digitalWrite(ACTIVE.sd.cs, HIGH);

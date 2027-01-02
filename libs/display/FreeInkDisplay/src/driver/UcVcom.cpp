@@ -2,96 +2,130 @@
 
 #include <nvs.h>
 
+#include <cstring>
+
 namespace freeink {
 namespace {
 constexpr char NVS_NAMESPACE[] = "freeink_epd";
-constexpr char NVS_KEY[] = "vcom_dc";
 constexpr uint8_t CMD_AUTO_MEASURE_VCOM = 0x80;
 constexpr uint8_t CMD_VCOM_VALUE = 0x81;
 // AMVT = 01 with AMVE. On a UC8279C this runs about 9.4 s; the shortest
 // setting (about 4.7 s) read up to 0x03 lower on the same panel.
 constexpr uint8_t AUTO_MEASURE_START = 0x11;
-// Readings outside this range are failures: a timed-out measurement reads
-// 0x00, the all-gates-on mode 0x04, a floating line 0xff.
-constexpr uint8_t VCOM_MIN = 0x05;
-constexpr uint8_t VCOM_MAX = 0x4f;
-// Stored when a measurement failed, so it is not retried on every boot.
-constexpr uint8_t MEASURE_FAILED = 0x00;
 }  // namespace
-
-uint8_t ucMeasuredVcomDc(EpdBus& bus, const uint8_t fallback) {
-  nvs_handle_t nvs;
-  if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs) != ESP_OK) return fallback;
-  uint8_t vcom = MEASURE_FAILED;
-  if (nvs_get_u8(nvs, NVS_KEY, &vcom) != ESP_OK) {
-    bus.cmdData(CMD_AUTO_MEASURE_VCOM, &AUTO_MEASURE_START, 1);
-    // waitBusy() returns at once if BUSY has not asserted yet; reading back
-    // then gives 0x00 while the measurement is still running.
-    const unsigned long start = millis();
-    while (!bus.isBusy() && millis() - start < 50) delay(1);
-    bus.waitBusy(" VCOM auto-measure");
-    bus.readHalfDuplex(CMD_VCOM_VALUE, &vcom, 1);
-    Serial.printf("[%lu] [EPD] VCOM auto-measure read 0x%02X\n", millis(), vcom);
-    if (vcom < VCOM_MIN || vcom > VCOM_MAX) vcom = MEASURE_FAILED;
-    nvs_set_u8(nvs, NVS_KEY, vcom);
-    nvs_commit(nvs);
-  }
-  nvs_close(nvs);
-  return vcom == MEASURE_FAILED ? fallback : vcom;
-}
 
 namespace {
 constexpr char HISTORY_KEY[] = "vcom_hist";
+constexpr char PREVIOUS_KEY[] = "vcom_prev";
 struct VcomHistory {
   uint8_t count = 0;
   uint8_t readings[3] = {};
 };
 
-VcomHistory loadHistory(nvs_handle_t nvs) {
-  VcomHistory history;
+static_assert(sizeof(VcomHistory) == sizeof(uint32_t));
+
+bool loadHistory(nvs_handle_t nvs, VcomHistory& history) {
+  uint32_t previous;
+  const auto status = nvs_get_u32(nvs, PREVIOUS_KEY, &previous);
+  if (status == ESP_OK) {
+    std::memcpy(&history, &previous, sizeof(history));
+    return history.count <= 3;
+  }
+  if (status != ESP_ERR_NVS_NOT_FOUND) return false;
+
   size_t size = sizeof(history);
-  if (nvs_get_blob(nvs, HISTORY_KEY, &history, &size) != ESP_OK || size != sizeof(history) || history.count > 3)
-    history = {};
-  return history;
+  const auto result = nvs_get_blob(nvs, HISTORY_KEY, &history, &size);
+  if (result != ESP_OK && result != ESP_ERR_NVS_NOT_FOUND && result != ESP_ERR_NVS_INVALID_LENGTH) return false;
+  if (result != ESP_OK || size != sizeof(history) || history.count > 3) history = {};
+  return true;
 }
 }  // namespace
 
 uint8_t ucVcomFromHistory(const uint8_t fallback) {
   nvs_handle_t nvs;
   if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &nvs) != ESP_OK) return fallback;
-  const VcomHistory history = loadHistory(nvs);
+  VcomHistory history;
+  const bool loaded = loadHistory(nvs, history);
   nvs_close(nvs);
-  if (history.count < 3) return fallback;
+  if (!loaded || history.count < 3) return fallback;
   return ucvcom::median3(history.readings[0], history.readings[1], history.readings[2]);
 }
 
 bool ucVcomWantsReading() {
   nvs_handle_t nvs;
   if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &nvs) != ESP_OK) return true;  // no namespace yet: nothing recorded
-  const VcomHistory history = loadHistory(nvs);
+  VcomHistory history;
+  const bool loaded = loadHistory(nvs, history);
   nvs_close(nvs);
-  return history.count < 3;
+  return loaded && history.count < 3;  // a history that cannot be read takes no reading either
 }
 
-bool ucRecordVcomReading(EpdBus& bus) {
+bool ucvcom::measureA4(EpdBus& bus, uint8_t& value, const bool manual) {
+  const unsigned long start = millis();
+  bus.cmdData(CMD_AUTO_MEASURE_VCOM, &AUTO_MEASURE_START, 1);
+  const auto result = bus.waitActiveLow(" VCOM auto-measure", MAX_RUN_MS, 12000);
+  const unsigned long elapsed = millis() - start;
+  if (result == EpdBus::WaitResult::Stuck) return false;
+  // Elapsed time without an observed BUSY pulse proves nothing about the
+  // reading. Only an explicit three-sample calibration may use timed reads.
+  const bool timed = result == EpdBus::WaitResult::Missing;
+  if (timed && !manual) return false;
+  bus.readHalfDuplex(CMD_VCOM_VALUE, &value, 1);
+  if (timed) return value >= A4_WINDOW.minReading && value <= A4_WINDOW.maxReading;
+  return validReading(value, elapsed, A4_WINDOW);
+}
+
+static bool measure(EpdBus& bus, const ucvcom::Window window, uint8_t& value) {
   const unsigned long start = millis();
   bus.cmdData(CMD_AUTO_MEASURE_VCOM, &AUTO_MEASURE_START, 1);
   while (!bus.isBusy() && millis() - start < 50) delay(1);
   bus.waitBusy(" VCOM auto-measure");
   const unsigned long runMs = millis() - start;
-  uint8_t value = 0;
+  value = 0;
   bus.readHalfDuplex(CMD_VCOM_VALUE, &value, 1);
-  Serial.printf("[%lu] [EPD] VCOM reading 0x%02X in %lu ms\n", millis(), value, runMs);
-  if (!ucvcom::validReading(value, runMs)) return false;
+  return ucvcom::validReading(value, runMs, window);
+}
+
+static bool saveHistory(nvs_handle_t nvs, const VcomHistory& previous, const VcomHistory& history) {
+  // ESP_ERR_NVS_REMOVE_FAILED can publish the replacement after NVS reinitializes.
+  // Keep the old history authoritative until the new blob has committed.
+  uint32_t backup;
+  std::memcpy(&backup, &previous, sizeof(backup));
+  if (nvs_set_u32(nvs, PREVIOUS_KEY, backup) != ESP_OK || nvs_commit(nvs) != ESP_OK) return false;
+  if (nvs_set_blob(nvs, HISTORY_KEY, &history, sizeof(history)) != ESP_OK || nvs_commit(nvs) != ESP_OK) return false;
+  return nvs_erase_key(nvs, PREVIOUS_KEY) == ESP_OK && nvs_commit(nvs) == ESP_OK;
+}
+
+bool ucvcom::saveCalibration(const uint8_t (&newestFirst)[3]) {
   nvs_handle_t nvs;
   if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs) != ESP_OK) return false;
-  VcomHistory history = loadHistory(nvs);
+  VcomHistory previous;
+  const bool stored = loadHistory(nvs, previous) &&
+                      saveHistory(nvs, previous, {3, {newestFirst[0], newestFirst[1], newestFirst[2]}});
+  nvs_close(nvs);
+  return stored;
+}
+
+bool ucRecordVcomReading(EpdBus& bus, const ucvcom::Window window) {
+  uint8_t value;
+  return measure(bus, window, value) && ucvcom::record(value);
+}
+
+bool ucvcom::record(uint8_t value) {
+  nvs_handle_t nvs;
+  if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs) != ESP_OK) return false;
+  VcomHistory history;
+  if (!loadHistory(nvs, history)) {
+    nvs_close(nvs);
+    return false;
+  }
+  const VcomHistory previous = history;
   // Newest first; the oldest reading drops out.
   history.readings[2] = history.readings[1];
   history.readings[1] = history.readings[0];
   history.readings[0] = value;
   if (history.count < 3) ++history.count;
-  const bool stored = nvs_set_blob(nvs, HISTORY_KEY, &history, sizeof(history)) == ESP_OK && nvs_commit(nvs) == ESP_OK;
+  const bool stored = saveHistory(nvs, previous, history);
   nvs_close(nvs);
   return stored;
 }

@@ -153,8 +153,8 @@ class InputManager {
   // Press edge with the touch-down position normalized in the panel's native
   // frame.
   bool wasTouchPressedAt(float& nx, float& ny) const;
-  // Off-screen capacitive page keys only; excludes physical buttons sharing
-  // BTN_UP/BTN_DOWN. Bit positions match the button indices.
+  // Off-screen capacitive page keys only; excludes physical volume buttons.
+  // Bit positions match the configured logical button indices.
   uint8_t capacitivePageButtonMask() const {
 #if FREEINK_CAP_TOUCH
     return cstVirtualButtons;
@@ -440,6 +440,13 @@ class InputManager {
   std::atomic<bool> touchQueueOverflow{false};
   std::atomic<uint32_t> touchGeneration{0};
   std::atomic<uint32_t> lastCapturedContactAt{0};
+  // The Plus's expander keys (pressed-bits mask, 0 = none), mirrored by the
+  // touch sampler task every PLUS_KEY_POLL_MS. update()/power-key queries read
+  // this instead of the I2C bus so a stalled transfer cannot block input
+  // routing; the direct read remains as the fallback when no sampler runs.
+  std::atomic<uint16_t> polledPlusKeys{0};
+  uint32_t plusKeysPolledAt = 0;
+  static constexpr uint32_t PLUS_KEY_POLL_MS = 50;
   uint32_t bufferedTouchAt = 0;
   bool bufferedTouchWaitRelease = false;
   uint32_t bufferedTouchWaitSince = 0;
@@ -447,12 +454,18 @@ class InputManager {
   uint8_t bufferedPageButtons = 0;
   static void bufferedTouchTask(void* self);
   void captureTouchSample();
+  void pollPlusExpanderKeys();
   uint8_t serviceBufferedTouch();
 #endif
   void processCst816s(unsigned long now, const uint8_t* data, bool ok);
   void classifyTouchLongPress(unsigned long now);
   uint8_t cstVirtualButtons = 0;
   unsigned long cstLastSample = 0;
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  bool plusContactConfirmed = false;
+  bool plusSwipeAwaitingLift = false;
+  uint8_t plusContactId = 0;
+#endif
   void beginFt5x06();
   void pollFt5x06(unsigned long now);
   bool ft5x06WriteReg(uint8_t reg, uint8_t value);
@@ -497,6 +510,9 @@ class InputManager {
   };
   Tma525cCaps probeTma525c();
   bool pollTma525c(unsigned long now);  // True if reports may be left for the next poll.
+#if FREEINK_DEVICE_PICCO && FREEINK_TOUCH_FT5X06
+  void pollPiccoFt6336(unsigned long now);
+#endif
   enum class Tma525cReport : uint8_t { None, Contacts, Lifted, NextTouch };
   // `lifted`: this poll has read a lift, at piccoLiftTick, that no contact has taken back yet.
   Tma525cReport readTma525cReport(unsigned long now, bool lifted);
@@ -592,7 +608,11 @@ class InputManager {
   MultiTouchGestureState multiTouchGestureState = MultiTouchGestureState::Idle;
   TrackedTouchContact multiTouchContacts[MAX_TOUCH_CONTACTS] = {};
   uint8_t trackedTouchContactCount = 0;
-  bool multiTouchRotationEligible = false;  // latched false if any frame leaves the allowed scale band
+  bool multiTouchRotationEligible = false;  // a confirmed scale change vetoes rotation
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  bool multiTouchRotationScaleLike = false;
+  uint32_t multiTouchRotationScaleLikeAt = 0;
+#endif
   bool touchMultiContactSequence = false;   // suppresses single-contact classifiers until full release
   bool multiTouchSwipeEvent = false;
   uint8_t multiTouchSwipeContactCount = 0;

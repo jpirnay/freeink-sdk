@@ -55,12 +55,12 @@ expect = "E1001 UC8179: full, windowed fast, waveform switch and deep sleep pass
 [[suite]]
 id = "FreeInkDisplay:epdiy-policy"
 cmd = ["python", "libs/display/FreeInkDisplay/test/host/run_epdiy_policy.py"]
-expect = "EPDiy refresh policy: small/large changes"
+expect = "EPDiy refresh policy: DU small changes"
 
 [[suite]]
 id = "FreeInkDisplay:epdiy-sleep"
 cmd = ["python", "libs/display/FreeInkDisplay/test/host/run_epdiy_sleep.py"]
-expect = "Sleep uses checked clear then full GC16 from white"
+expect = "Sleep redraws every pixel with full GC16"
 
 [[suite]]
 id = "FreeInkDisplay:picco"
@@ -141,6 +141,17 @@ expect = "FtFont GPOS kerning host test: OK"
 id = "FreeInkFont:ligature"
 cmd = ["sh", "libs/font/FreeInkFont/test/host/run_ligature.sh"]
 expect = "FtFont ligature host test: OK"
+
+[[suite]]
+id = "FreeInkNoto"
+cmd = ["sh", "libs/font/FreeInkNoto/test/host/run.sh"]
+expect = "FreeInkNoto host test: OK"
+
+[[suite]]
+id = "FreeInkType"
+cmd = ["sh", "libs/font/FreeInkType/test/host/run.sh"]
+expect = "FreeInkType host test: OK"
+needs = ["py:fontTools"]
 
 # --- hardware ---
 

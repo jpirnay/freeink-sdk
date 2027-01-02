@@ -16,7 +16,7 @@ struct WireStub {
   int transfers = 0, failTransfer = -1;  // fail the transfer with this number, once
   bool present = true;
   WireStub() { regs[0] = 0x80; }
-  void begin(int, int, uint32_t) {}
+  bool begin(int, int, uint32_t) { return true; }
   void setTimeOut(unsigned) {}
   void beginTransmission(uint8_t addr) {
     address = addr;
