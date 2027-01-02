@@ -1128,6 +1128,113 @@ static void testDirectSleep() {
   free(driver._grayBase);
 }
 
+// The test build's three modes on a UC8279 X4 Pro, for every kind of refresh, with the panel left on and powered off
+// between them. A power-on may put the controller's registers back (Free-Ink #329), so what a refresh is judged by is
+// what was written after the last one.
+static void testUc8279X4PanelTestModes() {
+  const uint8_t variant = BoardConfig::ACTIVE.displayControllerVariant;
+  const auto board = BoardConfig::ACTIVE.board;
+  BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4Pro;
+  struct Refresh {
+    unsigned vcom;   // the last 0x82 since the power-on, 0x100 for none
+    bool volts;      // 0x01 written since the power-on
+    bool lateOn;     // registers or tables of this refresh went out before its power-on
+  };
+  const auto refreshes = [](EpdBus& bus) {
+    std::vector<Refresh> seen;
+    unsigned vcom = 0x100;
+    bool volts = false, registers = false, late = false;
+    for (const auto& w : bus.writes) {
+      switch (w.command) {
+        case 0x04:
+          late = registers, vcom = 0x100, volts = false;
+          break;
+        case 0x82:
+          vcom = w.bytes.at(0);
+          break;
+        case 0x01:
+          volts = true;
+          break;
+        case 0x12:
+          seen.push_back({vcom, volts, late});
+          registers = late = false;
+          vcom = 0x100;  // every refresh brings its own
+          break;
+        case 0x00: case 0x03: case 0x2A: case 0x50: case 0xE0: case 0xE1: case 0xE5:
+        case 0x20: case 0x21: case 0x22: case 0x23: case 0x24:
+          registers = true;
+          break;
+        default:
+          break;
+      }
+    }
+    bus.clear();
+    return seen;
+  };
+  const Bytes page(48000, 0xf0), none(48000, 0);
+  for (const uint8_t id : {0x02, 0x03, 0x41, 0x67, 0x68}) {
+    BoardConfig::ACTIVE.displayControllerVariant = id;
+    const bool qy = id == 2 || id == 3;
+    for (const uint8_t mode : {0, 1, 2}) {
+      for (const bool off : {false, true}) {
+        setUc8279PanelTest(mode);
+        assert(uc8279PanelTest() == mode);
+        EpdBus bus;
+        Uc8279X4Driver d;
+        d.begin(bus);
+        bus.clear();
+        const auto check = [&](const std::vector<unsigned>& expected, bool text = false) {
+          const auto seen = refreshes(bus);
+          assert(seen.size() == expected.size());
+          for (size_t i = 0; i < seen.size(); ++i) {
+            if (mode != 0) assert(seen[i].vcom == expected[i]);
+            if (mode == 2) assert(!seen[i].lateOn);
+            if (mode == 2 && text && qy && i + 1 == seen.size()) assert(seen[i].volts);
+          }
+          return seen;
+        };
+        // The first refresh after a start, then each black-and-white mode.
+        for (auto refresh : {RefreshMode::Full, RefreshMode::Half, RefreshMode::Fast}) {
+          d.display(bus, page.data(), nullptr, refresh, off);
+          const auto seen = check({0x14});
+          if (mode == 0) assert(seen[0].vcom == 0x100);
+        }
+        // Two-pass gray, then the fast page after it, which runs the vendor's transition table.
+        d.copyGrayscaleLsb(bus, none.data());
+        d.copyGrayscaleMsb(bus, none.data());
+        d.displayGray(bus, page.data(), off, nullptr, false);
+        d.display(bus, page.data(), nullptr, RefreshMode::Fast, off);
+        check({0x14, 0x14});
+        // A picture brings its own value where the panel has an image packet; the page after it gets the usual one.
+        if (d.grayscaleCapabilities(GrayscaleMode::Absolute).supported()) {
+          d.beginGrayscale(bus, page.data(), GrayscaleMode::Absolute, RefreshMode::Half, off);
+          d.copyGrayscaleLsb(bus, none.data());
+          d.copyGrayscaleMsb(bus, none.data());
+          d.displayGray(bus, page.data(), off, nullptr, false);
+          check({0x14, id == 0x41 ? 0x14u : 0x24u});
+        }
+        d.cleanupGrayscaleBuffers(bus, page.data());
+        d.display(bus, page.data(), nullptr, RefreshMode::Half, off);
+        check({0x14});
+        // One-pass text: the first page, which writes a QY panel's voltages with the panel off, and a second one.
+        d.setOnePassText(true);
+        for (int i = 0; i < 2; ++i) {
+          d.copyGrayscaleLsb(bus, none.data());
+          d.copyGrayscaleMsb(bus, none.data());
+          d.displayGrayFrame(bus, page.data(), RefreshMode::Fast, off);
+          check({qy ? 0x26u : 0x14u}, true);
+        }
+        d.display(bus, page.data(), nullptr, RefreshMode::Fast, off);
+        check({0x14});
+        free(d._grayBase);
+      }
+    }
+  }
+  setUc8279PanelTest(0);
+  BoardConfig::ACTIVE.displayControllerVariant = variant;
+  BoardConfig::ACTIVE.board = board;
+}
+
 static void testUc8279X4WaveformSelection() {
   Uc8279X4Driver driver;
   EpdBus bus;
@@ -3790,6 +3897,7 @@ int main(int argc, char** argv) {
   testUc8179Gray16Image();
   testInvertedGrayFrame();
   testGrayFrameFallbackKeepsBuffers();
+  testUc8279X4PanelTestModes();
   testUc8279X4WaveformSelection();
   testDirectSleep<Uc8179Driver>();
   testDirectSleep<Uc8279X4Driver>();

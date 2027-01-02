@@ -41,9 +41,20 @@ constexpr uint8_t CMD_GATE_SOURCE_START = 0x65;   // GSST (4 data bytes)
 constexpr uint8_t CMD_PARTIAL_WINDOW = 0x90;      // PTL (window; stock re-issues per partial)
 constexpr uint8_t CMD_PARTIAL_IN = 0x91;          // PTIN
 constexpr uint8_t CMD_PARTIAL_OUT = 0x92;         // PTOUT
+constexpr uint8_t CMD_POWER_SETTING = 0x01;       // PWR
+constexpr uint8_t CMD_VCOM_DC = 0x82;             // VDCS
 constexpr uint8_t CMD_CCSET = 0xE0;               // CCSET (cascade/output enable)
 constexpr uint8_t CMD_GATE_SCAN = 0xE1;           // gate-scan selection
 constexpr uint8_t CMD_TSSET = 0xE5;               // TSSET (forced temperature)
+
+// VCOM_DC of stock firmware 26120701 (-1.10 V), as Free-Ink's driver sends it. A QY panel's one-pass text keeps the
+// value its tables came with in 26110201 (-2.00 V).
+constexpr uint8_t VCOM_DC = 0x14;
+constexpr uint8_t VCOM_DC_TEXT_QY = 0x26;
+constexpr uint8_t TEXT_VOLTS_QY[] = {0x43, 0, 0x78, 0x78, 0x17};
+
+// Test build only: what a tester compares on a UC8279 X4 Pro. Set once a boot, before the first refresh.
+uint8_t panelTest = 0;
 
 constexpr uint8_t GRAY_LUT_LEN = 49;
 struct GrayLut {
@@ -217,6 +228,9 @@ constexpr GrayBank kQualityBank = makeQualityBank();
 constexpr uint8_t kQualityLutReg[5] = {0x20, 0x21, 0x23, 0x22, 0x24};
 
 }  // namespace
+
+void setUc8279PanelTest(const uint8_t mode) { panelTest = mode; }
+uint8_t uc8279PanelTest() { return panelTest; }
 
 const Uc8279X4Config& uc8279X4DefaultConfig() {
   static const Uc8279X4Config cfg = {
@@ -403,6 +417,15 @@ void Uc8279X4Driver::powerOnIfNeeded(EpdBus& bus, const char* tag) {
   _isScreenOn = true;
 }
 
+bool Uc8279X4Driver::powersOnFirst() const { return panelTest >= 2; }
+
+void Uc8279X4Driver::writeVcomDc(EpdBus& bus, const uint8_t value) {
+  if (panelTest == 0) return;
+  if (BoardConfig::ACTIVE.board != BoardConfig::Board::XteinkX4Pro && !BoardConfig::isX4Classic()) return;
+  bus.cmd(CMD_VCOM_DC);
+  bus.data(value);
+}
+
 // The host's page turn: PON now, waited out by the refresh's first write. The OTP waveform is chosen by TSSET and CDI,
 // which the refresh writes after this PON instead of before it as stock does.
 void Uc8279X4Driver::beginPowerOn(EpdBus& bus) {
@@ -488,6 +511,7 @@ void Uc8279X4Driver::startBwRefresh(EpdBus& bus, bool fast) {
   // writes the 1-byte CDI on EVERY refresh, 0x97 full / 0xD7 partial — then
   // CCSET/TSSET (+ PFS/gate-scan on partial), PON, the partial window, and a
   // PSR rewrite between PON and DRF (same latch behavior as the AA path).
+  if (powersOnFirst()) powerOnIfNeeded(bus, " 8279x4_PON");
   bus.cmd(CMD_VCOM_DATA_INTERVAL);
   bus.data(fast ? _cfg.cdiBwFast : _cfg.cdiBwFull);
   bus.cmd(CMD_CCSET);
@@ -530,6 +554,7 @@ void Uc8279X4Driver::startBwRefresh(EpdBus& bus, bool fast) {
   bus.cmd(CMD_PANEL_SETTING);
   bus.data(static_cast<uint8_t>(_cfg.psr0 & 0xDF));  // REG cleared -> OTP (0x13)
   bus.data(_cfg.psr1);
+  writeVcomDc(bus, VCOM_DC);
   bus.cmd(CMD_DISPLAY_REFRESH);
   // Confirm the waveform started (BUSY dropped) before returning, so
   // displayFinish() only rides out the completion edge.
@@ -757,18 +782,26 @@ bool Uc8279X4Driver::startTextFrame(EpdBus& bus) {
   const uint8_t variant = BoardConfig::ACTIVE.displayControllerVariant;
   // Firmware 26110201/26112401 write this block once, with the panel powered
   // off, before the first one-pass refresh.
-  if ((variant == 2 || variant == 3) && !_textVoltsSet) {
+  const bool qy = variant == 2 || variant == 3;
+  if (qy && !_textVoltsSet) {
     if (_isScreenOn) {
       bus.cmd(CMD_POWER_OFF);
       bus.waitBusy("8279 text volts POF");
       _isScreenOn = false;
     }
     _textVoltsSet = true;
-    bus.cmd(0x01);
-    const uint8_t volts[] = {0x43, 0, 0x78, 0x78, 0x17};
-    bus.data(volts, sizeof(volts));
-    bus.cmd(0x82);
-    bus.data(0x26);
+    bus.cmd(CMD_POWER_SETTING);
+    bus.data(TEXT_VOLTS_QY, sizeof(TEXT_VOLTS_QY));
+    bus.cmd(CMD_VCOM_DC);
+    bus.data(VCOM_DC_TEXT_QY);
+  }
+  if (powersOnFirst()) {
+    powerOnIfNeeded(bus, "8279 text power");
+    // Again after the power-on, in case that put the registers back.
+    if (qy) {
+      bus.cmd(CMD_POWER_SETTING);
+      bus.data(TEXT_VOLTS_QY, sizeof(TEXT_VOLTS_QY));
+    }
   }
   // Firmware 26110201 writes PSR byte 1 = 0x48 on this path (0x4D on its B/W
   // paths); 26112401 writes 0x48 on every UC8279 refresh.
@@ -802,6 +835,7 @@ bool Uc8279X4Driver::startTextFrame(EpdBus& bus) {
   bus.cmd(CMD_PANEL_SETTING);
   bus.data(_cfg.psr0);
   bus.data(textPsr1);
+  writeVcomDc(bus, qy ? VCOM_DC_TEXT_QY : VCOM_DC);
   bus.cmd(CMD_DISPLAY_REFRESH);
   return true;
 }
@@ -892,6 +926,7 @@ void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
   // Vendor AA sequence: PSR (REG=1) -> [planes already in RAM via
   // copyGrayscale*] -> 5x49 LUTs -> CDI (constant 0x97) -> PON -> PSR rewrite ->
   // DRF. No CCSET/TSSET writes on this path.
+  if (powersOnFirst()) powerOnIfNeeded(bus, " 8279x4_gray_PON");
   bus.cmd(CMD_PANEL_SETTING);
   bus.data(psr);
   bus.data(_cfg.psr1);
@@ -935,6 +970,7 @@ void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
   bus.cmd(CMD_PANEL_SETTING);
   bus.data(psr);
   bus.data(_cfg.psr1);
+  writeVcomDc(bus, imagePacket ? imagePacket[5] : VCOM_DC);
 
   bus.cmd(CMD_DISPLAY_REFRESH);
   bus.waitBusy((_directGrayPass ? " 8279x4_DIRECT_GRAY_DRF" : " 8279x4_gray"));
@@ -1030,6 +1066,7 @@ void Uc8279X4Driver::transitionGrayscaleBase(EpdBus& bus, const uint8_t* fb, boo
 void Uc8279X4Driver::runGrayscalePrecondition(EpdBus& bus) {
   if (!_oldPlaneValid || !_grayRefreshedOnce) return;
   bus.waitBusy(" 8279x4_gray_pre_ready");
+  if (powersOnFirst()) powerOnIfNeeded(bus, " 8279x4_gray_pre_PON");
 
   const uint16_t xEnd = static_cast<uint16_t>(_w - 1);
   const uint16_t yStart = _cfg.gateOffset;
@@ -1065,6 +1102,7 @@ void Uc8279X4Driver::runGrayscalePrecondition(EpdBus& bus) {
   }
 
   powerOnIfNeeded(bus, " 8279x4_gray_pre_PON");
+  writeVcomDc(bus, VCOM_DC);
   bus.cmd(CMD_DISPLAY_REFRESH);
   bus.waitBusy(" 8279x4_gray_pre_DRF");
   bus.cmd(CMD_PARTIAL_OUT);

@@ -63,6 +63,11 @@ struct Uc8279X4Config {
 
 const Uc8279X4Config& uc8279X4DefaultConfig();
 
+// Test build only, also declared in FreeInkDisplay.h: 0 = as in 2.60, 1 = VCOM_DC before every refresh, 2 = the same
+// and the power-on first.
+void setUc8279PanelTest(uint8_t mode);
+uint8_t uc8279PanelTest();
+
 class Uc8279X4Driver : public PanelDriver {
  public:
   const char* controllerName() const override { return "UC8279"; }
@@ -162,6 +167,10 @@ class Uc8279X4Driver : public PanelDriver {
   // streamPlane (used to build absolute grayscale plane1 = plane0 ^ maskMsb).
   void streamPlaneXor(EpdBus& bus, uint8_t ramCmd, const uint8_t* lhs, const uint8_t* rhs, bool invert = false);
   void powerOnIfNeeded(EpdBus& bus, const char* tag);
+  // Test build (setUc8279PanelTest()): modes 1 and 2 send VCOM_DC right before every refresh, mode 2 also powers the
+  // panel on before the refresh's registers and tables instead of after them (Free-Ink #329).
+  bool powersOnFirst() const;
+  void writeVcomDc(EpdBus& bus, uint8_t value);
   // Stock's non-flashing previous->current AA base transition (FUN_4214d4ac /
   // FUN_4214d3a0). DTM1 holds the previous page's B/W base, DTM2 the new one;
   // the UC8279_aa_prebw_mid settle waveform drives that transition without an OTP

@@ -25,6 +25,11 @@ namespace freeink {
 
 class PanelDriver;
 
+// Test build only (Uc8279X4Driver): 0 = as in Witch Reader 2.60, 1 = VCOM_DC before every refresh, 2 = the same and the
+// power-on before the refresh's registers. Set once a boot, before the first refresh.
+void setUc8279PanelTest(uint8_t mode);
+uint8_t uc8279PanelTest();
+
 class FreeInkDisplay {
  public:
   // Legacy pin arguments are retained for source compatibility. begin() uses
